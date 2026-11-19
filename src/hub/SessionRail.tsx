@@ -330,6 +330,7 @@ export default function SessionRail({
                   key={l.lane}
                   className={`lane lane-${l.lane}${drop && drop.key === null && drop.lane === l.lane ? " drop-target" : ""}`}
                   onDragOver={(e) => {
+                    if (!dragKey) return;
                     e.preventDefault();
                     setDrop(strayDrop(e, l.lane) ? null : { key: null, lane: l.lane });
                   }}
