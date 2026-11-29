@@ -24,6 +24,7 @@ import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
 import StatusLine from "./StatusLine";
+import { hiddenFromList, listedSessions } from "./railFilter";
 import { clamp, loadLayout, saveLayout, type LayoutMode, type LayoutPrefs } from "./layout";
 import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
@@ -537,7 +538,7 @@ export default function Hub() {
       if (/^[1-9]$/.test(key) && !e.shiftKey && !e.altKey) {
         // Numbers follow the list as shown: folded lanes are skipped.
         const folded = layout.mode === "split" || !current ? layout.collapsedLanes : layout.switcherCollapsedLanes;
-        const target = sessions.filter((s) => !folded.includes(s.lane ?? "background"))[Number(key) - 1];
+        const target = listedSessions(sessions, folded, layout.hideStoppedLanes, selected)[Number(key) - 1];
         if (target) {
           e.preventDefault();
           selectSession(target.key);
@@ -628,14 +629,17 @@ export default function Hub() {
       }
       if ((key === "ArrowUp" || key === "ArrowDown") && e.altKey && sessions.length > 0) {
         e.preventDefault();
-        const idx = sessions.findIndex((s) => s.key === selected);
+        // Hidden stopped rows are skipped: selecting one would start it.
+        const rows = sessions.filter((s) => !hiddenFromList(s, layout.hideStoppedLanes, selected));
+        const idx = rows.findIndex((s) => s.key === selected);
         const delta = key === "ArrowDown" ? 1 : -1;
-        selectSession(sessions[(idx + delta + sessions.length) % sessions.length].key);
+        const from = idx < 0 && delta < 0 ? 0 : idx;
+        selectSession(rows[(from + delta + rows.length) % rows.length].key);
       }
     };
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, openLibrary, newTab, closeTab, openFork]);
+  }, [sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
 
   // --- Render ----------------------------------------------------------------
   const releaseNotesComponents = markdownComponents((path) => previewRef.current?.open(path, null));
@@ -682,7 +686,7 @@ export default function Hub() {
     }));
     hubApi.setLane(key, lane).catch(console.error);
   };
-  const toggleLane = (field: "collapsedLanes" | "switcherCollapsedLanes", lane: Lane) =>
+  const toggleLane = (field: "collapsedLanes" | "switcherCollapsedLanes" | "hideStoppedLanes", lane: Lane) =>
     setLayout((l) => ({
       ...l,
       [field]: l[field].includes(lane) ? l[field].filter((x) => x !== lane) : [...l[field], lane],
@@ -736,6 +740,8 @@ export default function Hub() {
       onOverview={goOverview}
       collapsedLanes={laneField(variant) === "collapsedLanes" ? layout.collapsedLanes : layout.switcherCollapsedLanes}
       onToggleLane={(lane) => toggleLane(laneField(variant), lane)}
+      hideStoppedLanes={layout.hideStoppedLanes}
+      onToggleStopped={(lane) => toggleLane("hideStoppedLanes", lane)}
       onMove={moveSession}
       onSetLane={setLane}
       onNew={() => openLibrary("new-session")}
