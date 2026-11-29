@@ -2349,6 +2349,45 @@ kbd {
   color: var(--text-2);
 }
 
+.lane-head-row {
+  display: flex;
+  align-items: center;
+}
+
+.lane-head-row .lane-head {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Hides or shows a lane's stopped sessions. Faint until the lane is hovered,
+   and kept visible while it hides something. */
+.lane-eye {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 5px;
+  margin-right: 4px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-3);
+  font: 500 10.5px var(--font-ui);
+  cursor: pointer;
+  opacity: 0.45;
+}
+
+.lane-head-row:hover .lane-eye,
+.lane-eye:focus-visible,
+.lane-eye.hiding {
+  opacity: 1;
+}
+
+.lane-eye:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
 .lane-head .count {
   font-weight: 500;
   letter-spacing: 0;

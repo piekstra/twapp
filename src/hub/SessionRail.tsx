@@ -1,6 +1,7 @@
 import { askSummary } from "./AskList";
 import { useEffect, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
+import { hiddenFromList } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type Lane, type SessionView } from "./api";
 
 export function StateDot({ session }: { session: SessionView }) {
@@ -32,6 +33,9 @@ interface Props {
   variant: "rail" | "switcher";
   collapsedLanes: Lane[];
   onToggleLane: (lane: Lane) => void;
+  /** Lanes whose stopped sessions are hidden, and the eye that toggles one. */
+  hideStoppedLanes: Lane[];
+  onToggleStopped: (lane: Lane) => void;
   onSelect: (key: string) => void;
   onOverview: () => void;
   /** New order for every session, and the lane the moved one landed in. */
@@ -63,6 +67,8 @@ export default function SessionRail({
   variant,
   collapsedLanes,
   onToggleLane,
+  hideStoppedLanes,
+  onToggleStopped,
   onSelect,
   onOverview,
   onMove,
@@ -96,11 +102,14 @@ export default function SessionRail({
     label,
     sessions: sessions.filter((s) => (s.lane ?? "background") === lane),
   }));
+  // Rows shown per lane; drops still place a session among every session in
+  // the lane, hidden ones included, so the saved order keeps them.
+  const shown = (l: (typeof lanes)[number]) => l.sessions.filter((s) => !hiddenFromList(s, hideStoppedLanes, selected));
   const shortcutIndex = new Map<string, number>();
   let n = 0;
   for (const l of lanes) {
     if (collapsedLanes.includes(l.lane)) continue;
-    for (const s of l.sessions) shortcutIndex.set(s.key, n++);
+    for (const s of shown(l)) shortcutIndex.set(s.key, n++);
   }
 
   const finishDrop = (targetKey: string | null, lane: Lane) => {
@@ -244,6 +253,10 @@ export default function SessionRail({
             lanes.map((l) => {
               const collapsed = collapsedLanes.includes(l.lane);
               const needs = l.sessions.filter((s) => s.attention).length;
+              const rows = shown(l);
+              const stopped = l.sessions.filter((s) => s.status.state === "suspended").length;
+              const hiding = hideStoppedLanes.includes(l.lane);
+              const hidden = l.sessions.length - rows.length;
               return (
                 <div
                   key={l.lane}
@@ -259,16 +272,38 @@ export default function SessionRail({
                     setDrop(null);
                   }}
                 >
+                  <div className="lane-head-row">
                   <button className="lane-head" onClick={() => onToggleLane(l.lane)}>
                     <svg className={`section-chevron${collapsed ? "" : " open"}`} width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M3.5 2l3 3-3 3" />
                     </svg>
                     <span className="lane-title">{l.label}</span>
-                    <span className="count">{l.sessions.length}</span>
+                    <span className="count">{rows.length}</span>
                     {collapsed && needs > 0 && <span className="rail-attention-count">{needs}</span>}
                   </button>
-                  {!collapsed && l.sessions.map(row)}
+                  {(stopped > 0 || hiding) && (
+                    <button
+                      className={`lane-eye${hiding ? " hiding" : ""}`}
+                      onClick={() => onToggleStopped(l.lane)}
+                      aria-pressed={hiding}
+                      title={
+                        hiding
+                          ? `Show stopped sessions in ${l.label}${hidden ? ` (${hidden} hidden)` : ""}`
+                          : `Hide the ${stopped} stopped session${stopped === 1 ? "" : "s"} in ${l.label}`
+                      }
+                    >
+                      {hiding ? <EyeOff /> : <Eye />}
+                      {hiding && hidden > 0 && <span className="lane-eye-count">{hidden}</span>}
+                    </button>
+                  )}
+                  </div>
+                  {!collapsed && rows.map(row)}
                   {!collapsed && l.sessions.length === 0 && <div className="lane-empty">Drag a session here</div>}
+                  {!collapsed && l.sessions.length > 0 && rows.length === 0 && (
+                    <div className="lane-empty">
+                      {hidden} stopped session{hidden === 1 ? "" : "s"} hidden
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -297,5 +332,24 @@ export default function SessionRail({
         </div>
       )}
     </nav>
+  );
+}
+
+function Eye() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" />
+      <circle cx="8" cy="8" r="2" />
+    </svg>
+  );
+}
+
+function EyeOff() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.6 3.7A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a12 12 0 0 1-1.7 2.2M4.2 4.9A11.6 11.6 0 0 0 1.5 8s2.4 4.5 6.5 4.5a6.4 6.4 0 0 0 3.3-.9" />
+      <path d="M6.6 6.6a2 2 0 0 0 2.8 2.8" />
+      <path d="M2 2l12 12" />
+    </svg>
   );
 }

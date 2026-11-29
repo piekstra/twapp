@@ -30,6 +30,9 @@ export interface LayoutPrefs {
    * starts with only Priority open: those are the sessions switched between
    * most while working in one. */
   switcherCollapsedLanes: LaneName[];
+  /** Lanes whose stopped sessions (not running, shown greyed) are left out
+   * of both session lists. */
+  hideStoppedLanes: LaneName[];
 }
 
 type LaneName = "priority" | "background" | "blocked" | "parked";
@@ -51,6 +54,7 @@ export const DEFAULT_LAYOUT: LayoutPrefs = {
   listPosition: "bottom",
   collapsedLanes: ["blocked", "parked"],
   switcherCollapsedLanes: ["background", "blocked", "parked"],
+  hideStoppedLanes: [],
 };
 
 export function loadLayout(): LayoutPrefs {
@@ -70,6 +74,7 @@ export function loadLayout(): LayoutPrefs {
       listPosition: parsed.listPosition === "top" ? "top" : "bottom",
       collapsedLanes: folded(parsed.collapsedLanes, DEFAULT_LAYOUT.collapsedLanes),
       switcherCollapsedLanes: folded(parsed.switcherCollapsedLanes, DEFAULT_LAYOUT.switcherCollapsedLanes),
+      hideStoppedLanes: lanesOr(parsed.hideStoppedLanes, DEFAULT_LAYOUT.hideStoppedLanes),
       sidebarWidth: clamp(parsed.sidebarWidth ?? DEFAULT_LAYOUT.sidebarWidth, 260, 640),
       railWidth: clamp(parsed.railWidth ?? DEFAULT_LAYOUT.railWidth, 200, 420),
       switcherShare: clamp(parsed.switcherShare ?? DEFAULT_LAYOUT.switcherShare, 0.15, 0.8),
