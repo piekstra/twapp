@@ -255,6 +255,8 @@ export default function SessionRail({
               const needs = l.sessions.filter((s) => s.attention).length;
               const rows = shown(l);
               const stopped = l.sessions.filter((s) => s.status.state === "suspended").length;
+              // What a click would hide: the selected session and any needing the user stay.
+              const wouldHide = l.sessions.filter((s) => hiddenFromList(s, [l.lane], selected)).length;
               const hiding = hideStoppedLanes.includes(l.lane);
               const hidden = l.sessions.length - rows.length;
               return (
@@ -290,7 +292,9 @@ export default function SessionRail({
                       title={
                         hiding
                           ? `Show stopped sessions in ${l.label}${hidden ? ` (${hidden} hidden)` : ""}`
-                          : `Hide the ${stopped} stopped session${stopped === 1 ? "" : "s"} in ${l.label}`
+                          : wouldHide > 0
+                            ? `Hide the ${wouldHide} stopped session${wouldHide === 1 ? "" : "s"} in ${l.label}`
+                            : `Hide stopped sessions in ${l.label} (the selected one and any needing you stay)`
                       }
                     >
                       {hiding ? <EyeOff /> : <Eye />}
