@@ -2359,28 +2359,22 @@ kbd {
   min-width: 0;
 }
 
-/* Hides or shows a lane's stopped sessions. Faint until the lane is hovered,
-   and kept visible while it hides something. */
+/* Hides or shows a lane's stopped sessions. */
 .lane-eye {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
-  height: 20px;
+  min-width: 24px;
+  height: 24px;
   padding: 0 5px;
   margin-right: 4px;
   border: none;
   border-radius: var(--radius-s);
   background: none;
-  color: var(--text-3);
+  color: var(--text-2);
   font: 500 10.5px var(--font-ui);
   cursor: pointer;
-  opacity: 0.45;
-}
-
-.lane-head-row:hover .lane-eye,
-.lane-eye:focus-visible,
-.lane-eye.hiding {
-  opacity: 1;
 }
 
 .lane-eye:hover {

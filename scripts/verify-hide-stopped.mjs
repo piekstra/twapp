@@ -11,6 +11,7 @@ const dir = process.env.TWAPP_ARTIFACT_DIR || await fs.mkdtemp(path.join(os.tmpd
 await fs.mkdir(dir, { recursive: true });
 const browser = await chromium.launch({ headless: true });
 const results = [];
+let contrast;
 try {
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
@@ -62,6 +63,18 @@ try {
     assert.equal(await lane('priority').locator('.lane-head .count').innerText(), '2');
     assert.equal(await eye.innerText(), '2', 'the eye counts what it hides');
     assert.equal(await eye.getAttribute('aria-pressed'), 'true');
+    assert.equal(await eye.getAttribute('aria-label'), 'Hide stopped sessions in Priority (2 hidden)');
+    const box = await eye.boundingBox();
+    assert.ok(box.width >= 24 && box.height >= 24, `eye target ${box.width}x${box.height}`);
+    // The icon and its count against the rail, not hovered: at least 4.5:1.
+    await page.mouse.move(900, 700);
+    contrast = await eye.evaluate(el => {
+      const lum = c => { const v = c.match(/[\d.]+/g).slice(0, 3).map(Number).map(x => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722; };
+      let bg = el; while (bg.parentElement && ['transparent', 'rgba(0, 0, 0, 0)'].includes(getComputedStyle(bg).backgroundColor)) bg = bg.parentElement;
+      const f = lum(getComputedStyle(el).color), b = lum(getComputedStyle(bg).backgroundColor);
+      return (Math.max(f, b) + 0.05) / (Math.min(f, b) + 0.05);
+    });
+    assert.ok(contrast >= 4.5, `eye contrast ${contrast.toFixed(2)}:1`);
     assert.equal(await names('background').then(n => n.length), 1, 'other lanes keep theirs');
 
     // A lane whose sessions are all stopped says so instead of looking empty.
@@ -81,7 +94,7 @@ try {
     // Showing them again restores the rows.
     await lane('priority').locator('.lane-eye').click();
     assert.equal((await names('priority')).length, 4);
-    results.push({ theme, ok: true });
+    results.push({ theme, ok: true, contrast });
     await context.close();
   }
 } finally {

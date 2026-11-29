@@ -286,6 +286,7 @@ export default function SessionRail({
                       className={`lane-eye${hiding ? " hiding" : ""}`}
                       onClick={() => onToggleStopped(l.lane)}
                       aria-pressed={hiding}
+                      aria-label={`Hide stopped sessions in ${l.label}${hiding && hidden > 0 ? ` (${hidden} hidden)` : ""}`}
                       title={
                         hiding
                           ? `Show stopped sessions in ${l.label}${hidden ? ` (${hidden} hidden)` : ""}`

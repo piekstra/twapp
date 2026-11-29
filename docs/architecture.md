@@ -449,6 +449,12 @@ note, when it was archived, and each copy with the path the harness reads.
   state, name, time in that state and the headline; the full list in `split`
   also shows the ticket and state label. Sessions that need attention are
   tinted and counted in the header. Selecting a suspended session starts it.
+  An eye in a lane's header hides that lane's stopped (`suspended`) sessions;
+  the setting is per lane, kept per viewer, and applies to the full list and
+  the switcher. The selected session and one that needs attention stay
+  listed, a lane with every row hidden says how many are hidden, `⌥⌘↑`/`⌥⌘↓`
+  skip hidden rows, and a drag still sends the full order, hidden sessions
+  included.
 - **Thin bar.** Each sidebar collapses to a strip a few pixels wide with one
   tick per session, colored by what the session needs; a tick selects its
   session and hovering the strip shows the full sidebar over the terminal.
@@ -509,7 +515,7 @@ Keyboard:
 
 | Shortcut | Action |
 |---|---|
-| `⌘1` to `⌘9` | Select the session at that position among the rows showing (folded lanes are skipped). |
+| `⌘1` to `⌘9` | Select the session at that position among the rows showing (folded lanes and hidden stopped sessions are skipped). |
 | `⌘J` | Jump to the next session that needs attention. |
 | `⌘[` | Back to the session viewed before this one; again to return. The panel footer shows the same, at the left of the version. |
 | `⌘K` | Command palette: switch to or open any known session, new session, fork, settings. |
@@ -523,7 +529,9 @@ Keyboard:
 | `⌘=`, `⌘-`, `⌘⇧0` | Zoom in, out, reset. |
 
 The list keeps the user's order (drag to reorder) rather than sorting by state,
-so a session's `⌘` number does not change while its state does. Sessions sit in
+so a session's `⌘` number does not change with its state, except in a lane
+hiding its stopped sessions: a row that leaves or rejoins the list there
+shifts the numbers after it. Sessions sit in
 one of four lanes the user assigns (`priority`, `background`, `blocked`, `parked`); every
 view lists them lane by lane, keeping the user's order within each. A new
 session starts at the top of its lane. The backend

@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import type { SessionView } from "./api";
 import { hiddenFromList, listedSessions } from "./railFilter";
 
-const session = (key: string, lane: SessionView["lane"] | undefined, state: string) =>
-  ({ key, lane, status: { state } }) as unknown as SessionView;
+const session = (key: string, lane: SessionView["lane"] | undefined, state: string, attention = false) =>
+  ({ key, lane, attention, status: { state } }) as unknown as SessionView;
 
 const sessions = [
   session("/a", "priority", "working"),
@@ -22,6 +22,10 @@ it("hides only stopped sessions in the lanes that hide them", () => {
 
 it("keeps the selected session listed even when it is stopped", () => {
   expect(hiddenFromList(sessions[1], ["priority"], "/b")).toBe(false);
+});
+
+it("keeps a stopped session that needs the user listed", () => {
+  expect(hiddenFromList(session("/f", "priority", "suspended", true), ["priority"], null)).toBe(false);
 });
 
 it("lists what the shortcuts count: no folded lanes, no hidden rows", () => {
