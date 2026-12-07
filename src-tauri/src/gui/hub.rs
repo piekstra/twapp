@@ -1086,11 +1086,8 @@ impl Hub {
         // is no longer done, and leaves the completed list until marked done
         // again. Two opens racing both clear the same mark.
         if !self.is_hosted(&key) {
-            let done = read_session(Path::new(&key)).ok().and_then(|d| d.quick_task?.done).is_some();
-            if done {
-                if let Err(e) = crate::cli::quick::undo(Path::new(&key)) {
-                    log::warn!("clearing the done mark of {}: {}", key, e);
-                }
+            if let Err(e) = crate::cli::quick::reopened(Path::new(&key)) {
+                log::warn!("clearing the done mark of {}: {}", key, e);
             }
             self.inner.lock().completed.retain(|c| c.key != key);
         }
@@ -1424,6 +1421,7 @@ impl Hub {
                 prefill: args.prefill.clone(),
                 env: {
                     let mut env = session_env(key);
+                    env.push((crate::cli::quick::AGENT_TAB_VAR.to_string(), "1".to_string()));
                     if let Some(brief) = &args.brief {
                         env.push((crate::cli::BRIEF_VAR.to_string(), brief.clone()));
                     }

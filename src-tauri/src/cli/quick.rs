@@ -38,6 +38,27 @@ its pull requests and tickets, and end your turn with the same summary; the wind
 user asks for more afterwards, run twapp done --undo first. If the work turns out larger than one quick task, say so rather \
 than cutting it short.";
 
+/// Set only in the environment of a session's main tab, where its agent
+/// runs, so `twapp done` from the agent can tell itself from a shell tab.
+pub const AGENT_TAB_VAR: &str = "TWAPP_AGENT_TAB";
+
+/// Whether `twapp done` for `key` comes from that session's agent, during
+/// a turn: its main tab's environment names the session and marks the tab.
+/// From a shell tab, another session or the user's own terminal, the window
+/// archives the task once its agent is idle rather than after a turn ends.
+pub fn from_agent(key: &str, session_key: Option<&str>, agent_tab: Option<&str>) -> bool {
+    agent_tab == Some("1") && session_key.is_some_and(|k| crate::gui::hub::session_key(k) == key)
+}
+
+/// A quick task opened in the window again after it was archived as done
+/// has more to do: clear the mark. Returns whether there was one.
+pub fn reopened(dir: &Path) -> Result<bool, String> {
+    match super::session::read_session(dir) {
+        Ok(data) if data.quick_task.as_ref().is_some_and(|t| t.done.is_some()) => undo(dir),
+        _ => Ok(false),
+    }
+}
+
 /// Where quick tasks are created, inside the work directory.
 pub const DIR_NAME: &str = "quick-tasks";
 
@@ -175,7 +196,11 @@ pub fn cmd_done(dir: Option<&str>, summary: Option<&str>, undo_done: bool) -> i3
             }
         };
     }
-    let in_turn = std::env::var("TWAPP_SESSION_KEY").is_ok_and(|k| crate::gui::hub::session_key(&k) == key);
+    let in_turn = from_agent(
+        &key,
+        std::env::var("TWAPP_SESSION_KEY").ok().as_deref(),
+        std::env::var(AGENT_TAB_VAR).ok().as_deref(),
+    );
     match mark_done(&dir, summary.unwrap_or_default(), in_turn) {
         Ok(_) => {
             super::hub_link::notify_changed();
@@ -303,6 +328,35 @@ mod tests {
         assert!(undo(&dir).unwrap());
         assert!(!undo(&dir).unwrap());
         assert_eq!(super::super::session::read_session(&dir).unwrap().quick_task, Some(QuickTask::default()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_agents_own_tab_marks_done_in_a_turn() {
+        let dir = std::env::temp_dir().join(format!("twapp-quick-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = crate::gui::hub::session_key(&dir.to_string_lossy());
+        assert!(from_agent(&key, Some(&key), Some("1")));
+        assert!(!from_agent(&key, Some(&key), None), "a shell tab of the same session");
+        assert!(!from_agent(&key, Some("/elsewhere"), Some("1")), "another session's agent");
+        assert!(!from_agent(&key, None, None), "the user's own terminal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_a_done_task_again_clears_its_mark() {
+        let dir = std::env::temp_dir().join(format!("twapp-quick-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!reopened(&dir).unwrap(), "no session file");
+        let mut data: super::super::session::SessionData =
+            serde_json::from_value(serde_json::json!({"session_id": "a", "name": "help sam"})).unwrap();
+        super::super::session::write_session(&dir, &data).unwrap();
+        assert!(!reopened(&dir).unwrap(), "not a quick task");
+        data.quick_task = Some(QuickTask { done: Some(done("2026-12-07T10:00:05Z", true)) });
+        super::super::session::write_session(&dir, &data).unwrap();
+        assert!(reopened(&dir).unwrap());
+        assert_eq!(super::super::session::read_session(&dir).unwrap().quick_task, Some(QuickTask::default()));
+        assert!(!reopened(&dir).unwrap(), "already cleared");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

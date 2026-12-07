@@ -1430,6 +1430,7 @@ function SessionLauncher({
               if (newSessionQuick && !e.metaKey && !e.ctrlKey) document.getElementById("new-session-brief")?.focus();
               else handleCreateSession();
             }}
+            aria-describedby="new-session-name-hint"
             placeholder={
               newSessionTicket.trim()
                 ? "Optional: named after the ticket when empty"
@@ -1439,9 +1440,9 @@ function SessionLauncher({
             }
             autoFocus
           />
-          <span className="new-session-hint">
+          <span className="new-session-hint" id="new-session-name-hint">
             {newSessionQuick
-              ? "The agent renames it once it understands the work. Its directory goes in quick-tasks in your work directory."
+              ? "Enter moves on to What to do. The agent renames the task once it understands the work. Its directory goes in quick-tasks in your work directory."
               : newSessionTicket.trim()
                 ? "The session's directory in your work directory is named after the ticket."
                 : "Also names the session's directory in your work directory."}
@@ -1459,8 +1460,11 @@ function SessionLauncher({
               onChange={(e) => setNewSessionBrief(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && handleCreateSession()}
               placeholder="Paste the Slack thread or ticket link and say what's needed."
+              aria-describedby="new-session-brief-hint"
             />
-            <span className="new-session-hint">The agent's first message. ⌘Enter starts it.</span>
+            <span className="new-session-hint" id="new-session-brief-hint">
+              The agent's first message. ⌘Enter starts the task.
+            </span>
           </div>
         )}
 

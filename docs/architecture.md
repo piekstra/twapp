@@ -68,6 +68,8 @@ Every PTY has these environment variables:
 
 - `TWAPP_SESSION_KEY`: the session directory.
 - `TWAPP_SESSION_ID`: the twapp session id.
+- `TWAPP_AGENT_TAB=1`, on the main tab only, where the agent runs: `twapp done`
+  tells the agent's call from one in a shell tab of the same session.
 
 Inherited `CLAUDECODE` and `CLAUDE_CODE_*` variables are removed. A harness that
 inherits them from a parent Claude session writes neither a status file nor a
@@ -452,7 +454,9 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   context, with the value in the spawn request's environment; the `--` keeps a
   brief that begins with a dash, such as a pasted list, from reading as an
   option, which both harnesses reject. Another harness,
-  or a command given with `--run`, gets it typed for the user to send. Only the
+  or a command given with `--run`, gets it typed for the user to send, on one
+  line, since a shell that got it (a harness that is missing or exited) would
+  run every line but the last. Only the
   first start carries it, through the session's pending launch arguments.
 - **Instructions.** `session_env` adds `quick::CONTEXT` to `SESSION_CONTEXT`
   for a quick task: rename the session once the work is understood, follow the
