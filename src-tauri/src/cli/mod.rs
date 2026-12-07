@@ -882,13 +882,17 @@ pub const BRIEF_VAR: &str = "TWAPP_BRIEF";
 /// it, from an argument naming `BRIEF_VAR` after `--`, so a brief that
 /// begins with a dash (a pasted list) is not read as an option; another
 /// harness, or a command given with `--run`, gets it typed for the user to
-/// send, on one line: typed into a shell (a harness that is missing or
-/// exited), a line break would run the line before it. Returns the command,
-/// the text to type, and the value for `BRIEF_VAR`.
+/// send, as one line of plain text: typed into a shell (a harness that is
+/// missing or exited), a line break would run the line before it, and other
+/// control characters (Ctrl-O, escape sequences) can accept or edit the
+/// line. Returns the command, the text to type, and the value for `BRIEF_VAR`.
 fn deliver_brief(command: String, brief: Option<String>, takes_prompt: bool) -> (String, Option<String>, Option<String>) {
     match brief {
         Some(b) if takes_prompt => (format!("{} -- \"${}\"", command, BRIEF_VAR), None, Some(b)),
-        Some(b) => (command, Some(b.split(['\r', '\n']).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ")), None),
+        Some(b) => {
+            let plain: String = b.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            (command, Some(plain.split_whitespace().collect::<Vec<_>>().join(" ")), None)
+        }
         None => (command, None, None),
     }
 }
@@ -3013,6 +3017,11 @@ mod brief_tests {
             deliver_brief("agy".into(), Some("- run a\r\n\n- then rm -rf b\n".into()), false),
             ("agy".to_string(), Some("- run a - then rm -rf b".to_string()), None),
             "typed on one line, so a shell that gets it runs nothing"
+        );
+        assert_eq!(
+            deliver_brief("agy".into(), Some("run a\x0f\x1b[201~ then\tb\x7f".into()), false),
+            ("agy".to_string(), Some("run a [201~ then b".to_string()), None),
+            "no control character reaches the line editor"
         );
         assert_eq!(deliver_brief("claude".into(), None, true), ("claude".to_string(), None, None));
     }

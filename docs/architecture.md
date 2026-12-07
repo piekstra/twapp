@@ -454,9 +454,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   context, with the value in the spawn request's environment; the `--` keeps a
   brief that begins with a dash, such as a pasted list, from reading as an
   option, which both harnesses reject. Another harness,
-  or a command given with `--run`, gets it typed for the user to send, on one
-  line, since a shell that got it (a harness that is missing or exited) would
-  run every line but the last. Only the
+  or a command given with `--run`, gets it typed for the user to send, as one
+  line of plain text, since a shell that got it (a harness that is missing or
+  exited) would run every line but the last, and other control characters can
+  accept or edit the line. Only the
   first start carries it, through the session's pending launch arguments.
 - **Instructions.** `session_env` adds `quick::CONTEXT` to `SESSION_CONTEXT`
   for a quick task: rename the session once the work is understood, follow the
