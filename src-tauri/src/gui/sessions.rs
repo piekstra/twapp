@@ -411,6 +411,8 @@ pub async fn create_and_launch_session(
     provider: String,
     github: bool,
     chrome: bool,
+    quick: Option<bool>,
+    brief: Option<String>,
 ) -> Result<String, String> {
     let provider = AgentProvider::parse(&provider)
         .ok_or_else(|| format!("Unknown agent harness: {}", provider))?;
@@ -440,6 +442,7 @@ pub async fn create_and_launch_session(
         None,
         None,
         chrome,
+        crate::cli::NewSession { quick: quick.unwrap_or(false), brief },
     )?;
 
     open_in_hub(&result.app_args)
@@ -1249,6 +1252,7 @@ fn imported_session_data(
         imported_from: Some(original_cwd.to_string()),
         use_chrome: None,
         override_terminal_theme: None,
+        quick_task: None,
     }
 }
 

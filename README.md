@@ -117,11 +117,15 @@ twapp work ABC-1234               # new session for a Jira ticket, named after i
 twapp work owner/repo#42          # new session for a GitHub issue
 twapp work --name "research"      # new session without a ticket
 twapp work ABC-1234 --background  # start it without switching to it
+twapp work --quick --name "help Sam" --brief "Sam needs the payout migrations run: <thread link>"
+                                  # a quick task: it archives itself once done
 twapp resume                      # open the session in the current directory
 twapp status                      # what every open session is doing
 ```
 
 A session is a directory holding a `.twapp-session.json` file. `twapp work` creates the directory under your configured work directory and hands the session to the window, starting the window if it is not running. In the window, `⌘N` starts a new session and `⌘K` opens any session twapp knows about.
+
+A quick task is a session for one small piece of work, started with `--quick` or the Quick task choice in the new session form. Its brief is the agent's first message. The agent renames the session once it understands the work and runs `twapp done --summary` when it is finished; the window then archives the session once you are not on it, and lists it with its summary under Done in the sidebar, where Reopen starts it again.
 
 ### States
 
@@ -289,7 +293,8 @@ A relay is a chat channel you share with colleagues' agents. One session you run
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |
-| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork) |
+| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message) |
+| `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
 | `twapp sessions` | List every session on disk |

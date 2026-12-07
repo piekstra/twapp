@@ -526,6 +526,30 @@ export default function SessionPanel({
           <span className="spacer" />
           <button className="button ghost danger" onClick={onCloseSession} title="Stop and remove from the window">Close</button>
         </div>
+        {session.quick_task && (
+          <div className={`quick-state${session.quick_task.done ? " done" : ""}`}>
+            <div className="quick-state-head">
+              <span className="quick-badge">{session.quick_task.done ? "Quick task, done" : "Quick task"}</span>
+              <span className="quick-state-hint">
+                {session.quick_task.done
+                  ? `Marked done ${sinceLabel(session.quick_task.done.at, now)} ago. It is archived once you leave it, and listed under Done.`
+                  : "Archives itself when its agent finishes the work, then shows under Done in the sidebar."}
+              </span>
+            </div>
+            {session.quick_task.done && (
+              <>
+                <div className="quick-state-summary">
+                  <Linkify text={session.quick_task.done.summary} />
+                </div>
+                <div className="quick-state-actions">
+                  <button className="button ghost small" onClick={() => hubApi.keepTask(directory).catch(console.error)} title="Clear the done mark, so the session stays">
+                    Keep it
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {session.archive_note != null && (
           <div className="archive-state">
             <span className="archive-badge">Archived</span>

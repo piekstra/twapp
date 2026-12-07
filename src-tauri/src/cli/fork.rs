@@ -206,6 +206,7 @@ pub fn prepare_fork_session(
                 imported_from: None,
                 use_chrome: None,
                 override_terminal_theme: None,
+                quick_task: None,
             },
         )
     } else {
@@ -251,6 +252,7 @@ pub fn prepare_fork_session(
                 imported_from: None,
                 use_chrome: None,
                 override_terminal_theme: None,
+                quick_task: None,
             },
         )
     };

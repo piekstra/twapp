@@ -437,6 +437,44 @@ note, when it was archived, and each copy with the path the harness reads.
   searches notes, and has an Archived only filter; `twapp archive [--note]`
   and `twapp unarchive`.
 
+## Quick tasks
+
+A quick task is a session for one small piece of work that leaves the window
+once it is done. `quick_task` in `.twapp-session.json` marks it, and
+`cli::quick` holds its rules.
+
+- **Starting.** `twapp work --quick`, or Quick task in the new session form,
+  makes the session in `quick-tasks/<name>` under the work directory, adding
+  `-2`, `-3` and so on rather than reusing a directory, since quick tasks often
+  share a name. `--brief` (What to do, in the form) is the agent's first
+  message. Claude and Codex take it as their opening prompt, which the command
+  names as `"$TWAPP_BRIEF"` for the same 1024-byte reason as the session
+  context, with the value in the spawn request's environment. Another harness,
+  or a command given with `--run`, gets it typed for the user to send. Only the
+  first start carries it, through the session's pending launch arguments.
+- **Instructions.** `session_env` adds `quick::CONTEXT` to `SESSION_CONTEXT`
+  for a quick task: rename the session once the work is understood, follow the
+  user's own instructions on whether it needs a ticket and what finishing it
+  involves, and run `twapp done --summary` when nothing is left.
+- **Done.** `twapp done` records `quick_task.done`: when, the summary, and
+  whether the session's own agent set it during a turn. It refuses while a
+  blocker, decision or action is open. `--undo`, and Keep it in the panel,
+  clear it.
+- **Archiving.** Every fifth status poll, `Hub::archive_done_tasks` archives
+  each task marked done once `quick::ready_to_archive` holds: the user is not
+  on it (selected in a focused window), no blocker or ask is open, follow-ups
+  included, and the agent is idle, after the turn that set the mark when its
+  own agent set it. It closes the session, records a `CompletedTask` (name,
+  summary, when) in `hub.json`, and archives it with the summary as the note.
+- **Completed.** The snapshot carries the tasks completed in the last 30 days.
+  The sidebar lists the last week's under Done, each with its summary and
+  Reopen, which unarchives the session and wakes it. A task that enters the
+  window again (Reopen, `twapp wake`, opening it from All sessions) loses its
+  done mark and leaves the list.
+- **Surfaces.** A bolt on the task's row, a check once done with "Done,
+  archived when you leave it", the panel's Quick task block, `twapp status`,
+  and New quick task in the command palette.
+
 ## Window layout
 
 - **Layouts.** `right` (the default) puts one sidebar right of the terminal,

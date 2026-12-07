@@ -1,0 +1,237 @@
+//! Quick tasks: sessions for one small piece of work that leave the window
+//! once it is done. The agent says so with `twapp done`; the window archives
+//! the session when that turn has ended, the user is not on it, and nothing
+//! in it waits on the user.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::status::engine::State;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuickTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<Done>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Done {
+    pub at: String,
+    /// What was done and where it ended, in the agent's words.
+    pub summary: String,
+    /// Recorded by the session's own agent, during a turn that is still
+    /// going: the session waits for that turn to end.
+    #[serde(default)]
+    pub in_turn: bool,
+}
+
+/// Added to the session context of a quick task. No double quotes or
+/// backslashes, as with `hub::SESSION_CONTEXT`.
+pub const CONTEXT: &str = "This session is a quick task: one small, self-contained piece of work that ends by archiving itself, \
+so it leaves the user's session list once done. As soon as you understand what the work is, rename the session to a short name \
+for it with twapp rename. Whether the work needs a ticket, and what finishing it involves, come from the user's own instructions \
+and skills for the repository or organization it touches: follow them. When it goes through a ticket, carry it through every \
+step their process names, such as review, merge, release, deploy and verification, and keep the ticket's status in step; \
+opening a pull request does not finish it. While the work waits on someone, record a blocker and wait. When everything is \
+finished and nothing is left to wait for, run twapp done --summary with what was done and where it ended, with full links to \
+its pull requests and tickets, and end your turn with the same summary; the window archives the session after that turn. If the \
+user asks for more afterwards, run twapp done --undo first. If the work turns out larger than one quick task, say so rather \
+than cutting it short.";
+
+/// Where quick tasks are created, inside the work directory.
+pub const DIR_NAME: &str = "quick-tasks";
+
+/// A directory for a new quick task named `slug` under `root`: never one an
+/// earlier task used, since quick tasks often share a name ("help Sam").
+pub fn new_dir(root: &Path, slug: &str) -> PathBuf {
+    let base = root.join(DIR_NAME);
+    let slug = if slug.is_empty() { "task" } else { slug };
+    (1..)
+        .map(|n| if n == 1 { base.join(slug) } else { base.join(format!("{}-{}", slug, n)) })
+        .find(|dir| !dir.exists())
+        .expect("an unused name")
+}
+
+/// Open items that mean the work is not finished: blockers it waits on,
+/// and decisions and actions it needs from the user.
+fn unfinished(dir: &Path) -> Vec<String> {
+    let blockers = super::blockers::load(dir)
+        .into_iter()
+        .filter(|b| b.is_open())
+        .map(|b| format!("blocker {}: {}", b.id, b.title));
+    let asks = super::asks::open_asks(dir)
+        .into_iter()
+        .filter(|a| a.kind != super::asks::AskKind::Followup)
+        .map(|a| format!("{} {}: {}", a.kind.noun(), a.id, a.title));
+    blockers.chain(asks).collect()
+}
+
+/// Whether anything in the session still waits on the user or on someone
+/// else, follow-ups included: the session stays until they are handled.
+pub fn waiting(dir: &Path) -> bool {
+    super::blockers::load(dir).iter().any(|b| b.is_open()) || !super::asks::open_asks(dir).is_empty()
+}
+
+pub fn mark_done(dir: &Path, summary: &str, in_turn: bool) -> Result<Done, String> {
+    let mut data = super::session::read_session(dir)?;
+    let Some(task) = data.quick_task.as_mut() else {
+        return Err("this session is not a quick task; twapp archive puts a session away".to_string());
+    };
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err("say what was done in --summary".to_string());
+    }
+    let open = unfinished(dir);
+    if !open.is_empty() {
+        return Err(format!(
+            "the work still waits on these; resolve, answer or drop them first:\n  {}",
+            open.join("\n  ")
+        ));
+    }
+    let done = Done { at: chrono::Utc::now().to_rfc3339(), summary: summary.to_string(), in_turn };
+    task.done = Some(done.clone());
+    super::session::write_session(dir, &data)?;
+    Ok(done)
+}
+
+/// Clear a quick task's done mark. Returns whether it had one.
+pub fn undo(dir: &Path) -> Result<bool, String> {
+    let mut data = super::session::read_session(dir)?;
+    if data.quick_task.as_mut().and_then(|t| t.done.take()).is_none() {
+        return Ok(false);
+    }
+    super::session::write_session(dir, &data)?;
+    Ok(true)
+}
+
+/// Whether the window may archive a quick task marked done: the user is not
+/// on it, nothing in it waits, its agent is not at work, and when its own
+/// agent marked it done, the turn that did so has ended.
+pub fn ready_to_archive(done: &Done, state: State, since: &str, on_screen: bool, waiting: bool) -> bool {
+    if on_screen || waiting {
+        return false;
+    }
+    match state {
+        State::YourTurn | State::Errored => !done.in_turn || since >= done.at.as_str(),
+        State::Shell | State::Exited | State::Suspended => true,
+        State::Starting | State::Working | State::NeedsApproval => false,
+    }
+}
+
+pub fn cmd_done(dir: Option<&str>, summary: Option<&str>, undo_done: bool) -> i32 {
+    let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let key = crate::gui::hub::session_key(&dir.to_string_lossy());
+    let dir = PathBuf::from(&key);
+    if undo_done {
+        return match undo(&dir) {
+            Ok(true) => {
+                super::hub_link::notify_changed();
+                println!("No longer done; the session stays in the window.");
+                0
+            }
+            Ok(false) => {
+                println!("It was not marked done.");
+                0
+            }
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                1
+            }
+        };
+    }
+    let in_turn = std::env::var("TWAPP_SESSION_KEY").is_ok_and(|k| crate::gui::hub::session_key(&k) == key);
+    match mark_done(&dir, summary.unwrap_or_default(), in_turn) {
+        Ok(_) => {
+            super::hub_link::notify_changed();
+            if in_turn {
+                println!("Marked done. End your turn with the same summary: the window archives this session once the turn ends, unless the user is on it or a follow-up is open.");
+            } else {
+                println!("Marked done. The window archives the session once its agent is idle, unless the user is on it or a follow-up is open.");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn done(at: &str, in_turn: bool) -> Done {
+        Done { at: at.to_string(), summary: "s".to_string(), in_turn }
+    }
+
+    #[test]
+    fn a_task_marked_done_in_its_turn_waits_for_the_turn_to_end() {
+        let d = done("2026-12-07T10:00:05Z", true);
+        let before = "2026-12-07T10:00:00Z";
+        let after = "2026-12-07T10:00:09Z";
+        assert!(!ready_to_archive(&d, State::Working, before, false, false));
+        assert!(!ready_to_archive(&d, State::YourTurn, before, false, false), "a state read before the turn began");
+        assert!(ready_to_archive(&d, State::YourTurn, after, false, false));
+        assert!(!ready_to_archive(&d, State::YourTurn, after, true, false), "the user is on it");
+        assert!(!ready_to_archive(&d, State::YourTurn, after, false, true), "something in it waits");
+        assert!(!ready_to_archive(&d, State::NeedsApproval, after, false, false));
+    }
+
+    #[test]
+    fn a_task_marked_done_from_outside_goes_once_idle() {
+        let d = done("2026-12-07T10:00:05Z", false);
+        assert!(ready_to_archive(&d, State::YourTurn, "2026-12-07T09:00:00Z", false, false));
+        assert!(ready_to_archive(&d, State::Suspended, "2026-12-01T09:00:00Z", false, false));
+        assert!(!ready_to_archive(&d, State::Starting, "2026-12-07T10:00:09Z", false, false));
+    }
+
+    #[test]
+    fn a_new_task_never_reuses_a_directory() {
+        let root = std::env::temp_dir().join(format!("twapp-quick-{}", uuid::Uuid::new_v4()));
+        let first = new_dir(&root, "help-sam");
+        assert_eq!(first, root.join("quick-tasks/help-sam"));
+        std::fs::create_dir_all(&first).unwrap();
+        assert_eq!(new_dir(&root, "help-sam"), root.join("quick-tasks/help-sam-2"));
+        assert_eq!(new_dir(&root, ""), root.join("quick-tasks/task"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn done_is_refused_while_the_work_waits_and_for_other_sessions() {
+        let dir = std::env::temp_dir().join(format!("twapp-quick-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data: super::super::session::SessionData =
+            serde_json::from_value(serde_json::json!({"session_id": "a", "name": "help sam"})).unwrap();
+        super::super::session::write_session(&dir, &data).unwrap();
+        assert!(mark_done(&dir, "migrated", true).unwrap_err().contains("not a quick task"));
+
+        data.quick_task = Some(QuickTask::default());
+        super::super::session::write_session(&dir, &data).unwrap();
+        super::super::asks::add(&dir, super::super::asks::AskKind::Decision, "Which database?", Default::default()).unwrap();
+        let refused = mark_done(&dir, "migrated", true).unwrap_err();
+        assert!(refused.contains("Which database?"), "{}", refused);
+
+        let id = super::super::asks::open_asks(&dir)[0].id.clone();
+        super::super::asks::update(&dir, &id, |a| {
+            a.close(super::super::asks::AskStatus::Dropped, None, "user");
+            Ok(())
+        })
+        .unwrap();
+        super::super::asks::add(&dir, super::super::asks::AskKind::Followup, "Tidy the old table", Default::default()).unwrap();
+        assert!(mark_done(&dir, "  ", true).is_err());
+        let d = mark_done(&dir, "migrated", true).unwrap();
+        assert_eq!(super::super::session::read_session(&dir).unwrap().quick_task.unwrap().done, Some(d));
+        assert!(waiting(&dir), "an open follow-up keeps it in the window");
+
+        assert!(undo(&dir).unwrap());
+        assert!(!undo(&dir).unwrap());
+        assert_eq!(super::super::session::read_session(&dir).unwrap().quick_task, Some(QuickTask::default()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_context_reads_inside_a_toml_string() {
+        assert!(!CONTEXT.contains('"') && !CONTEXT.contains('\\'));
+    }
+}

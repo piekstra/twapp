@@ -2,7 +2,8 @@ import { askSummary } from "./AskList";
 import { useEffect, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
 import { hiddenFromList } from "./railFilter";
-import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type Lane, type SessionView } from "./api";
+import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
+import CompletedTasks, { QuickMark } from "./CompletedTasks";
 
 export function StateDot({ session }: { session: SessionView }) {
   const state = session.status.state;
@@ -49,6 +50,9 @@ interface Props {
   side: "left" | "right";
   /** Render only the header (the sidebar's toolbar) or only the list. */
   part?: "all" | "header" | "list";
+  /** Quick tasks archived once done, newest first. */
+  completed: CompletedTask[];
+  onReopen: (key: string) => Promise<void>;
 }
 
 /** Sessions' efforts, computed once per render of the list. */
@@ -79,6 +83,8 @@ export default function SessionRail({
   onLayout,
   side,
   part = "all",
+  completed,
+  onReopen,
 }: Props) {
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ key: string | null; lane: Lane } | null>(null);
@@ -174,6 +180,7 @@ export default function SessionRail({
           <div className="rail-row-top">
             <StateDot session={s} />
             <span className="rail-name">{s.name}</span>
+            {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
           </div>
@@ -195,6 +202,7 @@ export default function SessionRail({
               {effortMap(sessions).get(s.key) && <span className="rail-effort">{effortMap(sessions).get(s.key)}</span>}
             </div>
           )}
+          {s.quick_task?.done && <div className="rail-done-note">Done, archived when you leave it</div>}
           {headline && <div className={`rail-headline${compact ? " one-line" : ""}`}>{headline}</div>}
         </div>
       </div>
@@ -312,6 +320,7 @@ export default function SessionRail({
                 </div>
               );
             })}
+          <CompletedTasks tasks={completed} now={now} onReopen={onReopen} />
         </div>
       )}
 

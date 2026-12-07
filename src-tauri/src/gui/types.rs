@@ -24,6 +24,10 @@ pub struct GuiArgs {
     #[arg(long)]
     pub prefill: Option<String>,
 
+    /// The agent's first message, for a command that names `$TWAPP_BRIEF`
+    #[arg(long)]
+    pub brief: Option<String>,
+
     /// Path to a .twapp-ticket.json file with ticket metadata
     #[arg(long)]
     pub ticket: Option<String>,
