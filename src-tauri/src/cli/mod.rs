@@ -79,7 +79,7 @@ pub enum Commands {
         quick: bool,
         /// The agent's first message: what to do, who asked, links. Claude
         /// and Codex start on it; another harness gets it typed to send.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         brief: Option<String>,
     },
     /// Resume session in current directory
@@ -299,7 +299,7 @@ pub enum Commands {
     Done {
         /// What was done and where it ended, with links to its pull requests
         /// and tickets; shown with the task once it is archived
-        #[arg(long, required_unless_present = "undo")]
+        #[arg(long, required_unless_present = "undo", allow_hyphen_values = true)]
         summary: Option<String>,
         /// Clear the done mark, so the session stays
         #[arg(long, conflicts_with = "summary")]
@@ -879,12 +879,13 @@ pub struct NewSession {
 pub const BRIEF_VAR: &str = "TWAPP_BRIEF";
 
 /// How a new session's brief reaches its agent: Claude and Codex start on
-/// it, from an argument naming `BRIEF_VAR`; another harness, or a command
-/// given with `--run`, gets it typed for the user to send. Returns the
-/// command, the text to type, and the value for `BRIEF_VAR`.
+/// it, from an argument naming `BRIEF_VAR` after `--`, so a brief that
+/// begins with a dash (a pasted list) is not read as an option; another
+/// harness, or a command given with `--run`, gets it typed for the user to
+/// send. Returns the command, the text to type, and the value for `BRIEF_VAR`.
 fn deliver_brief(command: String, brief: Option<String>, takes_prompt: bool) -> (String, Option<String>, Option<String>) {
     match brief {
-        Some(b) if takes_prompt => (format!("{} \"${}\"", command, BRIEF_VAR), None, Some(b)),
+        Some(b) if takes_prompt => (format!("{} -- \"${}\"", command, BRIEF_VAR), None, Some(b)),
         Some(b) => (command, Some(b), None),
         None => (command, None, None),
     }
@@ -2987,11 +2988,23 @@ mod brief_tests {
     use super::*;
 
     #[test]
+    fn a_brief_or_summary_may_start_with_a_dash() {
+        use clap::Parser;
+        let list = "- check the retry window\n- answer in the thread";
+        let cli = crate::Cli::try_parse_from(["twapp", "work", "--quick", "--name", "help ana", "--brief", list]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Work { brief: Some(ref b), .. }) if b == list));
+        let cli = crate::Cli::try_parse_from(["twapp", "done", "--summary", "- ran it"]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Done { summary: Some(ref s), .. }) if s == "- ran it"));
+        let cli = crate::Cli::try_parse_from(["twapp", "--cwd", "/w", "--brief", list, "--prefill", "-x"]).unwrap();
+        assert_eq!((cli.gui.brief.as_deref(), cli.gui.prefill.as_deref()), (Some(list), Some("-x")));
+    }
+
+    #[test]
     fn a_brief_is_the_opening_prompt_or_typed_to_send() {
         let brief = || Some("Run the migrations Sam asked for: https://example.com/thread".to_string());
         assert_eq!(
             deliver_brief("claude --session-id abc".into(), brief(), true),
-            ("claude --session-id abc \"$TWAPP_BRIEF\"".to_string(), None, brief())
+            ("claude --session-id abc -- \"$TWAPP_BRIEF\"".to_string(), None, brief())
         );
         assert_eq!(deliver_brief("agy".into(), brief(), false), ("agy".to_string(), brief(), None));
         assert_eq!(deliver_brief("claude".into(), None, true), ("claude".to_string(), None, None));
@@ -2999,8 +3012,10 @@ mod brief_tests {
 
     #[test]
     fn the_brief_reaches_the_command_unchanged_through_the_shell() {
-        let nasty = "it's \"quoted\", $(not run) `nor this`\nand a second line";
-        let (command, _, value) = deliver_brief("printf %s".into(), Some(nasty.to_string()), true);
+        let nasty = "- it's \"quoted\", $(not run) `nor this`\nand a second line";
+        // Stands in for a harness: prints its one argument after `--`.
+        let harness = "f() { [ \"$1\" = -- ] && [ $# -eq 2 ] && printf %s \"$2\"; }; f";
+        let (command, _, value) = deliver_brief(harness.into(), Some(nasty.to_string()), true);
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(&command)

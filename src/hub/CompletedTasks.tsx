@@ -113,7 +113,11 @@ export default function CompletedTasks({
                   <span className="done-hint">Starts its agent again on the same conversation.</span>
                 </div>
               )}
-              {expanded && error && reopening === null && <div className="inline-error">{error}</div>}
+              {expanded && error && reopening === null && (
+                <div className="inline-error" role="alert">
+                  {error}
+                </div>
+              )}
             </div>
           );
         })}

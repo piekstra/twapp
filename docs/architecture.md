@@ -448,8 +448,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   `-2`, `-3` and so on rather than reusing a directory, since quick tasks often
   share a name. `--brief` (What to do, in the form) is the agent's first
   message. Claude and Codex take it as their opening prompt, which the command
-  names as `"$TWAPP_BRIEF"` for the same 1024-byte reason as the session
-  context, with the value in the spawn request's environment. Another harness,
+  names as `-- "$TWAPP_BRIEF"` for the same 1024-byte reason as the session
+  context, with the value in the spawn request's environment; the `--` keeps a
+  brief that begins with a dash, such as a pasted list, from reading as an
+  option, which both harnesses reject. Another harness,
   or a command given with `--run`, gets it typed for the user to send. Only the
   first start carries it, through the session's pending launch arguments.
 - **Instructions.** `session_env` adds `quick::CONTEXT` to `SESSION_CONTEXT`
@@ -464,8 +466,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   each task marked done once `quick::ready_to_archive` holds: the user is not
   on it (selected in a focused window), no blocker or ask is open, follow-ups
   included, and the agent is idle, after the turn that set the mark when its
-  own agent set it. It closes the session, records a `CompletedTask` (name,
-  summary, when) in `hub.json`, and archives it with the summary as the note.
+  own agent set it. It closes the session, archives it with the summary as
+  the note, and only then records a `CompletedTask` (name, summary, when) in
+  `hub.json`, so Reopen never finds a task whose copy is still being written.
+  Times are compared parsed, not as text.
 - **Completed.** The snapshot carries the tasks completed in the last 30 days.
   The sidebar lists the last week's under Done, each with its summary and
   Reopen, which unarchives the session and wakes it. A task that enters the

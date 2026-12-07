@@ -524,7 +524,7 @@ function SessionLauncher({
         github: newSessionGithub,
         chrome: newSessionChrome,
         quick: newSessionQuick,
-        brief: newSessionBrief.trim() || null,
+        brief: newSessionQuick ? newSessionBrief.trim() || null : null,
       });
       setLauncherView("sessions");
       setNewSessionTicket("");
@@ -1424,7 +1424,12 @@ function SessionLauncher({
             type="text"
             value={newSessionName}
             onChange={(e) => setNewSessionName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleCreateSession()}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              // A quick task's brief is its main input: Enter moves on to it.
+              if (newSessionQuick && !e.metaKey && !e.ctrlKey) document.getElementById("new-session-brief")?.focus();
+              else handleCreateSession();
+            }}
             placeholder={
               newSessionTicket.trim()
                 ? "Optional: named after the ticket when empty"

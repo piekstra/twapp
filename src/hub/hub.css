@@ -35,8 +35,8 @@
   --state-your-turn: #e8a317;
   --state-error: #e5484d;
   --state-quiet: #b4b4bd;
-  --done: #23864f;
-  --done-soft: rgba(35, 134, 79, 0.12);
+  --done: #1b6e40;
+  --done-soft: rgba(27, 110, 64, 0.1);
 
   --bg-primary: var(--surface-0);
   --bg-secondary: var(--surface-1);

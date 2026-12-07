@@ -106,13 +106,16 @@ pub fn undo(dir: &Path) -> Result<bool, String> {
 
 /// Whether the window may archive a quick task marked done: the user is not
 /// on it, nothing in it waits, its agent is not at work, and when its own
-/// agent marked it done, the turn that did so has ended.
+/// agent marked it done, the turn that did so has ended. A time that does
+/// not parse counts as the turn still going.
 pub fn ready_to_archive(done: &Done, state: State, since: &str, on_screen: bool, waiting: bool) -> bool {
     if on_screen || waiting {
         return false;
     }
+    let parse = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let turn_ended = || matches!((parse(since), parse(&done.at)), (Some(s), Some(d)) if s >= d);
     match state {
-        State::YourTurn | State::Errored => !done.in_turn || since >= done.at.as_str(),
+        State::YourTurn | State::Errored => !done.in_turn || turn_ended(),
         State::Shell | State::Exited | State::Suspended => true,
         State::Starting | State::Working | State::NeedsApproval => false,
     }
@@ -176,6 +179,18 @@ mod tests {
         assert!(!ready_to_archive(&d, State::YourTurn, after, true, false), "the user is on it");
         assert!(!ready_to_archive(&d, State::YourTurn, after, false, true), "something in it waits");
         assert!(!ready_to_archive(&d, State::NeedsApproval, after, false, false));
+    }
+
+    #[test]
+    fn turn_times_compare_as_times_whatever_their_form() {
+        // What chrono writes, with an offset and fractional seconds, against
+        // the same instant and a later one written other ways.
+        let d = done(&chrono::DateTime::parse_from_rfc3339("2026-12-07T10:00:05.123456+00:00").unwrap().to_rfc3339(), true);
+        assert!(!ready_to_archive(&d, State::YourTurn, "2026-12-07T10:00:05Z", false, false), "a second earlier");
+        assert!(ready_to_archive(&d, State::YourTurn, "2026-12-07T10:00:06Z", false, false));
+        assert!(ready_to_archive(&d, State::YourTurn, "2026-12-07T05:00:06-05:00", false, false));
+        assert!(ready_to_archive(&d, State::YourTurn, &chrono::Utc::now().to_rfc3339(), false, false));
+        assert!(!ready_to_archive(&d, State::YourTurn, "not a time", false, false));
     }
 
     #[test]

@@ -100,6 +100,9 @@ try {
     await page.getByRole('radio', { name: 'Quick task' }).click();
     assert.equal(await page.locator('.launcher-title h1').textContent(), 'New Quick Task');
     await page.locator('#new-session-name').fill('help Lee');
+    await page.locator('#new-session-name').press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'new-session-brief', 'Enter in the name moves on to the brief');
+    assert.equal(await page.evaluate(() => window.__calls.some(c => c.cmd === 'create_and_launch_session')), false, 'and starts nothing');
     await page.locator('#new-session-brief').fill('Lee needs the two payout migrations run in uat: https://example.slack.com/archives/C1/p1');
     await page.screenshot({ path: path.join(dir, `quick-form-${theme}-${width}.png`) });
     await page.getByRole('button', { name: 'Start quick task' }).click();

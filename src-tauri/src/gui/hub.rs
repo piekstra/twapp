@@ -105,11 +105,15 @@ pub struct CompletedTask {
 const COMPLETED_DAYS: i64 = 30;
 
 /// The completed tasks still worth listing, newest first.
-fn recent_completed(mut tasks: Vec<CompletedTask>, now: chrono::DateTime<chrono::Utc>) -> Vec<CompletedTask> {
-    let cutoff = (now - chrono::Duration::days(COMPLETED_DAYS)).to_rfc3339();
-    tasks.retain(|t| t.archived_at >= cutoff);
-    tasks.sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
-    tasks
+fn recent_completed(tasks: Vec<CompletedTask>, now: chrono::DateTime<chrono::Utc>) -> Vec<CompletedTask> {
+    let cutoff = now - chrono::Duration::days(COMPLETED_DAYS);
+    let mut dated: Vec<(chrono::DateTime<chrono::Utc>, CompletedTask)> = tasks
+        .into_iter()
+        .filter_map(|t| Some((chrono::DateTime::parse_from_rfc3339(&t.archived_at).ok()?.to_utc(), t)))
+        .filter(|(at, _)| *at >= cutoff)
+        .collect();
+    dated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    dated.into_iter().map(|(_, t)| t).collect()
 }
 
 /// The larger effort a session serves, set by the user or found by
@@ -2309,10 +2313,15 @@ impl Hub {
             if !crate::cli::quick::ready_to_archive(&done, state, &since, on_screen, crate::cli::quick::waiting(&dir)) {
                 continue;
             }
-            // Closed first, so the copy is taken once the harness stopped writing.
+            // Closed first, so the copy is taken once the harness stopped
+            // writing; listed only once the copy is made, so Reopen never
+            // finds a task whose archive is still being written.
             if let Err(e) = self.close(&key) {
                 log::warn!("closing the finished quick task {}: {}", key, e);
                 continue;
+            }
+            if let Err(e) = crate::cli::archive::archive(&dir, Some(&done.summary), &crate::cli::archive::Homes::from_home()) {
+                log::warn!("archiving the finished quick task {}: {}", dir.display(), e);
             }
             let task = CompletedTask {
                 key: key.clone(),
@@ -2330,11 +2339,6 @@ impl Hub {
             }
             self.persist();
             self.emit_changed();
-            std::thread::spawn(move || {
-                if let Err(e) = crate::cli::archive::archive(&dir, Some(&done.summary), &crate::cli::archive::Homes::from_home()) {
-                    log::warn!("archiving the finished quick task {}: {}", dir.display(), e);
-                }
-            });
         }
     }
 
@@ -3481,10 +3485,16 @@ mod tests {
         };
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
         let kept = recent_completed(
-            vec![task("/old", "2026-10-01T00:00:00Z"), task("/a", "2026-12-01T00:00:00Z"), task("/b", "2026-12-07T11:00:00Z")],
+            vec![
+                task("/old", "2026-10-01T00:00:00Z"),
+                task("/a", "2026-12-01T00:00:00Z"),
+                task("/b", "2026-12-07T11:00:00.5+00:00"),
+                task("/c", "2026-12-07T06:30:00-05:00"),
+                task("/bad", "yesterday"),
+            ],
             now,
         );
-        assert_eq!(kept.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["/b", "/a"]);
+        assert_eq!(kept.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["/c", "/b", "/a"]);
     }
 
     #[test]
