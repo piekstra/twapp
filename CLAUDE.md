@@ -55,7 +55,7 @@ Run `twapp <command> --help` for flags.
 - **Status engine** (`src-tauri/src/status/`): per-session state from Claude status files and transcripts, Codex rollouts, OSC titles and notifications, and the process tree; `outside.rs` finds the agent processes no session's terminal started.
 - **Summarizer** (`src-tauri/src/summary/`): transcript condensing, headless harness runs, cache, triage.
 - **Journal** (`src-tauri/src/journal/`): the activity trail, each day's facts, day and period digests, Markdown entries, `twapp journal`.
-- **CLI** (`src-tauri/src/cli/`): subcommands; `quick.rs` (quick tasks: their directory, context, done mark and when the window archives one); `create_session_core()` in `mod.rs` is shared with the GUI; `hub_link.rs` hands sessions to the window.
+- **CLI** (`src-tauri/src/cli/`): subcommands; `quick.rs` (quick tasks: their directory, context, done mark, when the window archives one, and the completed list); `create_session_core()` in `mod.rs` is shared with the GUI; `hub_link.rs` hands sessions to the window.
 - **Skills** (`skills/`): embedded in the binary and written by `cli::install_skill`, which lists each file by harness; a file it does not list is not installed. `skills/twapp` goes to Claude and Codex, `skills/twapp-switch-login` to Claude.
 
 ## Dev Process

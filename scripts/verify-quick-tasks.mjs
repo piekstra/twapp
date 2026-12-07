@@ -95,10 +95,13 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reopen_task')),
       [{ cmd: 'hub_reopen_task', args: { key: '/work/quick-tasks/check-ledger' } }]);
 
-    // The new session form starts a quick task with its brief.
-    await page.locator('.rail-header-actions button[title="New session (⌘N)"]').first().click();
-    await page.getByRole('radio', { name: 'Quick task' }).click();
+    // New quick task in the command palette opens the form set to a quick
+    // task, which starts one with its brief.
+    await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
+    await page.keyboard.type('new quick task');
+    await page.keyboard.press('Enter');
     assert.equal(await page.locator('.launcher-title h1').textContent(), 'New Quick Task');
+    assert.equal(await page.getByRole('radio', { name: 'Quick task' }).getAttribute('aria-checked'), 'true');
     await page.locator('#new-session-name').fill('help Lee');
     await page.locator('#new-session-name').press('Enter');
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'new-session-brief', 'Enter in the name moves on to the brief');

@@ -938,11 +938,11 @@ pub fn create_session_core(
     let brief = new.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
 
     let global_config = config::GlobalConfig::load()?;
-    let session_dir = |name: &str| {
+    let session_dir = |name: &str| -> Result<std::path::PathBuf, String> {
         if new.quick {
-            quick::new_dir(&global_config.work_directory, name)
+            quick::claim_dir(&global_config.work_directory, name).map_err(|e| format!("Error creating directory: {}", e))
         } else {
-            global_config.work_directory.join(name)
+            Ok(global_config.work_directory.join(name))
         }
     };
     let mut ticket_info: Option<ticket::TicketInfo> = None;
@@ -959,8 +959,8 @@ pub fn create_session_core(
             .map_err(|e| format!("Failed to fetch ticket {}: {}", tid, e))?;
 
         let dir_name = ti.key.replace('/', "-").replace('#', "-");
-        work_dir = session_dir(&dir_name);
-        dir_already_existed = work_dir.exists();
+        work_dir = session_dir(&dir_name)?;
+        dir_already_existed = !new.quick && work_dir.exists();
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
 
         let tf = work_dir.join(".twapp-ticket.json");
@@ -981,8 +981,8 @@ pub fn create_session_core(
             .collect::<String>()
             .trim()
             .replace(|c: char| c.is_whitespace() || c == '_', "-");
-        work_dir = session_dir(&dir_name);
-        dir_already_existed = work_dir.exists();
+        work_dir = session_dir(&dir_name)?;
+        dir_already_existed = !new.quick && work_dir.exists();
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
     }
 

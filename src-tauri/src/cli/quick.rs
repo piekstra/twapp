@@ -41,15 +41,48 @@ than cutting it short.";
 /// Where quick tasks are created, inside the work directory.
 pub const DIR_NAME: &str = "quick-tasks";
 
-/// A directory for a new quick task named `slug` under `root`: never one an
-/// earlier task used, since quick tasks often share a name ("help Sam").
-pub fn new_dir(root: &Path, slug: &str) -> PathBuf {
+/// Create the directory for a new quick task named `slug` under `root`:
+/// never one another task has, since quick tasks often share a name ("help
+/// Sam") and an agent may start several at once. `create_dir` fails on a
+/// directory that exists, so each one is claimed by exactly one caller.
+pub fn claim_dir(root: &Path, slug: &str) -> std::io::Result<PathBuf> {
     let base = root.join(DIR_NAME);
+    std::fs::create_dir_all(&base)?;
     let slug = if slug.is_empty() { "task" } else { slug };
-    (1..)
-        .map(|n| if n == 1 { base.join(slug) } else { base.join(format!("{}-{}", slug, n)) })
-        .find(|dir| !dir.exists())
-        .expect("an unused name")
+    for n in 1.. {
+        let dir = if n == 1 { base.join(slug) } else { base.join(format!("{}-{}", slug, n)) };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("an unused name")
+}
+
+/// A quick task the window archived after its agent marked it done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletedTask {
+    pub key: String,
+    pub name: String,
+    pub done_at: String,
+    pub summary: String,
+    pub archived_at: String,
+}
+
+/// How long the window lists a completed quick task.
+const COMPLETED_DAYS: i64 = 30;
+
+/// The completed tasks still worth listing, newest first.
+pub fn recent_completed(tasks: Vec<CompletedTask>, now: chrono::DateTime<chrono::Utc>) -> Vec<CompletedTask> {
+    let cutoff = now - chrono::Duration::days(COMPLETED_DAYS);
+    let mut dated: Vec<(chrono::DateTime<chrono::Utc>, CompletedTask)> = tasks
+        .into_iter()
+        .filter_map(|t| Some((chrono::DateTime::parse_from_rfc3339(&t.archived_at).ok()?.to_utc(), t)))
+        .filter(|(at, _)| *at >= cutoff)
+        .collect();
+    dated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    dated.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Open items that mean the work is not finished: blockers it waits on,
@@ -204,12 +237,40 @@ mod tests {
     #[test]
     fn a_new_task_never_reuses_a_directory() {
         let root = std::env::temp_dir().join(format!("twapp-quick-{}", uuid::Uuid::new_v4()));
-        let first = new_dir(&root, "help-sam");
-        assert_eq!(first, root.join("quick-tasks/help-sam"));
-        std::fs::create_dir_all(&first).unwrap();
-        assert_eq!(new_dir(&root, "help-sam"), root.join("quick-tasks/help-sam-2"));
-        assert_eq!(new_dir(&root, ""), root.join("quick-tasks/task"));
+        assert_eq!(claim_dir(&root, "help-sam").unwrap(), root.join("quick-tasks/help-sam"));
+        assert_eq!(claim_dir(&root, "help-sam").unwrap(), root.join("quick-tasks/help-sam-2"));
+        assert_eq!(claim_dir(&root, "").unwrap(), root.join("quick-tasks/task"));
+        // Several started at once each get a directory of their own.
+        let claimed: Vec<PathBuf> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8).map(|_| s.spawn(|| claim_dir(&root, "help-ana").unwrap())).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let distinct: std::collections::HashSet<_> = claimed.iter().collect();
+        assert_eq!(distinct.len(), 8);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn completed_tasks_are_listed_for_a_month_newest_first() {
+        let task = |key: &str, archived_at: &str| CompletedTask {
+            key: key.into(),
+            name: key.into(),
+            done_at: archived_at.into(),
+            summary: String::new(),
+            archived_at: archived_at.into(),
+        };
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z").unwrap().to_utc();
+        let kept = recent_completed(
+            vec![
+                task("/old", "2026-10-01T00:00:00Z"),
+                task("/a", "2026-12-01T00:00:00Z"),
+                task("/b", "2026-12-07T11:00:00.5+00:00"),
+                task("/c", "2026-12-07T06:30:00-05:00"),
+                task("/bad", "yesterday"),
+            ],
+            now,
+        );
+        assert_eq!(kept.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["/c", "/b", "/a"]);
     }
 
     #[test]

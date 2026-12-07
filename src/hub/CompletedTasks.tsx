@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { sinceLabel, type CompletedTask } from "./api";
 import Linkify from "./Linkify";
 
@@ -51,7 +51,8 @@ export default function CompletedTasks({
   });
   const [open, setOpen] = useState<string | null>(null);
   const [reopening, setReopening] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
+  const headRef = useRef<HTMLButtonElement>(null);
   const shown = recentlyCompleted(tasks, now);
   if (shown.length === 0) return null;
 
@@ -69,8 +70,13 @@ export default function CompletedTasks({
     setError(null);
     try {
       await onReopen(key);
+      // The row and its button go with the task; the window shows the
+      // reopened session, and focus that fell with the row goes to Done.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) headRef.current?.focus();
+      });
     } catch (e) {
-      setError(String(e));
+      setError({ key, message: String(e) });
     } finally {
       setReopening(null);
     }
@@ -79,7 +85,7 @@ export default function CompletedTasks({
   return (
     <div className="lane lane-done">
       <div className="lane-head-row">
-        <button className="lane-head" onClick={toggle} aria-expanded={!folded}>
+        <button className="lane-head" onClick={toggle} aria-expanded={!folded} ref={headRef}>
           <svg className={`section-chevron${folded ? "" : " open"}`} width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M3.5 2l3 3-3 3" />
           </svg>
@@ -113,9 +119,9 @@ export default function CompletedTasks({
                   <span className="done-hint">Starts its agent again on the same conversation.</span>
                 </div>
               )}
-              {expanded && error && reopening === null && (
+              {error?.key === t.key && (
                 <div className="inline-error" role="alert">
-                  {error}
+                  {error.message}
                 </div>
               )}
             </div>

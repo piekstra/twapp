@@ -91,30 +91,7 @@ struct PersistedHub {
     completed: Vec<CompletedTask>,
 }
 
-/// A quick task the window archived after its agent marked it done.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct CompletedTask {
-    pub key: String,
-    pub name: String,
-    pub done_at: String,
-    pub summary: String,
-    pub archived_at: String,
-}
-
-/// How long the window lists a completed quick task.
-const COMPLETED_DAYS: i64 = 30;
-
-/// The completed tasks still worth listing, newest first.
-fn recent_completed(tasks: Vec<CompletedTask>, now: chrono::DateTime<chrono::Utc>) -> Vec<CompletedTask> {
-    let cutoff = now - chrono::Duration::days(COMPLETED_DAYS);
-    let mut dated: Vec<(chrono::DateTime<chrono::Utc>, CompletedTask)> = tasks
-        .into_iter()
-        .filter_map(|t| Some((chrono::DateTime::parse_from_rfc3339(&t.archived_at).ok()?.to_utc(), t)))
-        .filter(|(at, _)| *at >= cutoff)
-        .collect();
-    dated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    dated.into_iter().map(|(_, t)| t).collect()
-}
+use crate::cli::quick::{recent_completed, CompletedTask};
 
 /// The larger effort a session serves, set by the user or found by
 /// "Find related sessions".
@@ -1105,10 +1082,15 @@ impl Hub {
         let cwd = args.cwd.clone()?;
         let key = session_key(&cwd);
         // A quick task opened again after it was archived as done has more
-        // to do; it leaves the completed list until marked done again.
+        // to do, whatever opens it (Reopen, `twapp wake`, All sessions): it
+        // is no longer done, and leaves the completed list until marked done
+        // again. Two opens racing both clear the same mark.
         if !self.is_hosted(&key) {
-            if let Err(e) = crate::cli::quick::undo(Path::new(&key)) {
-                log::warn!("clearing the done mark of {}: {}", key, e);
+            let done = read_session(Path::new(&key)).ok().and_then(|d| d.quick_task?.done).is_some();
+            if done {
+                if let Err(e) = crate::cli::quick::undo(Path::new(&key)) {
+                    log::warn!("clearing the done mark of {}: {}", key, e);
+                }
             }
             self.inner.lock().completed.retain(|c| c.key != key);
         }
@@ -2320,6 +2302,9 @@ impl Hub {
                 log::warn!("closing the finished quick task {}: {}", key, e);
                 continue;
             }
+            // A task whose copy failed is listed all the same: it is closed
+            // either way, and Reopen resumes it from the harness's own
+            // transcript, which the copy only guards against cleanup.
             if let Err(e) = crate::cli::archive::archive(&dir, Some(&done.summary), &crate::cli::archive::Homes::from_home()) {
                 log::warn!("archiving the finished quick task {}: {}", dir.display(), e);
             }
@@ -3462,7 +3447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_task_is_told_how_it_ends_and_listed_for_a_month_once_done() {
+    fn a_quick_task_is_told_how_it_ends() {
         let dir = std::env::temp_dir().join(format!("twapp-hub-quick-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let key = dir.to_string_lossy().to_string();
@@ -3475,26 +3460,6 @@ mod tests {
         crate::cli::session::write_session(&dir, &data).unwrap();
         assert!(context(&key).starts_with(SESSION_CONTEXT) && context(&key).ends_with(crate::cli::quick::CONTEXT));
         let _ = std::fs::remove_dir_all(&dir);
-
-        let task = |key: &str, archived_at: &str| CompletedTask {
-            key: key.into(),
-            name: key.into(),
-            done_at: archived_at.into(),
-            summary: String::new(),
-            archived_at: archived_at.into(),
-        };
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
-        let kept = recent_completed(
-            vec![
-                task("/old", "2026-10-01T00:00:00Z"),
-                task("/a", "2026-12-01T00:00:00Z"),
-                task("/b", "2026-12-07T11:00:00.5+00:00"),
-                task("/c", "2026-12-07T06:30:00-05:00"),
-                task("/bad", "yesterday"),
-            ],
-            now,
-        );
-        assert_eq!(kept.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["/c", "/b", "/a"]);
     }
 
     #[test]
