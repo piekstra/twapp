@@ -266,6 +266,7 @@ impl PtydClient {
             Ok(ResponseResult::Err(e)) => Err(ClientError::Remote(e)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 self.inner.pending.lock().remove(&id);
+                log::warn!("ptyd did not answer request {} within {:?}", id, REQUEST_TIMEOUT);
                 Err(ClientError::Timeout)
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::Disconnected),

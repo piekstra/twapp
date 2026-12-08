@@ -1,6 +1,9 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import Hub from "./hub/Hub";
+import { copyConsoleToLog } from "./hub/consoleLog";
+
+copyConsoleToLog();
 
 // The webview handles drag and drop itself (the window turns off Tauri's
 // native handler so rows can be dragged), so a file dropped on the window

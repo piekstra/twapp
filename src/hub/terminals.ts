@@ -2,9 +2,9 @@ import { Terminal, type ITheme, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Channel } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { copyText, hubApi } from "./api";
+import { OutputChannel } from "./outputChannel";
 import { pathLinks } from "./terminalLinks";
 
 interface HostedTerminal {
@@ -22,6 +22,10 @@ interface HostedTerminal {
   /** The last start failure shown, so the event and the rejected call that
    * both report it print it once. */
   lastFailure?: { error: string; at: number };
+  /** Where the PTY's output arrives. */
+  channel: OutputChannel | null;
+  /** Its output stopped arriving off screen; showing it attaches again. */
+  stalled: boolean;
 }
 
 function isResetMarker(message: unknown): boolean {
@@ -205,7 +209,10 @@ export class TerminalManager {
       hubApi.resize(key, tab, rows, cols).catch(console.error);
     });
 
-    const hosted: HostedTerminal = { key, tab, term, fit, element, started: false, starting: null, exited: false, waiting: false };
+    const hosted: HostedTerminal = {
+      key, tab, term, fit, element,
+      started: false, starting: null, exited: false, waiting: false, channel: null, stalled: false,
+    };
     this.terminals.set(id(key, tab), hosted);
     return hosted;
   }
@@ -240,6 +247,7 @@ export class TerminalManager {
     hosted.term.focus();
 
     if (!hosted.started && !hosted.starting && !hosted.exited) this.begin(hosted);
+    else if (hosted.stalled && hosted.started && !hosted.exited) this.reattach(hosted);
   }
 
   private begin(hosted: HostedTerminal) {
@@ -309,33 +317,65 @@ export class TerminalManager {
   }
 
   private async start(hosted: HostedTerminal) {
-    const channel = new Channel<unknown>();
-    channel.onmessage = (message) => {
-      if (isResetMarker(message)) {
-        hosted.term.reset();
-        return;
-      }
-      const data = toBytes(message);
-      if (hosted.waiting && (typeof data === "string" ? data.length : data.byteLength) > 0) this.setWaiting(hosted, false);
-      const term = hosted.term;
-      const buf = term.buffer.active;
-      if (buf.viewportY >= buf.baseY) {
-        term.write(data);
-      } else {
-        const saved = buf.viewportY;
-        term.write(data, () => term.scrollToLine(saved));
-      }
-    };
     const dims = hosted.fit.proposeDimensions();
     const rows = dims?.rows && dims.rows > 0 ? dims.rows : 24;
     const cols = dims?.cols && dims.cols > 0 ? dims.cols : 80;
     try {
       hosted.started = true;
-      await hubApi.start(hosted.key, hosted.tab, rows, cols, channel as Channel<ArrayBuffer>);
+      await hubApi.start(hosted.key, hosted.tab, rows, cols, this.openChannel(hosted));
       if (!hosted.exited) this.nudgeRedraw(hosted);
     } catch (error) {
       this.markFailed(hosted.key, hosted.tab, String(error));
     }
+  }
+
+  /** A new channel for the tab's output, closing the one it replaces. */
+  private openChannel(hosted: HostedTerminal): OutputChannel {
+    hosted.channel?.close();
+    hosted.stalled = false;
+    const channel = new OutputChannel(
+      (message) => this.receive(hosted, message),
+      (missing, waiting) => {
+        if (hosted.channel !== channel) return;
+        hosted.channel = null;
+        hubApi.log(`${hosted.key} ${hosted.tab}: output message ${missing} never arrived and ${waiting} later ones waited on it; attaching again`);
+        if (!hosted.started || hosted.exited) return;
+        if (this.active === hosted) this.reattach(hosted);
+        else hosted.stalled = true;
+      },
+    );
+    hosted.channel = channel;
+    return channel;
+  }
+
+  private receive(hosted: HostedTerminal, message: unknown) {
+    if (isResetMarker(message)) {
+      hosted.term.reset();
+      return;
+    }
+    const data = toBytes(message);
+    if (hosted.waiting && (typeof data === "string" ? data.length : data.byteLength) > 0) this.setWaiting(hosted, false);
+    const term = hosted.term;
+    const buf = term.buffer.active;
+    if (buf.viewportY >= buf.baseY) {
+      term.write(data);
+    } else {
+      const saved = buf.viewportY;
+      term.write(data, () => term.scrollToLine(saved));
+    }
+  }
+
+  /**
+   * Attach a running tab's terminal to its PTY again on a new channel: the
+   * backend clears the screen and replays the PTY's recent output. Sized
+   * from the terminal itself, which keeps its size while off screen.
+   */
+  private reattach(hosted: HostedTerminal) {
+    const { rows, cols } = hosted.term;
+    hubApi
+      .start(hosted.key, hosted.tab, rows, cols, this.openChannel(hosted))
+      .then(() => this.nudgeRedraw(hosted))
+      .catch((error) => this.markFailed(hosted.key, hosted.tab, String(error)));
   }
 
   /**
@@ -369,6 +409,7 @@ export class TerminalManager {
         this.active = null;
       }
       this.setWaiting(hosted, false);
+      hosted.channel?.close();
       hosted.term.dispose();
       hosted.element.remove();
       this.terminals.delete(k);
@@ -400,6 +441,7 @@ export class TerminalManager {
     try {
       const addon = new WebglAddon();
       addon.onContextLoss(() => {
+        hubApi.log(`${hosted.key} ${hosted.tab}: the terminal lost its WebGL context; drawing without it`);
         addon.dispose();
         if (this.webgl === addon) this.webgl = null;
       });

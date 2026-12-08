@@ -16,8 +16,23 @@ pub mod types;
 pub use tickets::truncate_str;
 pub use types::GuiArgs;
 
-use tauri::menu::{CheckMenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{CheckMenuItemBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{Emitter, Manager};
+
+/// The window's log, `~/Library/Logs/com.piekstra.twapp/twapp.log`, in every
+/// build: the window runs for days, and a problem seen once (terminals that
+/// stop after the Mac sleeps) is only explained by what it wrote at the time.
+/// twapp's own lines at info, other crates' warnings; two files of 1 MB.
+fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+    tauri_plugin_log::Builder::new()
+        .targets([Target::new(TargetKind::LogDir { file_name: None })])
+        .level(log::LevelFilter::Warn)
+        .level_for("twapp_lib", log::LevelFilter::Info)
+        .max_file_size(1024 * 1024)
+        .rotation_strategy(RotationStrategy::KeepSome(2))
+        .build()
+}
 
 /// Send one request to the running window, returning whether it accepted it.
 fn send_to_window(request: &hub::HubRequest) -> Option<bool> {
@@ -161,8 +176,10 @@ pub fn run(args: GuiArgs) {
             hub::hub_outside_agents,
             hub::hub_stop_outside_agent,
             hub::hub_reports,
+            hub::hub_log,
         ])
         .setup(move |app| {
+            app.handle().plugin(log_plugin())?;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("twapp");
             }
@@ -194,6 +211,7 @@ pub fn run(args: GuiArgs) {
                 .hide_others()
                 .show_all()
                 .separator()
+                .item(&MenuItemBuilder::with_id("restart-window", "Restart Window").build(app)?)
                 .quit()
                 .build()?;
 
@@ -231,6 +249,12 @@ pub fn run(args: GuiArgs) {
             let dark_clone = dark_item.clone();
             let system_clone = system_item.clone();
             app.on_menu_event(move |app_handle, event| {
+                if event.id().0 == "restart-window" {
+                    if let Err(e) = files::relaunch_app() {
+                        log::error!("restart window: {}", e);
+                    }
+                    return;
+                }
                 let mode = match event.id().0.as_str() {
                     "theme-light" => "light",
                     "theme-dark" => "dark",
@@ -244,14 +268,6 @@ pub fn run(args: GuiArgs) {
                 let _ = system_clone.set_checked(mode == "system");
                 let _ = app_handle.emit("theme-changed", mode);
             });
-
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
 
             Ok(())
         })
