@@ -89,6 +89,11 @@ pub struct CompletedTask {
     pub done_at: String,
     pub summary: String,
     pub archived_at: String,
+    /// Why the copy of its conversation in `.twapp-archive/` failed. The
+    /// task is closed and listed all the same: Reopen resumes it from the
+    /// harness's own transcript, which the copy only guards against cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_error: Option<String>,
 }
 
 /// How long the window lists a completed quick task.
@@ -283,6 +288,7 @@ mod tests {
             done_at: archived_at.into(),
             summary: String::new(),
             archived_at: archived_at.into(),
+            archive_error: None,
         };
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z").unwrap().to_utc();
         let kept = recent_completed(

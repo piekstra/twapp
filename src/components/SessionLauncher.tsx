@@ -1094,7 +1094,13 @@ function SessionLauncher({
               <>
                 <button
                   className="launcher-action-btn"
-                  onClick={() => setLauncherView("new-session")}
+                  onClick={() => {
+                    // A quick task chosen earlier, then left with Back, is
+                    // not what New session asks for.
+                    setNewSessionQuick(false);
+                    setNewSessionBrief("");
+                    setLauncherView("new-session");
+                  }}
                   title="New session"
                 >
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">

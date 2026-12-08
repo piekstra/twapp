@@ -91,7 +91,7 @@ struct PersistedHub {
     completed: Vec<CompletedTask>,
 }
 
-use crate::cli::quick::{recent_completed, CompletedTask};
+use crate::cli::quick::{recent_completed, CompletedTask, Done};
 
 /// The larger effort a session serves, set by the user or found by
 /// "Find related sessions".
@@ -640,6 +640,48 @@ impl HubInner {
     fn tab(&mut self, key: &str, tab: &str) -> Option<&mut HubTab> {
         self.session(key)
             .and_then(|s| s.tabs.iter_mut().find(|t| t.tab == tab))
+    }
+
+    /// Take a session out of the window, returning the PTYs to stop, or
+    /// `None` when it is not open. The selection moves to the first left.
+    fn take_session(&mut self, key: &str) -> Option<Vec<u64>> {
+        let at = self.sessions.iter().position(|s| s.key == key)?;
+        let session = self.sessions.remove(at);
+        let ptys: Vec<u64> = session.tabs.iter().filter_map(|t| t.pty).collect();
+        for p in &ptys {
+            self.pty_index.remove(p);
+        }
+        if self.selected.as_deref() == Some(key) {
+            self.selected = self.sessions.first().map(|s| s.key.clone());
+        }
+        Some(ptys)
+    }
+
+    /// Take a quick task marked `done` out of the window if it may be
+    /// archived now (`quick::ready_to_archive`). Its state, the selection
+    /// and the focus are read in the same lock hold as the removal, so a
+    /// session the user went to, or whose agent started a turn, stays.
+    fn take_finished_task(&mut self, key: &str, done: &Done, waiting: bool, focused: bool) -> Option<Vec<u64>> {
+        let on_screen = focused && self.selected.as_deref() == Some(key);
+        let session = self.sessions.iter().find(|s| s.key == key)?;
+        let state = if session.tabs[0].spawning { State::Starting } else { session.status.state };
+        if !crate::cli::quick::ready_to_archive(done, state, &session.status.since, on_screen, waiting) {
+            return None;
+        }
+        self.take_session(key)
+    }
+
+    /// List an archived quick task as completed, unless it was opened in the
+    /// window again while its copy was written. Returns whether it was listed.
+    fn list_completed(&mut self, task: CompletedTask, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.sessions.iter().any(|s| s.key == task.key) {
+            return false;
+        }
+        self.completed.retain(|c| c.key != task.key);
+        self.completed.insert(0, task);
+        let completed = std::mem::take(&mut self.completed);
+        self.completed = recent_completed(completed, now);
+        true
     }
 
     fn persisted(&self) -> PersistedHub {
@@ -1695,22 +1737,9 @@ impl Hub {
 
     /// Remove a session from the window, stopping every PTY it has.
     pub fn close(&self, key: &str) -> Result<(), String> {
-        let (ptys, was_open): (Vec<u64>, bool) = {
-            let mut inner = self.inner.lock();
-            let was_open = inner.session(key).is_some();
-            let ptys: Vec<u64> = inner
-                .session(key)
-                .map(|s| s.tabs.iter().filter_map(|t| t.pty).collect())
-                .unwrap_or_default();
-            for p in &ptys {
-                inner.pty_index.remove(p);
-            }
-            inner.sessions.retain(|s| s.key != key);
-            if inner.selected.as_deref() == Some(key) {
-                inner.selected = inner.sessions.first().map(|s| s.key.clone());
-            }
-            (ptys, was_open)
-        };
+        let taken = self.inner.lock().take_session(key);
+        let was_open = taken.is_some();
+        let ptys = taken.unwrap_or_default();
         if let Ok(client) = self.ptyd() {
             for p in ptys {
                 client.kill(p).ok();
@@ -2066,7 +2095,7 @@ impl Hub {
         }
     }
 
-    fn poll_loop(&self) {
+    fn poll_loop(self: Arc<Self>) {
         let roots = StatusRoots::from_home();
         let mut poll: u64 = 0;
         loop {
@@ -2076,7 +2105,7 @@ impl Hub {
         }
     }
 
-    fn poll_once(&self, roots: &StatusRoots, refresh_resources: bool) {
+    fn poll_once(self: &Arc<Self>, roots: &StatusRoots, refresh_resources: bool) {
         // A host that cannot answer says nothing about the sessions; skip the
         // round rather than reading every one of them as exited.
         let Ok(client) = self.ptyd() else { return };
@@ -2267,62 +2296,69 @@ impl Hub {
             self.emit_changed();
         }
         if refresh_resources {
-            self.archive_done_tasks(focused);
+            self.archive_done_tasks();
         }
         self.update_badge();
     }
 
     /// Archive each quick task its agent marked done, once it is ready
     /// (`quick::ready_to_archive`), and list it as completed.
-    fn archive_done_tasks(&self, focused: bool) {
-        let sessions: Vec<(String, State, String, bool)> = {
-            let inner = self.inner.lock();
-            inner
-                .sessions
-                .iter()
-                .map(|s| {
-                    let on_screen = focused && inner.selected.as_deref() == Some(s.key.as_str());
-                    (s.key.clone(), s.status.state, s.status.since.clone(), on_screen)
-                })
-                .collect()
-        };
-        for (key, state, since, on_screen) in sessions {
+    fn archive_done_tasks(self: &Arc<Self>) {
+        let keys: Vec<String> = self.inner.lock().sessions.iter().map(|s| s.key.clone()).collect();
+        let mut finished: Vec<(String, String, Done)> = Vec::new();
+        let mut ptys: Vec<u64> = Vec::new();
+        for key in keys {
             let dir = PathBuf::from(&key);
             let Ok(data) = read_session(&dir) else { continue };
             let Some(done) = data.quick_task.and_then(|t| t.done) else { continue };
-            if !crate::cli::quick::ready_to_archive(&done, state, &since, on_screen, crate::cli::quick::waiting(&dir)) {
-                continue;
-            }
-            // Closed first, so the copy is taken once the harness stopped
-            // writing; listed only once the copy is made, so Reopen never
-            // finds a task whose archive is still being written.
-            if let Err(e) = self.close(&key) {
-                log::warn!("closing the finished quick task {}: {}", key, e);
-                continue;
-            }
-            // A task whose copy failed is listed all the same: it is closed
-            // either way, and Reopen resumes it from the harness's own
-            // transcript, which the copy only guards against cleanup.
-            if let Err(e) = crate::cli::archive::archive(&dir, Some(&done.summary), &crate::cli::archive::Homes::from_home()) {
-                log::warn!("archiving the finished quick task {}: {}", dir.display(), e);
-            }
-            let task = CompletedTask {
-                key: key.clone(),
-                name: data.name,
-                done_at: done.at,
-                summary: done.summary.clone(),
-                archived_at: chrono::Utc::now().to_rfc3339(),
-            };
-            {
-                let mut inner = self.inner.lock();
-                inner.completed.retain(|c| c.key != key);
-                inner.completed.insert(0, task);
-                let completed = std::mem::take(&mut inner.completed);
-                inner.completed = recent_completed(completed, chrono::Utc::now());
-            }
-            self.persist();
-            self.emit_changed();
+            let waiting = crate::cli::quick::waiting(&dir);
+            // Every task is checked and taken out before any copy is made, so
+            // no check acts on a reading older than another task's copy.
+            let focused = self.focused.load(std::sync::atomic::Ordering::SeqCst);
+            let Some(taken) = self.inner.lock().take_finished_task(&key, &done, waiting, focused) else { continue };
+            ptys.extend(taken);
+            finished.push((key, data.name, done));
         }
+        if finished.is_empty() {
+            return;
+        }
+        // Stopped before the copy, so it is taken once the harness stopped
+        // writing.
+        if let Ok(client) = self.ptyd() {
+            for p in ptys {
+                client.kill(p).ok();
+            }
+        }
+        self.persist();
+        self.emit_changed();
+        self.update_badge();
+        // Copied off the poll thread, since a long transcript would hold up
+        // every session's status. Listed only once its copy is made, so
+        // Reopen never finds a task whose archive is still being written.
+        // This is the only write of the copy: `close`'s refresh of an
+        // archived session is not run for a finished task.
+        let hub = Arc::clone(self);
+        std::thread::spawn(move || {
+            for (key, name, done) in finished {
+                let dir = PathBuf::from(&key);
+                let archive_error = crate::cli::archive::archive(&dir, Some(&done.summary), &crate::cli::archive::Homes::from_home()).err();
+                if let Some(e) = &archive_error {
+                    log::warn!("archiving the finished quick task {}: {}", dir.display(), e);
+                }
+                let task = CompletedTask {
+                    key,
+                    name,
+                    done_at: done.at,
+                    summary: done.summary,
+                    archived_at: chrono::Utc::now().to_rfc3339(),
+                    archive_error,
+                };
+                if hub.inner.lock().list_completed(task, chrono::Utc::now()) {
+                    hub.persist();
+                    hub.emit_changed();
+                }
+            }
+        });
     }
 
     fn update_badge(&self) {
@@ -3540,6 +3576,81 @@ mod tests {
         assert!(s.attention(), "news after the last view needs the user again");
         s.lane.lane = Lane::Blocked;
         assert!(s.attention(), "even in the Blocked lane");
+    }
+
+    fn window_with(sessions: &[(&str, State, &[u64])]) -> HubInner {
+        let mut inner = HubInner::default();
+        for (key, state, ptys) in sessions {
+            let mut s = HubSession::new(key.to_string(), AgentProvider::Claude);
+            s.status = SessionStatus::in_state_now(*state);
+            for (i, p) in ptys.iter().enumerate() {
+                let tab = if i == 0 { MAIN_TAB.to_string() } else { format!("t{}", i) };
+                if i > 0 {
+                    s.tabs.push(HubTab::new(&tab, ""));
+                }
+                s.tabs[i].pty = Some(*p);
+                inner.pty_index.insert(*p, (key.to_string(), tab));
+            }
+            inner.sessions.push(s);
+        }
+        inner
+    }
+
+    fn done_before_now() -> Done {
+        Done { at: "2026-01-01T00:00:00Z".into(), summary: "Ran the migration.".into(), in_turn: true }
+    }
+
+    #[test]
+    fn a_finished_task_is_taken_out_with_every_terminal_it_has() {
+        let mut inner = window_with(&[("/w/a", State::YourTurn, &[]), ("/w/task", State::YourTurn, &[7, 8])]);
+        inner.selected = Some("/w/task".into());
+        let ptys = inner.take_finished_task("/w/task", &done_before_now(), false, false);
+        assert_eq!(ptys, Some(vec![7, 8]), "the agent's tab and the shell tab");
+        assert!(inner.sessions.iter().all(|s| s.key != "/w/task"));
+        assert!(inner.pty_index.is_empty());
+        assert_eq!(inner.selected.as_deref(), Some("/w/a"), "selected, but the window was in the background");
+    }
+
+    #[test]
+    fn a_finished_task_stays_while_the_check_says_so_at_the_moment_of_removal() {
+        let done = done_before_now();
+        // The user is on it.
+        let mut inner = window_with(&[("/w/task", State::YourTurn, &[7])]);
+        inner.selected = Some("/w/task".into());
+        assert_eq!(inner.take_finished_task("/w/task", &done, false, true), None);
+        // Its agent started a turn since the task was marked done.
+        let mut inner = window_with(&[("/w/task", State::Working, &[7])]);
+        assert_eq!(inner.take_finished_task("/w/task", &done, false, false), None);
+        // Its agent is starting again.
+        let mut inner = window_with(&[("/w/task", State::Suspended, &[])]);
+        inner.sessions[0].tabs[0].spawning = true;
+        assert_eq!(inner.take_finished_task("/w/task", &done, false, false), None);
+        // Something in it waits.
+        let mut inner = window_with(&[("/w/task", State::YourTurn, &[7])]);
+        assert_eq!(inner.take_finished_task("/w/task", &done, true, false), None);
+        assert_eq!(inner.sessions.len(), 1);
+        assert_eq!(inner.pty_index.len(), 1);
+        // No longer in the window.
+        assert_eq!(HubInner::default().take_finished_task("/w/task", &done, false, false), None);
+    }
+
+    #[test]
+    fn a_task_opened_again_while_its_copy_was_written_is_not_listed() {
+        let now = chrono::Utc::now();
+        let task = |key: &str| CompletedTask {
+            key: key.into(),
+            name: "help sam".into(),
+            done_at: now.to_rfc3339(),
+            summary: "Answered in the thread.".into(),
+            archived_at: now.to_rfc3339(),
+            archive_error: None,
+        };
+        let mut inner = window_with(&[("/w/back", State::Starting, &[])]);
+        assert!(!inner.list_completed(task("/w/back"), now));
+        assert!(inner.completed.is_empty());
+        assert!(inner.list_completed(task("/w/gone"), now));
+        assert!(inner.list_completed(task("/w/gone"), now), "listed again, once");
+        assert_eq!(inner.completed.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["/w/gone"]);
     }
 }
 

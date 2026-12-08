@@ -320,6 +320,8 @@ export interface CompletedTask {
   done_at: string;
   summary: string;
   archived_at: string;
+  /** Why the copy of its conversation failed; Reopen still resumes it from the harness's own transcript. */
+  archive_error?: string | null;
 }
 
 export interface TriageItem {

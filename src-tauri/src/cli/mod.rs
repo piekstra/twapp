@@ -1800,7 +1800,14 @@ fn cmd_status(json: bool) -> i32 {
         println!("COMPLETED QUICK TASKS");
         for task in completed.iter().take(10) {
             let field = |k: &str| task.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            println!("  {:<40} {}  {}", truncate_display(&field("name"), 40), field("archived_at").get(..10).unwrap_or_default(), field("summary"));
+            let copy_failed = if task.get("archive_error").is_some_and(|e| !e.is_null()) { " (conversation not copied)" } else { "" };
+            println!(
+                "  {:<40} {}  {}{}",
+                truncate_display(&field("name"), 40),
+                field("archived_at").get(..10).unwrap_or_default(),
+                one_line(&field("summary"), SUMMARY_WIDTH),
+                copy_failed
+            );
         }
     }
     0
@@ -1846,7 +1853,7 @@ fn print_status_row(s: &serde_json::Value) {
         }
         if let Some(task) = s.get("quick_task").filter(|t| !t.is_null()) {
             match task.pointer("/done/summary").and_then(|v| v.as_str()) {
-                Some(summary) => println!("  {:<40} quick task, done: {}", "", summary),
+                Some(summary) => println!("  {:<40} quick task, done: {}", "", one_line(summary, SUMMARY_WIDTH)),
                 None => println!("  {:<40} quick task", ""),
             }
         }
@@ -1855,6 +1862,16 @@ fn print_status_row(s: &serde_json::Value) {
             println!("  {:<40} suggested name: {} (twapp rename --suggested)", "", suggestion);
         }
     }
+}
+
+/// How much of a quick task's summary a `twapp status` row shows; the JSON
+/// snapshot carries all of it.
+const SUMMARY_WIDTH: usize = 100;
+
+/// `text` on one line, with each run of whitespace (newlines included) as one
+/// space, cut to `max` characters, so a row stays one row.
+fn one_line(text: &str, max: usize) -> String {
+    truncate_display(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
 fn truncate_display(text: &str, max: usize) -> String {
@@ -3250,5 +3267,19 @@ mod install_skill_tests {
         assert_eq!(installed(&home), [".codex/skills/twapp/SKILL.md"]);
         assert!(!home.join(".claude").exists());
         std::fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod status_row_tests {
+    use super::one_line;
+
+    #[test]
+    fn a_summary_is_shown_on_one_line_and_cut() {
+        assert_eq!(
+            one_line("- Ran the migration\n- Answered in\tthe thread:  https://x/1\n", 100),
+            "- Ran the migration - Answered in the thread: https://x/1"
+        );
+        assert_eq!(one_line("abcdef ghij", 6), "abcde…");
     }
 }

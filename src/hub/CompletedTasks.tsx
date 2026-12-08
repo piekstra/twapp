@@ -111,6 +111,11 @@ export default function CompletedTasks({
                 <span className="rail-since">{sinceLabel(t.archived_at, now)}</span>
               </button>
               <div className={`done-summary${expanded ? "" : " one-line"}`}>{expanded ? <Linkify text={t.summary} /> : t.summary}</div>
+              {expanded && t.archive_error && (
+                <div className="done-copy-failed">
+                  Its conversation was not copied ({t.archive_error}). Reopen resumes it while the harness still keeps it.
+                </div>
+              )}
               {expanded && (
                 <div className="done-actions">
                   <button className="button ghost small" onClick={() => reopen(t.key)} disabled={reopening !== null}>

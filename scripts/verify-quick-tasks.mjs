@@ -70,6 +70,17 @@ try {
     const done = sidebar.locator('.lane-done');
     assert.equal(await done.locator('.lane-head .count').textContent(), '2');
     assert.deepEqual(await done.locator('.done-name').allTextContents(), ['Check why the nightly ledger export skipped Tuesday', 'Help Ana']);
+    // A task whose conversation was not copied says so once opened.
+    const second = done.locator('.done-row').nth(1);
+    await second.locator('.done-row-head').click();
+    assert.match(await second.locator('.done-copy-failed').textContent(), /not copied \(Read-only file system \(os error 30\)\)/);
+    assert.equal(await done.locator('.done-copy-failed').count(), 1);
+    assert.deepEqual(await sidebar.evaluate(el => {
+      const right = el.getBoundingClientRect().right;
+      return [...el.querySelectorAll('.done-copy-failed')].filter(e => e.getBoundingClientRect().right > right + 1).length;
+    }), 0, 'the copy failure stays inside the sidebar');
+    await second.locator('.done-copy-failed').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(dir, `quick-copy-failed-${theme}-${width}.png`) });
     const first = done.locator('.done-row').first();
     await first.locator('.done-row-head').click();
     await first.getByRole('button', { name: 'Reopen' }).waitFor();
@@ -102,6 +113,13 @@ try {
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('.launcher-title h1').textContent(), 'New Quick Task');
     assert.equal(await page.getByRole('radio', { name: 'Quick task' }).getAttribute('aria-checked'), 'true');
+    // Back, then New session, opens a regular session's form.
+    await page.locator('.launcher-back-btn').click();
+    await page.locator('.launcher-action-btn[title="New session"]').click();
+    assert.equal(await page.locator('.launcher-title h1').textContent(), 'New Session');
+    assert.equal(await page.getByRole('radio', { name: 'Quick task' }).getAttribute('aria-checked'), 'false');
+    assert.equal(await page.locator('#new-session-brief').count(), 0);
+    await page.getByRole('radio', { name: 'Quick task' }).click();
     await page.locator('#new-session-name').fill('help Lee');
     await page.locator('#new-session-name').press('Enter');
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'new-session-brief', 'Enter in the name moves on to the brief');

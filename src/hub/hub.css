@@ -2951,6 +2951,14 @@ kbd {
   color: var(--text-3);
 }
 
+.done-copy-failed {
+  margin: 4px 0 0 21px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--state-error);
+  overflow-wrap: anywhere;
+}
+
 .done-row .inline-error {
   margin: 4px 0 0 21px;
 }

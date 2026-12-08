@@ -432,7 +432,8 @@
       "name": "Help Ana",
       "done_at": "2026-10-31T16:00:00Z",
       "archived_at": "2026-10-31T16:01:00Z",
-      "summary": "Answered Ana's question about the retry window in the thread; nothing to change."
+      "summary": "Answered Ana's question about the retry window in the thread; nothing to change.",
+      "archive_error": "Read-only file system (os error 30)"
     },
     {
       "key": "/work/quick-tasks/old-one",
