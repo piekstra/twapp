@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentProvider, GlobalConfig, SessionHistoryEvent } from "../types";
 import { formatTicketBadge } from "../utils/format";
@@ -137,6 +137,25 @@ export default function SessionPanel({
 
   const send = (text: string) => {
     hubApi.write(session.key, activeTab, text).catch(console.error);
+  };
+
+  // --- Quick task ------------------------------------------------------------
+  const [keeping, setKeeping] = useState(false);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  const quickStateRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setKeepError(null);
+  }, [directory]);
+  // Keep it is the one way to stop a done task being archived, so a failure
+  // shows, and focus stays in the block the button leaves.
+  const keepTask = () => {
+    setKeeping(true);
+    setKeepError(null);
+    hubApi
+      .keepTask(directory)
+      .then(() => quickStateRef.current?.focus())
+      .catch((e) => setKeepError(String(e)))
+      .finally(() => setKeeping(false));
   };
 
   // --- Archive -------------------------------------------------------------
@@ -526,6 +545,35 @@ export default function SessionPanel({
           <span className="spacer" />
           <button className="button ghost danger" onClick={onCloseSession} title="Stop and remove from the window">Close</button>
         </div>
+        {session.quick_task && (
+          <div className={`quick-state${session.quick_task.done ? " done" : ""}`} ref={quickStateRef} tabIndex={-1}>
+            <div className="quick-state-head">
+              <span className="quick-badge">{session.quick_task.done ? "Quick task, done" : "Quick task"}</span>
+              <span className="quick-state-hint">
+                {session.quick_task.done
+                  ? `Marked done ${sinceLabel(session.quick_task.done.at, now)} ago. It is archived once you leave it, and listed under Done.`
+                  : "Archives itself when its agent finishes the work, then shows under Done in the sidebar."}
+              </span>
+            </div>
+            {session.quick_task.done && (
+              <>
+                <div className="quick-state-summary">
+                  <Linkify text={session.quick_task.done.summary} />
+                </div>
+                <div className="quick-state-actions">
+                  <button className="button ghost small" onClick={keepTask} disabled={keeping} title="Clear the done mark, so the session stays">
+                    {keeping ? "Keeping..." : "Keep it"}
+                  </button>
+                </div>
+              </>
+            )}
+            {keepError && (
+              <div className="inline-error" role="alert">
+                {keepError}
+              </div>
+            )}
+          </div>
+        )}
         {session.archive_note != null && (
           <div className="archive-state">
             <span className="archive-badge">Archived</span>

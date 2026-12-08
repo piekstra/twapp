@@ -192,7 +192,8 @@ export interface SessionHistoryEvent {
 
 export type SortMode = "recent" | "alpha";
 
-export type LauncherView = "sessions" | "settings" | "new-session" | "import";
+/** `new-quick-task` opens the new session form set to a quick task. */
+export type LauncherView = "sessions" | "settings" | "new-session" | "new-quick-task" | "import";
 
 export type ThemeMode = "light" | "dark" | "system";
 

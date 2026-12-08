@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { hubApi, type HubSnapshot, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
+import { hubApi, type CompletedTask, type HubSnapshot, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
 
 export interface HubState {
   sessions: SessionView[];
@@ -12,6 +12,8 @@ export interface HubState {
    * ten-second refresh does not re-render everything that reads the list.
    */
   resources: Record<string, SessionResources | null>;
+  /** Quick tasks archived once done, newest first. */
+  completed: CompletedTask[];
 }
 
 /**
@@ -26,6 +28,7 @@ export function useHub() {
     hostError: null,
     loaded: false,
     resources: {},
+    completed: [],
   });
   const refetching = useRef(false);
   const pendingRefetch = useRef(false);
@@ -47,6 +50,7 @@ export function useHub() {
           hostError: snap.host_error,
           loaded: true,
           resources: Object.fromEntries(snap.sessions.map((s) => [s.key, s.resources ?? null])),
+          completed: snap.completed ?? [],
         };
       });
     } catch (error) {

@@ -68,6 +68,8 @@ Every PTY has these environment variables:
 
 - `TWAPP_SESSION_KEY`: the session directory.
 - `TWAPP_SESSION_ID`: the twapp session id.
+- `TWAPP_AGENT_TAB=1`, on the main tab only, where the agent runs: `twapp done`
+  tells the agent's call from one in a shell tab of the same session.
 
 Inherited `CLAUDECODE` and `CLAUDE_CODE_*` variables are removed. A harness that
 inherits them from a parent Claude session writes neither a status file nor a
@@ -466,6 +468,62 @@ note, when it was archived, and each copy with the path the harness reads.
   and on each row of All sessions, which shows an Archived badge with the note,
   searches notes, and has an Archived only filter; `twapp archive [--note]`
   and `twapp unarchive`.
+
+## Quick tasks
+
+A quick task is a session for one small piece of work that leaves the window
+once it is done. `quick_task` in `.twapp-session.json` marks it, and
+`cli::quick` holds its rules.
+
+- **Starting.** `twapp work --quick`, or Quick task in the new session form,
+  makes the session in `quick-tasks/<name>` under the work directory, adding
+  `-2`, `-3` and so on rather than reusing a directory, since quick tasks often
+  share a name. `--brief` (What to do, in the form) is the agent's first
+  message. Claude and Codex take it as their opening prompt, which the command
+  names as `-- "$TWAPP_BRIEF"` for the same 1024-byte reason as the session
+  context, with the value in the spawn request's environment; the `--` keeps a
+  brief that begins with a dash, such as a pasted list, from reading as an
+  option, which both harnesses reject. Another harness,
+  or a command given with `--run`, gets it typed for the user to send, as one
+  line of plain text, since a shell that got it (a harness that is missing or
+  exited) would run every line but the last, and other control characters can
+  accept or edit the line. Only the
+  first start carries it, through the session's pending launch arguments.
+- **Instructions.** `session_env` adds `quick::CONTEXT` to `SESSION_CONTEXT`
+  for a quick task: rename the session once the work is understood, follow the
+  user's own instructions on whether it needs a ticket and what finishing it
+  involves, and run `twapp done --summary` when nothing is left.
+- **Done.** `twapp done` records `quick_task.done`: when, the summary, and
+  whether the session's own agent set it during a turn. It refuses while a
+  blocker, decision or action is open. `--undo`, and Keep it in the panel,
+  clear it.
+- **Archiving.** Every fifth status poll, `Hub::archive_done_tasks` archives
+  each task marked done once `quick::ready_to_archive` holds: the user is not
+  on it (selected in a focused window), no blocker or ask is open, follow-ups
+  included, and the agent is idle, after the turn that set the mark when its
+  own agent set it. The session's state, the selection and the focus are
+  checked in the same lock hold that takes the session out of the window
+  (`HubInner::take_finished_task`), so a task the user went to, or whose agent
+  started a turn, since the last poll stays. The same lock hold records a
+  `CompletedTask` (name, summary, when) marked `copying`, saved to `hub.json`
+  with the removal, so the task is in the session list or the completed list
+  at every moment. Every ready task is taken out and its terminals stopped
+  before any copy is made. A thread off the poll loop then archives each with
+  the summary as the note, the only write of that copy, and clears `copying`,
+  recording why the copy failed if it did. At start the window makes again
+  every copy a quit cut short. An open of the task (`open_args`, and Reopen
+  before it unarchives) waits for its copy, off the main thread and the async
+  runtime, so its agent never resumes on a transcript still being copied; past
+  two minutes the open is refused and the task stays marked. Times are
+  compared parsed, not as text.
+- **Completed.** The snapshot carries the tasks completed in the last 30 days.
+  The sidebar lists the last week's under Done, each with its summary and
+  Reopen, which unarchives the session and wakes it. A task that enters the
+  window again (Reopen, `twapp wake`, opening it from All sessions) loses its
+  done mark and leaves the list.
+- **Surfaces.** A bolt on the task's row, a check once done with "Done,
+  archived when you leave it", the panel's Quick task block, `twapp status`,
+  and New quick task in the command palette.
 
 ## Window layout
 

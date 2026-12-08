@@ -71,7 +71,7 @@ function SessionLauncher({
   const [themeMode, setThemeMode] = useState<"light" | "dark" | "system">("system");
   const [scanning, setScanning] = useState(() => !lastList);
   const [sortMode, setSortMode] = useState<SortMode>("recent");
-  const [launcherView, setLauncherView] = useState<LauncherView>(initialView);
+  const [launcherView, setLauncherView] = useState<LauncherView>(initialView === "new-quick-task" ? "new-session" : initialView);
   const [settingsTab, setSettingsTab] = useState<"general" | "permissions">("general");
   const [showUpdatePanel, setShowUpdatePanel] = useState(false);
 
@@ -81,6 +81,8 @@ function SessionLauncher({
   const [newSessionGithub, setNewSessionGithub] = useState(false);
   const [newSessionChrome, setNewSessionChrome] = useState(false);
   const [newSessionProvider, setNewSessionProvider] = useState<AgentProvider>("claude");
+  const [newSessionQuick, setNewSessionQuick] = useState(initialView === "new-quick-task");
+  const [newSessionBrief, setNewSessionBrief] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -521,10 +523,14 @@ function SessionLauncher({
         provider: newSessionProvider,
         github: newSessionGithub,
         chrome: newSessionChrome,
+        quick: newSessionQuick,
+        brief: newSessionQuick ? newSessionBrief.trim() || null : null,
       });
       setLauncherView("sessions");
       setNewSessionTicket("");
       setNewSessionName("");
+      setNewSessionBrief("");
+      setNewSessionQuick(false);
       setNewSessionGithub(false);
       setNewSessionChrome(false);
       onOpened(key);
@@ -1065,7 +1071,7 @@ function SessionLauncher({
                   <path d="M10 2L4 8l6 6" />
                 </svg>
               </button>
-              <h1>{launcherView === "settings" ? "Settings" : launcherView === "import" ? "Import Sessions" : "New Session"}</h1>
+              <h1>{launcherView === "settings" ? "Settings" : launcherView === "import" ? "Import Sessions" : newSessionQuick ? "New Quick Task" : "New Session"}</h1>
             </>
           ) : (
             <>
@@ -1088,7 +1094,13 @@ function SessionLauncher({
               <>
                 <button
                   className="launcher-action-btn"
-                  onClick={() => setLauncherView("new-session")}
+                  onClick={() => {
+                    // A quick task chosen earlier, then left with Back, is
+                    // not what New session asks for.
+                    setNewSessionQuick(false);
+                    setNewSessionBrief("");
+                    setLauncherView("new-session");
+                  }}
                   title="New session"
                 >
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
@@ -1389,6 +1401,28 @@ function SessionLauncher({
       ) : launcherView === "new-session" ? (
       <div className="launcher-new-session">
         <div className="new-session-field">
+          <div className="segmented" role="radiogroup" aria-label="Kind of session">
+            {([false, true] as const).map((quick) => (
+              <button
+                key={String(quick)}
+                type="button"
+                role="radio"
+                aria-checked={newSessionQuick === quick}
+                className={`segment${newSessionQuick === quick ? " active" : ""}`}
+                onClick={() => setNewSessionQuick(quick)}
+              >
+                {quick ? "Quick task" : "Session"}
+              </button>
+            ))}
+          </div>
+          {newSessionQuick && (
+            <span className="new-session-hint">
+              For one small piece of work. When its agent finishes, it archives the session, which leaves your list and shows
+              under Done in the sidebar.
+            </span>
+          )}
+        </div>
+        <div className="new-session-field">
           <label htmlFor="new-session-name">Name</label>
           <input
             id="new-session-name"
@@ -1396,16 +1430,49 @@ function SessionLauncher({
             type="text"
             value={newSessionName}
             onChange={(e) => setNewSessionName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleCreateSession()}
-            placeholder={newSessionTicket.trim() ? "Optional: named after the ticket when empty" : "What are you working on?"}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              // A quick task's brief is its main input: Enter moves on to it.
+              if (newSessionQuick && !e.metaKey && !e.ctrlKey) document.getElementById("new-session-brief")?.focus();
+              else handleCreateSession();
+            }}
+            aria-describedby="new-session-name-hint"
+            placeholder={
+              newSessionTicket.trim()
+                ? "Optional: named after the ticket when empty"
+                : newSessionQuick
+                  ? "Who or what it's for, like help Sam"
+                  : "What are you working on?"
+            }
             autoFocus
           />
-          <span className="new-session-hint">
-            {newSessionTicket.trim()
-              ? "The session's directory in your work directory is named after the ticket."
-              : "Also names the session's directory in your work directory."}
+          <span className="new-session-hint" id="new-session-name-hint">
+            {newSessionQuick
+              ? "Enter moves on to What to do. The agent renames the task once it understands the work. Its directory goes in quick-tasks in your work directory."
+              : newSessionTicket.trim()
+                ? "The session's directory in your work directory is named after the ticket."
+                : "Also names the session's directory in your work directory."}
           </span>
         </div>
+
+        {newSessionQuick && (
+          <div className="new-session-field">
+            <label htmlFor="new-session-brief">What to do</label>
+            <textarea
+              id="new-session-brief"
+              className="new-session-brief"
+              rows={4}
+              value={newSessionBrief}
+              onChange={(e) => setNewSessionBrief(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && handleCreateSession()}
+              placeholder="Paste the Slack thread or ticket link and say what's needed."
+              aria-describedby="new-session-brief-hint"
+            />
+            <span className="new-session-hint" id="new-session-brief-hint">
+              The agent's first message. ⌘Enter starts the task.
+            </span>
+          </div>
+        )}
 
         {configuredProviders.length > 1 && (
           <div className="new-session-field">
@@ -1481,6 +1548,8 @@ function SessionLauncher({
           >
             {creating ? (
               <><div className="launcher-spinner small" /> Starting...</>
+            ) : newSessionQuick ? (
+              "Start quick task"
             ) : (
               "Start session"
             )}

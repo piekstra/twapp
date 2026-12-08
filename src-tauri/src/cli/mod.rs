@@ -14,6 +14,7 @@ pub mod migration;
 pub mod notes;
 pub mod permissions;
 pub mod pulls;
+pub mod quick;
 pub mod relay;
 pub mod reports;
 pub mod retired;
@@ -72,6 +73,14 @@ pub enum Commands {
         /// the window forward
         #[arg(long)]
         background: bool,
+        /// Start a quick task: a session for one small piece of work, which
+        /// leaves the window once its agent runs `twapp done`
+        #[arg(long)]
+        quick: bool,
+        /// The agent's first message: what to do, who asked, links. Claude
+        /// and Codex start on it; another harness gets it typed to send.
+        #[arg(long, allow_hyphen_values = true)]
+        brief: Option<String>,
     },
     /// Resume session in current directory
     #[command(after_help = "Examples:\n  twapp resume              Continue where you left off\n  twapp resume --fork       New session with context from current one\n  twapp resume --fork --provider codex  Copy into another harness")]
@@ -280,6 +289,21 @@ pub enum Commands {
         /// Why the session is worth keeping
         #[arg(long)]
         note: Option<String>,
+        /// Target session directory (default: current directory)
+        #[arg(long)]
+        dir: Option<String>,
+    },
+    /// Mark a quick task done: the window archives it once the turn that ran
+    /// this ends and the user is not on it
+    #[command(after_help = "Examples:\n  twapp done --summary \"Ran the two migrations in uat; https://example.com/PROJ-12 is Done\"\n  twapp done --undo        Keep the session after all")]
+    Done {
+        /// What was done and where it ended, with links to its pull requests
+        /// and tickets; shown with the task once it is archived
+        #[arg(long, required_unless_present = "undo", allow_hyphen_values = true)]
+        summary: Option<String>,
+        /// Clear the done mark, so the session stays
+        #[arg(long, conflicts_with = "summary")]
+        undo: bool,
         /// Target session directory (default: current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -705,6 +729,8 @@ pub fn run(cmd: Commands) -> i32 {
             claude_cwd,
             chrome,
             background,
+            quick,
+            brief,
         } => cmd_work(
             ticket,
             name,
@@ -716,6 +742,7 @@ pub fn run(cmd: Commands) -> i32 {
             claude_cwd,
             chrome,
             background,
+            NewSession { quick, brief },
         ),
         Commands::Resume { fork, provider } => cmd_resume(fork, provider),
         Commands::Status { json } => cmd_status(json),
@@ -788,6 +815,7 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Lane { lane, dir } => cmd_lane(lane, dir.as_deref()),
         Commands::Archive { note, dir } => archive::cmd_archive(dir.as_deref(), note.as_deref(), false),
         Commands::Unarchive { dir } => archive::cmd_archive(dir.as_deref(), None, true),
+        Commands::Done { summary, undo, dir } => quick::cmd_done(dir.as_deref(), summary.as_deref(), undo),
         Commands::Close { dir } => cmd_close(dir.as_deref()),
         Commands::Suspend { dir, force } => cmd_suspend(dir.as_deref(), force),
         Commands::Wake { dir, background, timeout } => cmd_wake(dir.as_deref(), background, timeout),
@@ -837,6 +865,38 @@ pub struct SessionCreationResult {
     pub app_args: Vec<String>,
 }
 
+/// What a new session is for, beyond its name or ticket.
+#[derive(Debug, Default, Clone)]
+pub struct NewSession {
+    /// A quick task (`quick`), made in a directory of its own.
+    pub quick: bool,
+    /// The agent's first message.
+    pub brief: Option<String>,
+}
+
+/// Holds a new session's brief in its shell's environment, so the launch
+/// command names it instead of spelling it out (see `hub::SESSION_CONTEXT_VAR`).
+pub const BRIEF_VAR: &str = "TWAPP_BRIEF";
+
+/// How a new session's brief reaches its agent: Claude and Codex start on
+/// it, from an argument naming `BRIEF_VAR` after `--`, so a brief that
+/// begins with a dash (a pasted list) is not read as an option; another
+/// harness, or a command given with `--run`, gets it typed for the user to
+/// send, as one line of plain text: typed into a shell (a harness that is
+/// missing or exited), a line break would run the line before it, and other
+/// control characters (Ctrl-O, escape sequences) can accept or edit the
+/// line. Returns the command, the text to type, and the value for `BRIEF_VAR`.
+fn deliver_brief(command: String, brief: Option<String>, takes_prompt: bool) -> (String, Option<String>, Option<String>) {
+    match brief {
+        Some(b) if takes_prompt => (format!("{} -- \"${}\"", command, BRIEF_VAR), None, Some(b)),
+        Some(b) => {
+            let plain: String = b.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            (command, Some(plain.split_whitespace().collect::<Vec<_>>().join(" ")), None)
+        }
+        None => (command, None, None),
+    }
+}
+
 /// Combine ticket key + shortened title for the session name.
 /// e.g. "ABC-1234 Implement Great Feature" instead of just "ABC-1234".
 /// Truncates at word boundaries to stay under 50 chars total.
@@ -876,12 +936,21 @@ pub fn create_session_core(
     fork_session_id: Option<String>,
     claude_cwd_arg: Option<String>,
     chrome: bool,
+    new: NewSession,
 ) -> Result<SessionCreationResult, String> {
     if ticket_id.is_none() && session_name.is_none() {
         return Err("Provide a ticket or session name".to_string());
     }
+    let brief = new.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
 
     let global_config = config::GlobalConfig::load()?;
+    let session_dir = |name: &str| -> Result<std::path::PathBuf, String> {
+        if new.quick {
+            quick::claim_dir(&global_config.work_directory, name).map_err(|e| format!("Error creating directory: {}", e))
+        } else {
+            Ok(global_config.work_directory.join(name))
+        }
+    };
     let mut ticket_info: Option<ticket::TicketInfo> = None;
     let mut ticket_file_path: Option<std::path::PathBuf> = None;
     let mut window_name = session_name
@@ -896,8 +965,8 @@ pub fn create_session_core(
             .map_err(|e| format!("Failed to fetch ticket {}: {}", tid, e))?;
 
         let dir_name = ti.key.replace('/', "-").replace('#', "-");
-        work_dir = global_config.work_directory.join(&dir_name);
-        dir_already_existed = work_dir.exists();
+        work_dir = session_dir(&dir_name)?;
+        dir_already_existed = !new.quick && work_dir.exists();
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
 
         let tf = work_dir.join(".twapp-ticket.json");
@@ -918,8 +987,8 @@ pub fn create_session_core(
             .collect::<String>()
             .trim()
             .replace(|c: char| c.is_whitespace() || c == '_', "-");
-        work_dir = global_config.work_directory.join(&dir_name);
-        dir_already_existed = work_dir.exists();
+        work_dir = session_dir(&dir_name)?;
+        dir_already_existed = !new.quick && work_dir.exists();
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
     }
 
@@ -977,13 +1046,14 @@ pub fn create_session_core(
         imported_from: None,
         use_chrome: if chrome { Some(true) } else { None },
         override_terminal_theme: None,
+        quick_task: new.quick.then(quick::QuickTask::default),
     };
     session::write_session(&work_dir, &session_data)?;
 
     let command = if let Some(ref custom) = run_command {
         custom.clone()
     } else if provider == AgentProvider::Codex {
-        let initial_prompt = ticket_info.as_ref().and_then(|ti| {
+        let initial_prompt = ticket_info.as_ref().filter(|_| brief.is_none()).and_then(|ti| {
             if dir_already_existed {
                 Some(format!("I'm working on {}: {}.", ti.key, ti.title))
             } else {
@@ -1008,7 +1078,12 @@ pub fn create_session_core(
         )
     };
 
-    let prefill = if let Some(ref ti) = ticket_info {
+    let had_brief = brief.is_some();
+    let takes_prompt = run_command.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Codex);
+    let (command, typed, brief) = deliver_brief(command, brief, takes_prompt);
+    let prefill = if typed.is_some() || had_brief {
+        typed
+    } else if let Some(ref ti) = ticket_info {
         if dir_already_existed {
             Some(format!("I'm working on {}: {}.", ti.key, ti.title))
         } else {
@@ -1050,6 +1125,10 @@ pub fn create_session_core(
         app_args.push("--prefill".to_string());
         app_args.push(pf.clone());
     }
+    if let Some(b) = brief {
+        app_args.push("--brief".to_string());
+        app_args.push(b);
+    }
     if let Some(ref tf) = ticket_file_path {
         app_args.push("--ticket".to_string());
         app_args.push(tf.to_string_lossy().to_string());
@@ -1076,6 +1155,7 @@ fn cmd_work(
     claude_cwd_arg: Option<String>,
     chrome: bool,
     background: bool,
+    new: NewSession,
 ) -> i32 {
     if ticket_id.is_none() && session_name.is_none() {
         eprintln!("Error: Provide a ticket or --name for the session.");
@@ -1148,6 +1228,7 @@ fn cmd_work(
         fork_session_id,
         claude_cwd_arg,
         chrome,
+        new,
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -1352,6 +1433,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             imported_from: None,
             use_chrome: if chrome { Some(true) } else { None },
             override_terminal_theme: None,
+            quick_task: None,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {
@@ -1701,7 +1783,6 @@ fn cmd_status(json: bool) -> i32 {
         .unwrap_or_default();
     if sessions.is_empty() {
         println!("No sessions are open in twapp.");
-        return 0;
     }
     let lane_of = |s: &serde_json::Value| s.get("lane").and_then(|v| v.as_str()).unwrap_or("background").to_string();
     for lane in ["priority", "background", "blocked", "parked"] {
@@ -1712,6 +1793,27 @@ fn cmd_status(json: bool) -> i32 {
         println!("{}", lane.to_uppercase());
         for s in in_lane {
             print_status_row(s);
+        }
+    }
+    let completed = snapshot.get("completed").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if !completed.is_empty() {
+        println!("COMPLETED QUICK TASKS");
+        for task in completed.iter().take(10) {
+            let field = |k: &str| task.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let copy_failed = if task.get("copying").and_then(|v| v.as_bool()).unwrap_or(false) {
+                " (saving its conversation)"
+            } else if task.get("archive_error").is_some_and(|e| !e.is_null()) {
+                " (conversation not copied)"
+            } else {
+                ""
+            };
+            println!(
+                "  {:<40} {}  {}{}",
+                truncate_display(&field("name"), 40),
+                field("archived_at").get(..10).unwrap_or_default(),
+                one_line(&field("summary"), SUMMARY_WIDTH),
+                copy_failed
+            );
         }
     }
     0
@@ -1755,11 +1857,27 @@ fn print_status_row(s: &serde_json::Value) {
         if let Some(detail) = lane_detail(s) {
             println!("  {:<40} {}", "", detail);
         }
+        if let Some(task) = s.get("quick_task").filter(|t| !t.is_null()) {
+            match task.pointer("/done/summary").and_then(|v| v.as_str()) {
+                Some(summary) => println!("  {:<40} quick task, done: {}", "", one_line(summary, SUMMARY_WIDTH)),
+                None => println!("  {:<40} quick task", ""),
+            }
+        }
         let suggestion = get(&["name_suggestion"]);
         if !suggestion.is_empty() {
             println!("  {:<40} suggested name: {} (twapp rename --suggested)", "", suggestion);
         }
     }
+}
+
+/// How much of a quick task's summary a `twapp status` row shows; the JSON
+/// snapshot carries all of it.
+const SUMMARY_WIDTH: usize = 100;
+
+/// `text` on one line, with each run of whitespace (newlines included) as one
+/// space, cut to `max` characters, so a row stays one row.
+fn one_line(text: &str, max: usize) -> String {
+    truncate_display(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
 fn truncate_display(text: &str, max: usize) -> String {
@@ -2895,6 +3013,59 @@ pub fn parse_cd_prefix(cmd: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn a_brief_or_summary_may_start_with_a_dash() {
+        use clap::Parser;
+        let list = "- check the retry window\n- answer in the thread";
+        let cli = crate::Cli::try_parse_from(["twapp", "work", "--quick", "--name", "help ana", "--brief", list]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Work { brief: Some(ref b), .. }) if b == list));
+        let cli = crate::Cli::try_parse_from(["twapp", "done", "--summary", "- ran it"]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Done { summary: Some(ref s), .. }) if s == "- ran it"));
+        let cli = crate::Cli::try_parse_from(["twapp", "--cwd", "/w", "--brief", list, "--prefill", "-x"]).unwrap();
+        assert_eq!((cli.gui.brief.as_deref(), cli.gui.prefill.as_deref()), (Some(list), Some("-x")));
+    }
+
+    #[test]
+    fn a_brief_is_the_opening_prompt_or_typed_to_send() {
+        let brief = || Some("Run the migrations Sam asked for: https://example.com/thread".to_string());
+        assert_eq!(
+            deliver_brief("claude --session-id abc".into(), brief(), true),
+            ("claude --session-id abc -- \"$TWAPP_BRIEF\"".to_string(), None, brief())
+        );
+        assert_eq!(deliver_brief("agy".into(), brief(), false), ("agy".to_string(), brief(), None));
+        assert_eq!(
+            deliver_brief("agy".into(), Some("- run a\r\n\n- then rm -rf b\n".into()), false),
+            ("agy".to_string(), Some("- run a - then rm -rf b".to_string()), None),
+            "typed on one line, so a shell that gets it runs nothing"
+        );
+        assert_eq!(
+            deliver_brief("agy".into(), Some("run a\x0f\x1b[201~ then\tb\x7f".into()), false),
+            ("agy".to_string(), Some("run a [201~ then b".to_string()), None),
+            "no control character reaches the line editor"
+        );
+        assert_eq!(deliver_brief("claude".into(), None, true), ("claude".to_string(), None, None));
+    }
+
+    #[test]
+    fn the_brief_reaches_the_command_unchanged_through_the_shell() {
+        let nasty = "- it's \"quoted\", $(not run) `nor this`\nand a second line";
+        // Stands in for a harness: prints its one argument after `--`.
+        let harness = "f() { [ \"$1\" = -- ] && [ $# -eq 2 ] && printf %s \"$2\"; }; f";
+        let (command, _, value) = deliver_brief(harness.into(), Some(nasty.to_string()), true);
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .env(BRIEF_VAR, value.unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), nasty);
+    }
+}
+
+#[cfg(test)]
 mod cd_prefix_tests {
     use super::parse_cd_prefix;
 
@@ -3102,5 +3273,19 @@ mod install_skill_tests {
         assert_eq!(installed(&home), [".codex/skills/twapp/SKILL.md"]);
         assert!(!home.join(".claude").exists());
         std::fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod status_row_tests {
+    use super::one_line;
+
+    #[test]
+    fn a_summary_is_shown_on_one_line_and_cut() {
+        assert_eq!(
+            one_line("- Ran the migration\n- Answered in\tthe thread:  https://x/1\n", 100),
+            "- Ran the migration - Answered in the thread: https://x/1"
+        );
+        assert_eq!(one_line("abcdef ghij", 6), "abcde…");
     }
 }
