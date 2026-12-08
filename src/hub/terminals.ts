@@ -4,12 +4,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { copyText, hubApi } from "./api";
-import { GAP_TIMEOUT_MS, OutputChannel } from "./outputChannel";
-
-/** A lost message this long after the last one starts the count of lost messages over. */
-const GAP_QUIET_MS = 10 * 60_000;
-/** The longest a terminal that keeps losing messages waits before attaching again. */
-const MAX_REATTACH_DELAY_MS = 5 * 60_000;
+import { nextReattach, OutputChannel, type GapRun } from "./outputChannel";
 import { pathLinks } from "./terminalLinks";
 
 interface HostedTerminal {
@@ -29,8 +24,8 @@ interface HostedTerminal {
   lastFailure?: { error: string; at: number };
   /** Where the PTY's output arrives. */
   channel: OutputChannel | null;
-  /** Lost messages in a row, each closer than `GAP_QUIET_MS` to the last, and when the last was. */
-  gaps: { count: number; at: number };
+  /** Lost messages in a row on this terminal. */
+  gaps: GapRun;
   reattachTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -254,6 +249,12 @@ export class TerminalManager {
     hosted.term.focus();
 
     if (!hosted.started && !hosted.starting && !hosted.exited) this.begin(hosted);
+    else if (hosted.reattachTimer && !hosted.channel && !hosted.exited) {
+      // Waiting out a lost message: being shown is reason enough to try now.
+      clearTimeout(hosted.reattachTimer);
+      hosted.reattachTimer = null;
+      this.reattach(hosted);
+    }
   }
 
   private begin(hosted: HostedTerminal) {
@@ -343,15 +344,15 @@ export class TerminalManager {
       (missing, waiting) => {
         if (hosted.channel !== channel) return;
         hosted.channel = null;
-        const now = Date.now();
-        hosted.gaps = { count: now - hosted.gaps.at < GAP_QUIET_MS ? hosted.gaps.count + 1 : 1, at: now };
-        // The first attaches at once; one that keeps losing messages waits
-        // longer each time, so a broken delivery cannot replay in a loop.
-        const delay = hosted.gaps.count === 1 ? 0 : Math.min(GAP_TIMEOUT_MS * 2 ** (hosted.gaps.count - 2), MAX_REATTACH_DELAY_MS);
+        const { run, delayMs: delay } = nextReattach(hosted.gaps, Date.now());
+        hosted.gaps = run;
         hubApi.log(
           `${hosted.key} ${hosted.tab}: output message ${missing} never arrived and ${waiting} later ones waited on it; ` +
             `attaching again${delay ? ` in ${delay / 1000} s (${hosted.gaps.count} in a row)` : ""}`,
         );
+        if (delay) {
+          hosted.term.write(`\r\n\x1b[2m[Output stopped arriving. Attaching again in ${delay / 1000} s, or when shown.]\x1b[0m\r\n`);
+        }
         // Off screen too: a hidden terminal keeps its screen current, and the
         // backend would otherwise keep sending to a channel nobody reads.
         if (hosted.reattachTimer) clearTimeout(hosted.reattachTimer);

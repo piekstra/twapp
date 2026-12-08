@@ -96,7 +96,12 @@ restarted window) shows output again. The page's receiver
 arrived after five seconds while later ones wait. The terminal then attaches
 again on a new channel, which clears its screen and replays the PTY's buffer as
 any attach does. A terminal off screen attaches again too, so it stays current
-and the backend stops sending to a channel nobody reads.
+and the backend stops sending to a channel nobody reads. A terminal that loses
+another message within ten minutes of the last waits 5 s, then 10 s, doubling up
+to five minutes, so a delivery that keeps failing cannot replay in a loop; it
+says so on its screen, and showing it tries at once. The receiver speaks Tauri's
+channel protocol, which is not public API, so `tauri` and `@tauri-apps/api` are
+pinned to exact versions.
 
 The window logs to `~/Library/Logs/com.piekstra.twapp/twapp.log` (twapp's lines
 at info and above, other crates' warnings, two files of at most 1 MiB): losing
