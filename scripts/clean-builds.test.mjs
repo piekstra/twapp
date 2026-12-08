@@ -24,11 +24,12 @@ describe("classify", () => {
       .toBe(true);
   });
 
-  it("keeps a branch with commits after its merged pull request unless its remote branch is gone", () => {
+  it("keeps a branch with commits after its merged pull request, even once its remote branch is gone", () => {
     const pulls = [{ number: 8, state: "MERGED", headRefOid: "older" }];
-    expect(classify({ branch: "b", head: tip, upstreamGone: false, pulls }))
-      .toEqual({ done: false, reason: "commits after pull request #8" });
-    expect(classify({ branch: "b", head: tip, upstreamGone: true, pulls }).done).toBe(true);
+    for (const upstreamGone of [false, true]) {
+      expect(classify({ branch: "b", head: tip, upstreamGone, pulls }))
+        .toEqual({ done: false, reason: "commits after pull request #8" });
+    }
   });
 
   it("clears a branch whose remote branch was deleted, whether or not pull requests could be read", () => {
@@ -145,6 +146,7 @@ describe("clean-builds.mjs on a repository", () => {
       withBuild(wt);
     }
     git(repo, "push", "-q", "origin", "--delete", "deleted-remote");
+    git(repo, "push", "-q", "origin", "--delete", "new-commits");
     git(repo, "worktree", "add", "-q", "--detach", join(root, "detached"), "main");
     withBuild(join(root, "detached"));
   }, 60_000);

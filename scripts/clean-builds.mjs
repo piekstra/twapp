@@ -7,7 +7,8 @@
 //   node scripts/clean-builds.mjs --apply   remove it
 //
 // A worktree's work is finished when a pull request from its branch was merged
-// or closed at the commit the branch is on, or its remote branch was deleted.
+// or closed at the commit the branch is on, or, for a branch with no pull
+// request, when its remote branch was deleted.
 // Only ignored build output is removed, never a worktree or a source file.
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
@@ -48,8 +49,8 @@ export function classify({ branch, head, upstreamGone, pulls }) {
   if (open) return { done: false, reason: `pull request #${open.number} open` };
   const finished = pulls?.find((p) => p.headRefOid === head);
   if (finished) return { done: true, reason: `pull request #${finished.number} ${finished.state.toLowerCase()}` };
-  if (upstreamGone) return { done: true, reason: "remote branch deleted" };
   if (pulls?.length) return { done: false, reason: `commits after pull request #${pulls[0].number}` };
+  if (upstreamGone) return { done: true, reason: "remote branch deleted" };
   return { done: false, reason: pulls ? "no pull request" : "no pull request read" };
 }
 
