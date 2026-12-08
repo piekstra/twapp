@@ -57,6 +57,16 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
+/** Whether git ignores `dir` in this checkout and tracks nothing under it. */
+function ignoredAndUntracked(cwd, dir) {
+  try {
+    git(cwd, "check-ignore", "-q", dir);
+    return git(cwd, "ls-files", "--", dir).trim() === "";
+  } catch {
+    return false;
+  }
+}
+
 function upstreamGone(cwd, branch) {
   try {
     return git(cwd, "for-each-ref", "--format=%(upstream:track)", `refs/heads/${branch}`).includes("[gone]");
@@ -107,7 +117,10 @@ export function main(argv, cwd = process.cwd(), print = console.log) {
   let kept = 0;
   for (const wt of parseWorktrees(git(cwd, "worktree", "list", "--porcelain"))) {
     if (wt.prunable || !existsSync(wt.path)) continue;
-    const dirs = BUILD_DIRS.map((d) => join(wt.path, d)).filter(existsSync);
+    const present = BUILD_DIRS.filter((d) => existsSync(join(wt.path, d)));
+    const skipped = present.filter((d) => !ignoredAndUntracked(wt.path, d));
+    const dirs = present.filter((d) => !skipped.includes(d)).map((d) => join(wt.path, d));
+    for (const d of skipped) print(`        ${wt.path}  ${d}: tracked or not ignored here, left alone`);
     if (dirs.length === 0) continue;
     const kb = dirs.reduce((sum, d) => sum + sizeKb(d), 0);
     if (kb === 0) continue;

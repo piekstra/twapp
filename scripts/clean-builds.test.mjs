@@ -111,6 +111,8 @@ describe("clean-builds.mjs on a repository", () => {
     git(root, "init", "-q", "--bare", "origin.git");
     git(root, "clone", "-q", "origin.git", "repo");
     const repo = join(root, "repo");
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\ndist/\nsrc-tauri/target/\n");
+    git(repo, "add", ".gitignore");
     commit(repo, "base");
     git(repo, "push", "-q", "-u", "origin", "main");
     withBuild(repo);
@@ -122,6 +124,18 @@ describe("clean-builds.mjs on a repository", () => {
       commit(wt, `${branch}-1`);
       const earlier = git(wt, "rev-parse", "HEAD");
       if (branch === "new-commits") commit(wt, `${branch}-2`);
+      if (branch === "closed") {
+        // A branch that tracks a file under an ignored build directory.
+        mkdirSync(join(wt, "dist"));
+        writeFileSync(join(wt, "dist/kept.js"), "kept");
+        git(wt, "add", "-f", "dist/kept.js");
+        git(wt, "commit", "-q", "-m", "dist");
+      }
+      if (branch === "deleted-remote") {
+        // A branch whose checkout does not ignore node_modules.
+        writeFileSync(join(wt, ".gitignore"), "src-tauri/target/\n");
+        git(wt, "commit", "-q", "-am", "ignore");
+      }
       if (branch !== "local-only") git(wt, "push", "-q", "-u", "origin", branch);
       const tip = git(wt, "rev-parse", "HEAD");
       if (fixture[branch]) {
@@ -159,9 +173,15 @@ describe("clean-builds.mjs on a repository", () => {
     const r = run(join(root, "open-pr"), "--apply");
     expect(r.status).toBe(0);
     for (const name of ["deleted-remote", "merged-kept-remote", "closed"]) {
-      expect(built(name)).toBe(false);
+      expect(existsSync(join(root, name, "src-tauri/target"))).toBe(false);
       expect(existsSync(join(root, name, `${name}-1`))).toBe(true);
     }
+    expect(existsSync(join(root, "merged-kept-remote", "node_modules"))).toBe(false);
+    expect(existsSync(join(root, "closed", "node_modules"))).toBe(false);
+    expect(readFileSync(join(root, "closed", "dist/kept.js"), "utf8")).toBe("kept");
+    expect(existsSync(join(root, "deleted-remote", "node_modules"))).toBe(true);
+    expect(r.stdout).toMatch(/closed {2}dist: tracked or not ignored here, left alone/);
+    expect(r.stdout).toMatch(/deleted-remote {2}node_modules: tracked or not ignored here, left alone/);
     for (const name of ["repo", "open-pr", "new-commits", "local-only", "detached"]) expect(built(name)).toBe(true);
     expect(run(join(root, "repo")).stdout).not.toMatch(/would remove/);
   }, 60_000);
