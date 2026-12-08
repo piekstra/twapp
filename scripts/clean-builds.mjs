@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Lists the build output in every worktree of this repository and removes it
-// from worktrees whose work is finished. A Rust build leaves several gigabytes
+// from worktrees whose work is finished. A Rust build leaves a few gigabytes
 // in src-tauri/target, and a worktree keeps it after its pull request merges.
 //
 //   node scripts/clean-builds.mjs           list, and show what would be removed
@@ -9,8 +9,10 @@
 // A worktree's work is finished when a pull request from its branch was merged
 // or closed at the commit the branch is on, or, for a branch with no pull
 // request, when its remote branch was deleted. Pull requests are read with
-// `gh`; where they cannot be read, the output is kept.
-// Only ignored build output is removed, never a worktree or a source file.
+// `gh`; where they cannot be read, everything is kept, and pull requests from
+// forks do not count. Only BUILD_DIRS are removed, never a worktree. One the
+// checkout tracks a file under or does not ignore, or that another worktree
+// links to, is left alone and named.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
