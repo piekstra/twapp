@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Channel } from "@tauri-apps/api/core";
 import { OutputChannel } from "./outputChannel";
 
 // Stands in for Tauri's page-side callback registry; `send` delivers what the
@@ -34,9 +35,22 @@ function open(gapMs = 5000) {
 }
 
 describe("OutputChannel", () => {
-  it("passes to the backend as Tauri's channel id", () => {
+  it("passes to the backend as Tauri's own Channel does", () => {
     const { channel } = open();
+    const tauri = new Channel();
+    expect(JSON.stringify({ channel })).toBe(JSON.stringify({ channel: tauri }).replace(String(tauri.id), String(channel.id)));
     expect(JSON.stringify({ channel })).toBe(`{"channel":"__CHANNEL__:${channel.id}"}`);
+  });
+
+  it("delivers a delivery of unknown shape as it comes, and says so once", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { channel, got, gaps } = open();
+    send(channel, { position: 0, payload: "a" });
+    send(channel, { position: 1, message: "b" });
+    vi.advanceTimersByTime(10_000);
+    expect(got).toEqual([{ position: 0, payload: "a" }, "b"]);
+    expect(gaps).toEqual([]);
+    expect(error).toHaveBeenCalledTimes(1);
   });
 
   it("delivers in the order sent, holding a message that arrives early", () => {

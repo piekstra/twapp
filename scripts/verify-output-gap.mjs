@@ -110,17 +110,20 @@ for (const theme of ['light', 'dark']) {
   assert.doesNotMatch(await screen(), /the lost message, late|after the gap/, 'the old channel is closed');
   await page.screenshot({ path: path.join(dir, `reattached-${theme}.png`) });
 
-  // Off screen: a gap in a terminal not shown waits until it is shown.
+  // Off screen: a gap in a terminal not shown attaches it again too, at its own size.
   await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
   await waitScreen('replay 3 of /work/beta');
   await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
   const beta = (await starts())[2];
   await deliver(beta.id, 3, 'beta after its gap\r\n');
-  await page.waitForTimeout(5600);
-  assert.equal((await starts()).length, 3, 'nothing attaches while the terminal is off screen');
+  await page.waitForFunction(() => window.__starts.length === 4, null, { timeout: 8000 });
+  const betaAgain = (await starts())[3];
+  assert.equal(betaAgain.key, '/work/beta');
+  assert.deepEqual([betaAgain.rows, betaAgain.cols], [beta.rows, beta.cols], 'an off-screen terminal keeps its size');
   assert.equal((await page.evaluate(() => window.__logs)).length, 2);
   await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
   await waitScreen('replay 4 of /work/beta');
+  assert.equal((await starts()).length, 4, 'showing it starts nothing more');
 
   // The palette offers a restart of the window.
   await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();

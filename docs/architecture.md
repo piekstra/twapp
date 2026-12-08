@@ -95,7 +95,8 @@ restarted window) shows output again. The page's receiver
 (`hub/outputChannel.ts`) keeps the order but gives up on a message that has not
 arrived after five seconds while later ones wait. The terminal then attaches
 again on a new channel, which clears its screen and replays the PTY's buffer as
-any attach does. A terminal off screen attaches when it is next shown.
+any attach does. A terminal off screen attaches again too, so it stays current
+and the backend stops sending to a channel nobody reads.
 
 The window logs to `~/Library/Logs/com.piekstra.twapp/twapp.log` (twapp's lines
 at info and above, other crates' warnings, two files of at most 1 MiB): losing

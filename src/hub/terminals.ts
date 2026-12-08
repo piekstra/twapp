@@ -24,8 +24,6 @@ interface HostedTerminal {
   lastFailure?: { error: string; at: number };
   /** Where the PTY's output arrives. */
   channel: OutputChannel | null;
-  /** Its output stopped arriving off screen; showing it attaches again. */
-  stalled: boolean;
 }
 
 function isResetMarker(message: unknown): boolean {
@@ -211,7 +209,7 @@ export class TerminalManager {
 
     const hosted: HostedTerminal = {
       key, tab, term, fit, element,
-      started: false, starting: null, exited: false, waiting: false, channel: null, stalled: false,
+      started: false, starting: null, exited: false, waiting: false, channel: null,
     };
     this.terminals.set(id(key, tab), hosted);
     return hosted;
@@ -247,7 +245,6 @@ export class TerminalManager {
     hosted.term.focus();
 
     if (!hosted.started && !hosted.starting && !hosted.exited) this.begin(hosted);
-    else if (hosted.stalled && hosted.started && !hosted.exited) this.reattach(hosted);
   }
 
   private begin(hosted: HostedTerminal) {
@@ -332,16 +329,15 @@ export class TerminalManager {
   /** A new channel for the tab's output, closing the one it replaces. */
   private openChannel(hosted: HostedTerminal): OutputChannel {
     hosted.channel?.close();
-    hosted.stalled = false;
     const channel = new OutputChannel(
       (message) => this.receive(hosted, message),
       (missing, waiting) => {
         if (hosted.channel !== channel) return;
         hosted.channel = null;
         hubApi.log(`${hosted.key} ${hosted.tab}: output message ${missing} never arrived and ${waiting} later ones waited on it; attaching again`);
-        if (!hosted.started || hosted.exited) return;
-        if (this.active === hosted) this.reattach(hosted);
-        else hosted.stalled = true;
+        // Off screen too: a hidden terminal keeps its screen current, and the
+        // backend would otherwise keep sending to a channel nobody reads.
+        if (hosted.started && !hosted.exited) this.reattach(hosted);
       },
     );
     hosted.channel = channel;

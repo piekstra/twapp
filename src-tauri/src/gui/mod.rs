@@ -23,10 +23,14 @@ use tauri::{Emitter, Manager};
 /// build: the window runs for days, and a problem seen once (terminals that
 /// stop after the Mac sleeps) is only explained by what it wrote at the time.
 /// twapp's own lines at info, other crates' warnings; two files of 1 MB.
+/// Debug builds also print to the terminal that ran them.
 fn log_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
     tauri_plugin_log::Builder::new()
-        .targets([Target::new(TargetKind::LogDir { file_name: None })])
+        .targets(
+            std::iter::once(Target::new(TargetKind::LogDir { file_name: None }))
+                .chain(cfg!(debug_assertions).then(|| Target::new(TargetKind::Stdout))),
+        )
         .level(log::LevelFilter::Warn)
         .level_for("twapp_lib", log::LevelFilter::Info)
         .max_file_size(1024 * 1024)
