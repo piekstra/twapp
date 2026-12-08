@@ -8,10 +8,11 @@
 //
 // A worktree's work is finished when a pull request from its branch was merged
 // or closed at the commit the branch is on, or, for a branch with no pull
-// request, when its remote branch was deleted.
+// request, when its remote branch was deleted. Pull requests are read with
+// `gh`; where they cannot be read, the output is kept.
 // Only ignored build output is removed, never a worktree or a source file.
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,19 +40,22 @@ export function parseWorktrees(text) {
 /**
  * Whether a worktree's build output can go, and why.
  * `upstreamGone`: the branch tracked a remote branch that no longer exists.
- * `pulls`: pull requests from the branch, newest first, as `gh pr list` gives them,
- * or null when they could not be read.
+ * `pulls`: pull requests from a branch of that name, newest first, as `gh pr list`
+ * gives them, or null when they could not be read. Pull requests from forks
+ * share only the name, so they say nothing about this branch.
  */
 export function classify({ branch, head, upstreamGone, pulls }) {
   if (!branch) return { done: false, reason: "detached HEAD" };
   if (branch === "main") return { done: false, reason: "main" };
-  const open = pulls?.find((p) => p.state === "OPEN");
+  if (!pulls) return { done: false, reason: "pull requests not read" };
+  const own = pulls.filter((p) => !p.isCrossRepository);
+  const open = own.find((p) => p.state === "OPEN");
   if (open) return { done: false, reason: `pull request #${open.number} open` };
-  const finished = pulls?.find((p) => p.headRefOid === head);
+  const finished = own.find((p) => p.headRefOid === head);
   if (finished) return { done: true, reason: `pull request #${finished.number} ${finished.state.toLowerCase()}` };
-  if (pulls?.length) return { done: false, reason: `commits after pull request #${pulls[0].number}` };
+  if (own.length) return { done: false, reason: `commits after pull request #${own[0].number}` };
   if (upstreamGone) return { done: true, reason: "remote branch deleted" };
-  return { done: false, reason: pulls ? "no pull request" : "no pull request read" };
+  return { done: false, reason: "no pull request" };
 }
 
 function git(cwd, ...args) {
@@ -80,12 +84,28 @@ function pullsFor(cwd, branch) {
   try {
     const out = execFileSync(
       "gh",
-      ["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid", "--limit", "10"],
+      ["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid,isCrossRepository", "--limit", "10"],
       { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
     );
     return JSON.parse(out);
   } catch {
     return null;
+  }
+}
+
+function isDirectory(path) {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
   }
 }
 
@@ -116,12 +136,24 @@ export function main(argv, cwd = process.cwd(), print = console.log) {
   }
   let freed = 0;
   let kept = 0;
-  for (const wt of parseWorktrees(git(cwd, "worktree", "list", "--porcelain"))) {
-    if (wt.prunable || !existsSync(wt.path)) continue;
-    const present = BUILD_DIRS.filter((d) => existsSync(join(wt.path, d)));
-    const skipped = present.filter((d) => !ignoredAndUntracked(wt.path, d));
-    const dirs = present.filter((d) => !skipped.includes(d)).map((d) => join(wt.path, d));
-    for (const d of skipped) print(`        ${wt.path}  ${d}: tracked or not ignored here, left alone`);
+  const worktrees = parseWorktrees(git(cwd, "worktree", "list", "--porcelain")).filter((wt) => !wt.prunable && existsSync(wt.path));
+  // A link (such as node_modules pointing at another checkout's) is not this
+  // worktree's output, and what it points at stays for the worktree using it.
+  const linked = new Set(
+    worktrees.flatMap((wt) => BUILD_DIRS.map((d) => join(wt.path, d)).filter((p) => isLink(p) && existsSync(p)).map((p) => realpathSync(p))),
+  );
+  for (const wt of worktrees) {
+    const dirs = [];
+    for (const d of BUILD_DIRS.filter((d) => isDirectory(join(wt.path, d)))) {
+      const path = join(wt.path, d);
+      const why = !ignoredAndUntracked(wt.path, d)
+        ? "tracked or not ignored here"
+        : linked.has(realpathSync(path))
+          ? "linked from another worktree"
+          : null;
+      if (why) print(`        ${wt.path}  ${d}: ${why}, left alone`);
+      else dirs.push(path);
+    }
     if (dirs.length === 0) continue;
     const kb = dirs.reduce((sum, d) => sum + sizeKb(d), 0);
     if (kb === 0) continue;

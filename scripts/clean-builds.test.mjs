@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,10 +32,20 @@ describe("classify", () => {
     }
   });
 
-  it("clears a branch whose remote branch was deleted, whether or not pull requests could be read", () => {
-    expect(classify({ branch: "b", head: tip, upstreamGone: true, pulls: null })).toEqual({ done: true, reason: "remote branch deleted" });
-    expect(classify({ branch: "b", head: tip, upstreamGone: false, pulls: null })).toEqual({ done: false, reason: "no pull request read" });
+  it("clears a branch with no pull request once its remote branch is deleted", () => {
+    expect(classify({ branch: "b", head: tip, upstreamGone: true, pulls: [] })).toEqual({ done: true, reason: "remote branch deleted" });
     expect(classify({ branch: "b", head: tip, upstreamGone: false, pulls: [] })).toEqual({ done: false, reason: "no pull request" });
+  });
+
+  it("keeps everything when pull requests could not be read", () => {
+    for (const upstreamGone of [false, true]) {
+      expect(classify({ branch: "b", head: tip, upstreamGone, pulls: null })).toEqual({ done: false, reason: "pull requests not read" });
+    }
+  });
+
+  it("ignores pull requests from forks with the same branch name", () => {
+    const pulls = [{ number: 9, state: "CLOSED", headRefOid: tip, isCrossRepository: true }];
+    expect(classify({ branch: "b", head: tip, upstreamGone: false, pulls })).toEqual({ done: false, reason: "no pull request" });
   });
 });
 
@@ -96,7 +106,7 @@ describe("clean-builds.mjs on a repository", () => {
     mkdirSync(join(bin, "pulls"), { recursive: true });
     writeFileSync(
       join(bin, "gh"),
-      '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "--head" ] && b=$2; shift; done\nf="$(dirname "$0")/pulls/$b.json"\nif [ -f "$f" ]; then cat "$f"; else echo "[]"; fi\n',
+      '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "--head" ] && b=$2; shift; done\nd="$(dirname "$0")/pulls"\n[ -f "$d/$b.fail" ] && exit 1\nif [ -f "$d/$b.json" ]; then cat "$d/$b.json"; else echo "[]"; fi\n',
     );
     chmodSync(join(bin, "gh"), 0o755);
     env = {
@@ -119,7 +129,8 @@ describe("clean-builds.mjs on a repository", () => {
     withBuild(repo);
 
     const fixture = JSON.parse(readFileSync(join(here, "fixtures/clean-builds-pulls.json"), "utf8"));
-    for (const branch of ["deleted-remote", "open-pr", "merged-kept-remote", "closed", "new-commits", "local-only"]) {
+    writeFileSync(join(bin, "pulls", "gh-fails.fail"), "");
+    for (const branch of ["deleted-remote", "open-pr", "merged-kept-remote", "closed", "new-commits", "local-only", "gh-fails"]) {
       const wt = join(root, branch);
       git(repo, "worktree", "add", "-q", "-b", branch, wt);
       commit(wt, `${branch}-1`);
@@ -147,6 +158,10 @@ describe("clean-builds.mjs on a repository", () => {
     }
     git(repo, "push", "-q", "origin", "--delete", "deleted-remote");
     git(repo, "push", "-q", "origin", "--delete", "new-commits");
+    git(repo, "push", "-q", "origin", "--delete", "gh-fails");
+    // A finished worktree whose node_modules another worktree links to.
+    rmSync(join(root, "open-pr", "node_modules"), { recursive: true });
+    symlinkSync(join(root, "merged-kept-remote", "node_modules"), join(root, "open-pr", "node_modules"));
     git(repo, "worktree", "add", "-q", "--detach", join(root, "detached"), "main");
     withBuild(join(root, "detached"));
   }, 60_000);
@@ -163,10 +178,11 @@ describe("clean-builds.mjs on a repository", () => {
     expect(r.stdout).toMatch(/open-pr: pull request #31 open, kept/);
     expect(r.stdout).toMatch(/new-commits: commits after pull request #34, kept/);
     expect(r.stdout).toMatch(/local-only: no pull request, kept/);
+    expect(r.stdout).toMatch(/gh-fails: pull requests not read, kept/);
     expect(r.stdout).toMatch(/\(detached\): detached HEAD, kept/);
     expect(r.stdout).toMatch(/main: main, kept/);
     expect(r.stdout).toMatch(/Run with --apply/);
-    for (const name of ["repo", "deleted-remote", "merged-kept-remote", "closed", "open-pr", "new-commits", "local-only", "detached"]) {
+    for (const name of ["repo", "deleted-remote", "merged-kept-remote", "closed", "open-pr", "new-commits", "local-only", "gh-fails", "detached"]) {
       expect(built(name)).toBe(true);
     }
   }, 60_000);
@@ -178,13 +194,16 @@ describe("clean-builds.mjs on a repository", () => {
       expect(existsSync(join(root, name, "src-tauri/target"))).toBe(false);
       expect(existsSync(join(root, name, `${name}-1`))).toBe(true);
     }
-    expect(existsSync(join(root, "merged-kept-remote", "node_modules"))).toBe(false);
+    expect(existsSync(join(root, "merged-kept-remote", "node_modules/pkg/out"))).toBe(true);
+    expect(lstatSync(join(root, "open-pr", "node_modules")).isSymbolicLink()).toBe(true);
+    expect(r.stdout).toMatch(/merged-kept-remote {2}node_modules: linked from another worktree, left alone/);
+    expect(r.stdout).not.toMatch(/open-pr {2}node_modules/);
     expect(existsSync(join(root, "closed", "node_modules"))).toBe(false);
     expect(readFileSync(join(root, "closed", "dist/kept.js"), "utf8")).toBe("kept");
     expect(existsSync(join(root, "deleted-remote", "node_modules"))).toBe(true);
     expect(r.stdout).toMatch(/closed {2}dist: tracked or not ignored here, left alone/);
     expect(r.stdout).toMatch(/deleted-remote {2}node_modules: tracked or not ignored here, left alone/);
-    for (const name of ["repo", "open-pr", "new-commits", "local-only", "detached"]) expect(built(name)).toBe(true);
+    for (const name of ["repo", "open-pr", "new-commits", "local-only", "gh-fails", "detached"]) expect(built(name)).toBe(true);
     expect(run(join(root, "repo")).stdout).not.toMatch(/would remove/);
   }, 60_000);
 });

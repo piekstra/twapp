@@ -2,5 +2,6 @@
   "open-pr": [{ "number": 31, "state": "OPEN", "headRefOid": "<tip>" }],
   "merged-kept-remote": [{ "number": 32, "state": "MERGED", "headRefOid": "<tip>" }],
   "closed": [{ "number": 33, "state": "CLOSED", "headRefOid": "<tip>" }],
-  "new-commits": [{ "number": 34, "state": "MERGED", "headRefOid": "<earlier>" }]
+  "new-commits": [{ "number": 34, "state": "MERGED", "headRefOid": "<earlier>" }],
+  "local-only": [{ "number": 35, "state": "CLOSED", "headRefOid": "<tip>", "isCrossRepository": true }]
 }
