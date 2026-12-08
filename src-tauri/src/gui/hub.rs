@@ -778,6 +778,20 @@ enum TerminalOp {
     Resize { key: String, tab: String, rows: u16, cols: u16 },
 }
 
+/// Wait while `key` is listed as completed with its copy still being
+/// written, for at most `timeout`, woken by `copied`. Returns whether the
+/// copy is made (or was never being written).
+fn wait_while_copying(inner: &Mutex<HubInner>, copied: &parking_lot::Condvar, key: &str, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut guard = inner.lock();
+    while guard.copying(key) {
+        if copied.wait_until(&mut guard, deadline).timed_out() {
+            return !guard.copying(key);
+        }
+    }
+    true
+}
+
 pub struct Hub {
     app: AppHandle,
     inner: Mutex<HubInner>,
@@ -835,8 +849,19 @@ impl Hub {
             hub.inner.lock().completed.iter().filter(|c| c.copying).map(|c| (c.key.clone(), c.summary.clone())).collect();
         hub.copy_finished_tasks(unfinished);
         if let Some(args) = initial {
-            if args.cwd.is_some() {
-                hub.open_args(args, true);
+            if let Some(cwd) = args.cwd.clone() {
+                // A task whose copy is being made again opens once it is made,
+                // off the main thread, so the window appears meanwhile.
+                if hub.inner.lock().copying(&session_key(&cwd)) {
+                    let opener = Arc::clone(&hub);
+                    std::thread::spawn(move || {
+                        if let Err(e) = opener.open_args(args, true) {
+                            log::warn!("opening the session the window was started with: {}", e);
+                        }
+                    });
+                } else if let Err(e) = hub.open_args(args, true) {
+                    log::warn!("opening the session the window was started with: {}", e);
+                }
             }
         }
 
@@ -1159,10 +1184,10 @@ impl Hub {
 
     /// Put a session in the rail. `args` carries the command to run on the
     /// next start of the main tab; a session already running keeps its PTY.
-    pub fn open_args(&self, args: GuiArgs, select: bool) -> Option<String> {
-        let cwd = args.cwd.clone()?;
+    pub fn open_args(&self, args: GuiArgs, select: bool) -> Result<String, String> {
+        let cwd = args.cwd.clone().ok_or("launch arguments have no --cwd")?;
         let key = session_key(&cwd);
-        self.wait_for_copy(&key);
+        self.wait_for_copy(&key)?;
         // A quick task opened again after it was archived as done has more
         // to do, whatever opens it (Reopen, `twapp wake`, All sessions): it
         // is no longer done, and leaves the completed list until marked done
@@ -1214,7 +1239,7 @@ impl Hub {
         if select {
             let _ = self.app.emit("hub:select", key.clone());
         }
-        Some(key)
+        Ok(key)
     }
 
     pub fn open_argv(&self, argv: &[String], select: bool) -> Result<String, String> {
@@ -1222,7 +1247,6 @@ impl Hub {
         full.extend_from_slice(argv);
         let cli = <crate::Cli as clap::Parser>::try_parse_from(&full).map_err(|e| e.to_string())?;
         self.open_args(cli.gui, select)
-            .ok_or_else(|| "launch arguments have no --cwd".to_string())
     }
 
     /// Summarize a session the user is leaving, if it waits on them and its
@@ -2408,15 +2432,16 @@ impl Hub {
 
     /// Wait while a finished quick task's copy is written, so an open never
     /// starts its agent on a transcript still being copied.
-    fn wait_for_copy(&self, key: &str) {
-        let deadline = std::time::Instant::now() + COPY_WAIT;
-        let mut inner = self.inner.lock();
-        while inner.copying(key) {
-            if self.copied.wait_until(&mut inner, deadline).timed_out() {
-                log::warn!("opening {} while its copy is still being written", key);
-                return;
-            }
+    /// Refused when the copy is still being written after `COPY_WAIT`:
+    /// opening then would resume the agent on a transcript being copied.
+    fn wait_for_copy(&self, key: &str) -> Result<(), String> {
+        if wait_while_copying(&self.inner, &self.copied, key, COPY_WAIT) {
+            return Ok(());
         }
+        Err(format!(
+            "its conversation is still being saved after {} s; open it again once Done shows it saved",
+            COPY_WAIT.as_secs()
+        ))
     }
 
     fn update_badge(&self) {
@@ -2783,12 +2808,13 @@ pub async fn hub_open(directory: String) -> Result<String, String> {
         let _ = hub.app.emit("hub:select", key.clone());
         return Ok(key);
     }
-    let args = tauri::async_runtime::spawn_blocking(move || {
-        crate::gui::sessions::resume_launch_args(&key)
+    // Off the async runtime: opening a finished quick task waits for its copy.
+    tauri::async_runtime::spawn_blocking(move || {
+        let args = crate::gui::sessions::resume_launch_args(&key)?;
+        hub.open_argv(&args, true)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    hub.open_argv(&args, true)
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3161,7 +3187,7 @@ pub async fn hub_close(key: String) -> Result<(), String> {
 pub async fn hub_reopen_task(key: String) -> Result<(), String> {
     let hub = require_hub()?;
     tauri::async_runtime::spawn_blocking(move || {
-        hub.wait_for_copy(&key);
+        hub.wait_for_copy(&key)?;
         crate::cli::archive::unarchive(Path::new(&key))?;
         hub.wake(&key, true).map(|_| ())
     })
@@ -3729,6 +3755,36 @@ mod tests {
         assert_eq!(p.completed.iter().map(|c| c.copying).collect::<Vec<_>>(), [true, false]);
         let written = serde_json::to_string(&p.completed[1]).unwrap();
         assert!(!written.contains("copying") && !written.contains("archive_error"), "{}", written);
+    }
+
+    #[test]
+    fn an_open_waits_for_the_copy_and_gives_up_after_its_timeout() {
+        let copying_window = || {
+            let mut inner = window_with(&[("/w/task", State::YourTurn, &[])]);
+            inner.take_finished_task("/w/task", "t", &done_before_now(), false, false, chrono::Utc::now()).unwrap();
+            Arc::new((Mutex::new(inner), parking_lot::Condvar::new()))
+        };
+        // Nothing being copied: no wait.
+        let idle = Mutex::new(HubInner::default());
+        let started = std::time::Instant::now();
+        assert!(wait_while_copying(&idle, &parking_lot::Condvar::new(), "/w/task", Duration::from_secs(30)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // Woken when the copy is made.
+        let shared = copying_window();
+        let copier = Arc::clone(&shared);
+        let started = std::time::Instant::now();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(copier.0.lock().copy_finished("/w/task", None));
+            copier.1.notify_all();
+        });
+        assert!(wait_while_copying(&shared.0, &shared.1, "/w/task", Duration::from_secs(30)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread.join().unwrap();
+        // Still being copied at the timeout: refused, and the task stays marked.
+        let shared = copying_window();
+        assert!(!wait_while_copying(&shared.0, &shared.1, "/w/task", Duration::from_millis(50)));
+        assert!(shared.0.lock().copying("/w/task"));
     }
 }
 

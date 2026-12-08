@@ -482,8 +482,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   the summary as the note, the only write of that copy, and clears `copying`,
   recording why the copy failed if it did. At start the window makes again
   every copy a quit cut short. An open of the task (`open_args`, and Reopen
-  before it unarchives) waits for its copy, so its agent never resumes on a
-  transcript still being copied. Times are compared parsed, not as text.
+  before it unarchives) waits for its copy, off the main thread and the async
+  runtime, so its agent never resumes on a transcript still being copied; past
+  two minutes the open is refused and the task stays marked. Times are
+  compared parsed, not as text.
 - **Completed.** The snapshot carries the tasks completed in the last 30 days.
   The sidebar lists the last week's under Done, each with its summary and
   Reopen, which unarchives the session and wakes it. A task that enters the
