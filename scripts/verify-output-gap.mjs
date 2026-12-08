@@ -131,7 +131,7 @@ for (const theme of ['light', 'dark']) {
   await deliver(again.id, 4, 'after a second gap\r\n');
   await page.waitForFunction(() => window.__logs.length === 3, null, { timeout: 8000 });
   assert.match((await page.evaluate(() => window.__logs))[2], /message 3 never arrived .*attaching again in 5 s \(2 in a row\)$/);
-  await waitScreen('[Output stopped arriving. Attaching again in 5 s; click here to try now.]');
+  await waitScreen('[Output stopped arriving. Attaching again in 5 s; click or press a key to try now.]');
   await page.screenshot({ path: path.join(dir, `backoff-${theme}.png`) });
   await page.waitForTimeout(2000);
   assert.equal((await starts()).length, 4, 'the second attach waits');
@@ -145,8 +145,16 @@ for (const theme of ['light', 'dark']) {
   await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
   await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
   await waitScreen('replay 6 of /work/alpha');
+  // And so does a key, which still goes to the session.
+  const fourth = (await starts())[5];
+  await deliver(fourth.id, 3, 'after a fourth gap\r\n');
+  await waitScreen('Attaching again in 20 s');
+  const writes = (await page.evaluate(() => window.__writes)).length;
+  await typeKeys('k');
+  await waitScreen('replay 7 of /work/alpha');
+  assert.deepEqual((await page.evaluate(() => window.__writes)).slice(writes), ['k']);
   await page.waitForTimeout(4000);
-  assert.equal((await starts()).length, 6, 'and the timers they replaced start nothing more');
+  assert.equal((await starts()).length, 7, 'and the timers they replaced start nothing more');
 
   // The palette offers a restart of the window.
   await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();

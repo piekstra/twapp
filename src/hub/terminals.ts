@@ -203,6 +203,7 @@ export class TerminalManager {
 
     term.onData((data) => {
       const hosted = this.terminals.get(id(key, tab));
+      if (hosted) this.retryNow(hosted);
       if (hosted?.exited) {
         if (data.includes("\r")) this.restart(hosted);
         return;
@@ -349,10 +350,11 @@ export class TerminalManager {
             `attaching again${delay ? ` in ${delay / 1000} s (${hosted.gaps.count} in a row)` : ""}`,
         );
         if (delay) {
-          hosted.term.write(`\r\n\x1b[2m[Output stopped arriving. Attaching again in ${delay / 1000} s; click here to try now.]\x1b[0m\r\n`);
+          hosted.term.write(`\r\n\x1b[2m[Output stopped arriving. Attaching again in ${delay / 1000} s; click or press a key to try now.]\x1b[0m\r\n`);
         }
         // Off screen too: a hidden terminal keeps its screen current, and the
-        // backend would otherwise keep sending to a channel nobody reads.
+        // backend would otherwise keep sending to a channel nobody reads, as
+        // it does until a delayed attach replaces the channel.
         if (hosted.reattachTimer) clearTimeout(hosted.reattachTimer);
         hosted.reattachTimer = setTimeout(() => {
           hosted.reattachTimer = null;
@@ -381,7 +383,7 @@ export class TerminalManager {
     }
   }
 
-  /** A terminal waiting out a lost message attaches now: it was shown or clicked. */
+  /** A terminal waiting out a lost message attaches now: it was shown, clicked or typed in. */
   private retryNow(hosted: HostedTerminal) {
     if (!hosted.reattachTimer || hosted.channel || hosted.exited) return;
     clearTimeout(hosted.reattachTimer);

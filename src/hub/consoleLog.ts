@@ -10,21 +10,27 @@ const PER_MINUTE = 20;
  * output stopped.
  */
 export function copyConsoleToLog() {
-  let windowStart = 0;
-  let sent = 0;
+  const allow = rateLimit(PER_MINUTE, 60_000);
   for (const level of ["error", "warn"] as const) {
     const original = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
       original(...args);
-      const now = Date.now();
-      if (now - windowStart > 60_000) {
-        windowStart = now;
-        sent = 0;
-      }
-      if (++sent > PER_MINUTE) return;
-      hubApi.log(`console.${level}: ${args.map(describe).join(" ")}`);
+      if (allow(Date.now())) hubApi.log(`console.${level}: ${args.map(describe).join(" ")}`);
     };
   }
+}
+
+/** Whether a line at `now` may go to the log: at most `limit` per `windowMs`. */
+export function rateLimit(limit: number, windowMs: number): (now: number) => boolean {
+  let windowStart = -Infinity;
+  let sent = 0;
+  return (now) => {
+    if (now - windowStart > windowMs) {
+      windowStart = now;
+      sent = 0;
+    }
+    return ++sent <= limit;
+  };
 }
 
 /** The most of one console argument the log keeps. */
@@ -34,7 +40,7 @@ const ARG_CHARS = 500;
  * A console argument as short text. Bytes are described, never written out:
  * they are usually terminal output, which may hold secrets.
  */
-function describe(value: unknown): string {
+export function describe(value: unknown): string {
   if (value instanceof Error) return clip(`${value.name}: ${value.message}`);
   if (typeof value === "string") return clip(value);
   const bytes = (v: unknown) =>

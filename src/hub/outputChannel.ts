@@ -8,30 +8,32 @@ export const CHECKED_AGAINST = { tauri: "=2.12.5", tauriApi: "2.12.4" };
 
 /** How long later output may wait on a message that has not arrived before the terminal gives up on it. */
 export const GAP_TIMEOUT_MS = 5000;
+
 type TauriWindow = Window & { __TAURI_INTERNALS__?: { unregisterCallback?: (id: number) => void } };
 
 /** What Tauri's backend sends a channel: each message with its place in the order, then an end mark. */
 type Delivery = { index: number; message: unknown } | { index: number; end: true };
 
-/**
- * The receiving end of a terminal's output channel, in place of Tauri's
- * `Channel`. It speaks Tauri's channel protocol (the delivery shape, the
- * `__CHANNEL__:<id>` argument and the callback registry), which is not public
- * API: `tauri` in `src-tauri/Cargo.toml` and `@tauri-apps/api` in
- * `package.json` are pinned to exact versions for this. Tauri numbers every message and delivers in that order, and its
- * `Channel` holds all later output until a missing message arrives. A large
- * message is fetched by the page in a second request that the backend
- * answers only once, so a fetch that fails after that answer loses the
- * message, and the terminal showed nothing more while its keys still went out.
- * This receiver keeps the same order but reports a gap that outlasts
- * `gapMs`, so the terminal can attach again and replay what it missed.
- */
 function isDelivery(value: unknown): value is Delivery {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   return typeof v.index === "number" && ("message" in v || v.end === true);
 }
 
+/**
+ * The receiving end of a terminal's output channel, in place of Tauri's
+ * `Channel`. It speaks Tauri's channel protocol (the delivery shape, the
+ * `__CHANNEL__:<id>` argument and the callback registry), which is not public
+ * API: `tauri` in `src-tauri/Cargo.toml` and `@tauri-apps/api` in
+ * `package.json` are pinned to exact versions for this. Tauri numbers every
+ * message and delivers in that order, and its `Channel` holds all later
+ * output until a missing message arrives. A large
+ * message is fetched by the page in a second request that the backend
+ * answers only once, so a fetch that fails after that answer loses the
+ * message, and the terminal showed nothing more while its keys still went out.
+ * This receiver keeps the same order but reports a gap that outlasts
+ * `gapMs`, so the terminal can attach again and replay what it missed.
+ */
 export class OutputChannel {
   readonly id: number;
   private next = 0;
