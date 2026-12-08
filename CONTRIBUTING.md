@@ -23,6 +23,7 @@ npm ci                    # install dependencies
 npm run dev               # dev server with hot reload
 npm run tauri build       # release build
 npx tsc --noEmit          # type check
+node scripts/clean-builds.mjs   # build output left in finished worktrees; --apply removes it
 ```
 
 ### Project Structure
