@@ -27,12 +27,27 @@ export function copyConsoleToLog() {
   }
 }
 
+/** The most of one console argument the log keeps. */
+const ARG_CHARS = 500;
+
+/**
+ * A console argument as short text. Bytes are described, never written out:
+ * they are usually terminal output, which may hold secrets.
+ */
 function describe(value: unknown): string {
-  if (value instanceof Error) return `${value.name}: ${value.message}`;
-  if (typeof value === "string") return value;
+  if (value instanceof Error) return clip(`${value.name}: ${value.message}`);
+  if (typeof value === "string") return clip(value);
+  const bytes = (v: unknown) =>
+    v instanceof ArrayBuffer ? `<ArrayBuffer ${v.byteLength} bytes>` : ArrayBuffer.isView(v) ? `<${v.constructor.name} ${v.byteLength} bytes>` : null;
+  const described = bytes(value);
+  if (described) return described;
   try {
-    return JSON.stringify(value) ?? String(value);
+    return clip(JSON.stringify(value, (_key, v) => bytes(v) ?? (typeof v === "string" ? clip(v) : v)) ?? String(value));
   } catch {
-    return String(value);
+    return clip(String(value));
   }
+}
+
+function clip(text: string): string {
+  return text.length > ARG_CHARS ? `${text.slice(0, ARG_CHARS)}...(${text.length - ARG_CHARS} more)` : text;
 }

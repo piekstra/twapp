@@ -1614,8 +1614,9 @@ impl Hub {
     }
 
     fn op_loop(&self, rx: std::sync::mpsc::Receiver<TerminalOp>) {
-        // Keys that go nowhere are logged once per tab, not once per key.
-        let mut dropping: Option<(String, String)> = None;
+        // Failed input is logged once per tab, not once per key, until input
+        // reaches a terminal again.
+        let mut reported: Option<(String, String)> = None;
         while let Ok(op) = rx.recv() {
             let (key, tab) = match &op {
                 TerminalOp::Write { key, tab, .. } | TerminalOp::Resize { key, tab, .. } => {
@@ -1632,29 +1633,29 @@ impl Hub {
             };
             let is_write = matches!(op, TerminalOp::Write { .. });
             let target = match pty {
+                // A terminal shown before its PTY starts is sized then.
+                None if !is_write => continue,
                 None => Err("no terminal is running".to_string()),
                 Some(pty) => self.ptyd().map(|client| (pty, client)),
             };
-            let (pty, client) = match target {
-                Ok(target) => {
-                    dropping = None;
-                    target
+            let result = target.and_then(|(pty, client)| {
+                match op {
+                    TerminalOp::Write { data, .. } => client.write(pty, &data),
+                    TerminalOp::Resize { rows, cols, .. } => client.resize(pty, rows, cols),
                 }
+                .map_err(|e| format!("pty {}: {}", pty, e))
+            });
+            match result {
+                Ok(()) if is_write => reported = None,
+                Ok(()) => {}
+                Err(e) if !is_write => log::warn!("resize of {} {} failed: {}", key, tab, e),
                 Err(e) => {
                     let tab_id = (key, tab);
-                    if is_write && dropping.as_ref() != Some(&tab_id) {
-                        log::warn!("input to {} {} dropped: {}", tab_id.0, tab_id.1, e);
-                        dropping = Some(tab_id);
+                    if reported.as_ref() != Some(&tab_id) {
+                        log::warn!("input to {} {} failed: {}", tab_id.0, tab_id.1, e);
+                        reported = Some(tab_id);
                     }
-                    continue;
                 }
-            };
-            let result = match op {
-                TerminalOp::Write { data, .. } => client.write(pty, &data),
-                TerminalOp::Resize { rows, cols, .. } => client.resize(pty, rows, cols),
-            };
-            if let Err(e) = result {
-                log::warn!("{} to {} {} (pty {}) failed: {}", if is_write { "input" } else { "resize" }, key, tab, pty, e);
             }
         }
     }

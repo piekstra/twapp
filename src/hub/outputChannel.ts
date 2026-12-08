@@ -1,5 +1,11 @@
 import { SERIALIZE_TO_IPC_FN, transformCallback } from "@tauri-apps/api/core";
 
+/**
+ * The Tauri versions whose channel protocol this receiver was checked
+ * against; `outputChannel.test.ts` fails when either pin moves without them.
+ */
+export const CHECKED_AGAINST = { tauri: "=2.12.5", tauriApi: "2.12.4" };
+
 /** How long later output may wait on a message that has not arrived before the terminal gives up on it. */
 export const GAP_TIMEOUT_MS = 5000;
 type TauriWindow = Window & { __TAURI_INTERNALS__?: { unregisterCallback?: (id: number) => void } };

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Channel } from "@tauri-apps/api/core";
-import { OutputChannel } from "./outputChannel";
+import { readFileSync } from "node:fs";
+import { Channel, SERIALIZE_TO_IPC_FN } from "@tauri-apps/api/core";
+import { CHECKED_AGAINST, OutputChannel } from "./outputChannel";
 
 // Stands in for Tauri's page-side callback registry; `send` delivers what the
 // backend's channel would: `{ index, message }`, then `{ index, end: true }`.
@@ -40,6 +41,16 @@ describe("OutputChannel", () => {
     const tauri = new Channel();
     expect(JSON.stringify({ channel })).toBe(JSON.stringify({ channel: tauri }).replace(String(tauri.id), String(channel.id)));
     expect(JSON.stringify({ channel })).toBe(`{"channel":"__CHANNEL__:${channel.id}"}`);
+    // What invoke itself calls when it sends the argument.
+    expect(channel[SERIALIZE_TO_IPC_FN]()).toBe(tauri[SERIALIZE_TO_IPC_FN]().replace(String(tauri.id), String(channel.id)));
+  });
+
+  it("was checked against the Tauri versions the app pins", () => {
+    const root = new URL("../../", import.meta.url);
+    const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+    const cargo = readFileSync(new URL("src-tauri/Cargo.toml", root), "utf8");
+    expect(pkg.dependencies["@tauri-apps/api"]).toBe(CHECKED_AGAINST.tauriApi);
+    expect(cargo).toContain(`tauri = { version = "${CHECKED_AGAINST.tauri}"`);
   });
 
   it("delivers a delivery of unknown shape as it comes, and says so once", () => {

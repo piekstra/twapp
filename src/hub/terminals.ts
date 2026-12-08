@@ -147,6 +147,8 @@ export class TerminalManager {
       "mousedown",
       (e) => {
         if (e.button !== 0) return;
+        const hosted = this.terminals.get(id(key, tab));
+        if (hosted) this.retryNow(hosted);
         selectedDuringPress = false;
         const before = JSON.stringify(term.getSelectionPosition() ?? null);
         window.addEventListener(
@@ -250,12 +252,7 @@ export class TerminalManager {
     hosted.term.focus();
 
     if (!hosted.started && !hosted.starting && !hosted.exited) this.begin(hosted);
-    else if (hosted.reattachTimer && !hosted.channel && !hosted.exited) {
-      // Waiting out a lost message: being shown is reason enough to try now.
-      clearTimeout(hosted.reattachTimer);
-      hosted.reattachTimer = null;
-      this.reattach(hosted);
-    }
+    else this.retryNow(hosted);
   }
 
   private begin(hosted: HostedTerminal) {
@@ -352,7 +349,7 @@ export class TerminalManager {
             `attaching again${delay ? ` in ${delay / 1000} s (${hosted.gaps.count} in a row)` : ""}`,
         );
         if (delay) {
-          hosted.term.write(`\r\n\x1b[2m[Output stopped arriving. Attaching again in ${delay / 1000} s, or when shown.]\x1b[0m\r\n`);
+          hosted.term.write(`\r\n\x1b[2m[Output stopped arriving. Attaching again in ${delay / 1000} s; click here to try now.]\x1b[0m\r\n`);
         }
         // Off screen too: a hidden terminal keeps its screen current, and the
         // backend would otherwise keep sending to a channel nobody reads.
@@ -382,6 +379,14 @@ export class TerminalManager {
       const saved = buf.viewportY;
       term.write(data, () => term.scrollToLine(saved));
     }
+  }
+
+  /** A terminal waiting out a lost message attaches now: it was shown or clicked. */
+  private retryNow(hosted: HostedTerminal) {
+    if (!hosted.reattachTimer || hosted.channel || hosted.exited) return;
+    clearTimeout(hosted.reattachTimer);
+    hosted.reattachTimer = null;
+    this.reattach(hosted);
   }
 
   /**
