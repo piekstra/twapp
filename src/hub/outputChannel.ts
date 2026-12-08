@@ -49,7 +49,9 @@ export class OutputChannel {
       // treat every message as out of order.
       if (!this.warned) {
         this.warned = true;
-        console.error("terminal output arrived in an unknown shape; delivering it unordered", delivery);
+        // The shape only: the content is terminal output, which may hold secrets.
+        const shape = typeof delivery === "object" && delivery ? Object.keys(delivery).join(",") : typeof delivery;
+        console.error(`terminal output arrived in an unknown shape (${shape}); delivering it unordered`);
       }
       if (!this.closed) this.onMessage((delivery as { message?: unknown })?.message ?? delivery);
       return;

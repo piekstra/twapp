@@ -125,6 +125,16 @@ for (const theme of ['light', 'dark']) {
   await waitScreen('replay 4 of /work/beta');
   assert.equal((await starts()).length, 4, 'showing it starts nothing more');
 
+  // A terminal that loses another message soon after waits longer before attaching again.
+  await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
+  await waitScreen('new output');
+  await deliver(again.id, 4, 'after a second gap\r\n');
+  await page.waitForFunction(() => window.__logs.length === 3, null, { timeout: 8000 });
+  assert.match((await page.evaluate(() => window.__logs))[2], /message 3 never arrived .*attaching again in 5 s \(2 in a row\)$/);
+  await page.waitForTimeout(4000);
+  assert.equal((await starts()).length, 4, 'the second attach waits');
+  await waitScreen('replay 5 of /work/alpha');
+
   // The palette offers a restart of the window.
   await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
   await page.keyboard.type('restart the window');

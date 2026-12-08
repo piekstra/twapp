@@ -4,7 +4,12 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { copyText, hubApi } from "./api";
-import { OutputChannel } from "./outputChannel";
+import { GAP_TIMEOUT_MS, OutputChannel } from "./outputChannel";
+
+/** A lost message this long after the last one starts the count of lost messages over. */
+const GAP_QUIET_MS = 10 * 60_000;
+/** The longest a terminal that keeps losing messages waits before attaching again. */
+const MAX_REATTACH_DELAY_MS = 5 * 60_000;
 import { pathLinks } from "./terminalLinks";
 
 interface HostedTerminal {
@@ -24,6 +29,9 @@ interface HostedTerminal {
   lastFailure?: { error: string; at: number };
   /** Where the PTY's output arrives. */
   channel: OutputChannel | null;
+  /** Lost messages in a row, each closer than `GAP_QUIET_MS` to the last, and when the last was. */
+  gaps: { count: number; at: number };
+  reattachTimer: ReturnType<typeof setTimeout> | null;
 }
 
 function isResetMarker(message: unknown): boolean {
@@ -210,6 +218,7 @@ export class TerminalManager {
     const hosted: HostedTerminal = {
       key, tab, term, fit, element,
       started: false, starting: null, exited: false, waiting: false, channel: null,
+      gaps: { count: 0, at: 0 }, reattachTimer: null,
     };
     this.terminals.set(id(key, tab), hosted);
     return hosted;
@@ -334,10 +343,22 @@ export class TerminalManager {
       (missing, waiting) => {
         if (hosted.channel !== channel) return;
         hosted.channel = null;
-        hubApi.log(`${hosted.key} ${hosted.tab}: output message ${missing} never arrived and ${waiting} later ones waited on it; attaching again`);
+        const now = Date.now();
+        hosted.gaps = { count: now - hosted.gaps.at < GAP_QUIET_MS ? hosted.gaps.count + 1 : 1, at: now };
+        // The first attaches at once; one that keeps losing messages waits
+        // longer each time, so a broken delivery cannot replay in a loop.
+        const delay = hosted.gaps.count === 1 ? 0 : Math.min(GAP_TIMEOUT_MS * 2 ** (hosted.gaps.count - 2), MAX_REATTACH_DELAY_MS);
+        hubApi.log(
+          `${hosted.key} ${hosted.tab}: output message ${missing} never arrived and ${waiting} later ones waited on it; ` +
+            `attaching again${delay ? ` in ${delay / 1000} s (${hosted.gaps.count} in a row)` : ""}`,
+        );
         // Off screen too: a hidden terminal keeps its screen current, and the
         // backend would otherwise keep sending to a channel nobody reads.
-        if (hosted.started && !hosted.exited) this.reattach(hosted);
+        if (hosted.reattachTimer) clearTimeout(hosted.reattachTimer);
+        hosted.reattachTimer = setTimeout(() => {
+          hosted.reattachTimer = null;
+          if (hosted.started && !hosted.exited && !hosted.channel) this.reattach(hosted);
+        }, delay);
       },
     );
     hosted.channel = channel;
@@ -406,6 +427,7 @@ export class TerminalManager {
       }
       this.setWaiting(hosted, false);
       hosted.channel?.close();
+      if (hosted.reattachTimer) clearTimeout(hosted.reattachTimer);
       hosted.term.dispose();
       hosted.element.remove();
       this.terminals.delete(k);
