@@ -7,6 +7,7 @@ import { isYamlFile, isHtmlFile, isImageFile, isPdfFile, imageMimeType } from ".
 import { remarkAutolinkFilePaths } from "../../utils/markdown";
 import { markdownComponents as buildMarkdownComponents } from "../markdown";
 import { renderJsonNode, renderYamlNode } from "./renderers";
+import { PLAIN_INPUT } from "../../utils/plainInput";
 
 export interface FilePreviewHandle {
   open: (path: string, directory?: string | null) => void;
@@ -283,6 +284,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
               <input
                 ref={previewSearchInputRef}
                 className="file-preview-search-input"
+                {...PLAIN_INPUT}
                 placeholder="Search..."
                 value={previewSearchQuery}
                 onChange={(e) => { setPreviewSearchQuery(e.target.value); setPreviewSearchIndex(0); }}

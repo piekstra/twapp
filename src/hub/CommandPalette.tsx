@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { LauncherResponse, LauncherSession } from "../types";
 import { STATE_LABELS, headlineOf, type SessionView } from "./api";
 import { StateDot } from "./SessionRail";
+import { PLAIN_INPUT } from "../utils/plainInput";
 
 export interface PaletteCommand {
   id: string;
@@ -104,6 +105,7 @@ export default function CommandPalette({ hosted, commands, onSelect, onOpen, onC
         <input
           ref={inputRef}
           className="palette-input"
+          {...PLAIN_INPUT}
           placeholder="Switch to a session, open one, or run a command..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}

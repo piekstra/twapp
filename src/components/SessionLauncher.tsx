@@ -20,6 +20,7 @@ import type {
   AgentHarnessInfo,
   GlobalConfig,
 } from "../types";
+import { PLAIN_INPUT } from "../utils/plainInput";
 
 function providerLabel(provider: AgentProvider): string {
   if (provider === "antigravity") return "Antigravity";
@@ -855,6 +856,7 @@ function SessionLauncher({
                   value={configWorkDir}
                   onChange={(e) => setConfigWorkDir(e.target.value)}
                   onBlur={() => handleSaveConfig("work_directory", configWorkDir)}
+                  {...PLAIN_INPUT}
                   placeholder="~/Dev"
                 />
               </div>
@@ -865,6 +867,7 @@ function SessionLauncher({
                   value={configJiraProject}
                   onChange={(e) => setConfigJiraProject(e.target.value)}
                   onBlur={() => handleSaveConfig("jira_project", configJiraProject)}
+                  {...PLAIN_INPUT}
                   placeholder="MON"
                 />
               </div>
@@ -875,6 +878,7 @@ function SessionLauncher({
                   value={configGithubRepo}
                   onChange={(e) => setConfigGithubRepo(e.target.value)}
                   onBlur={() => handleSaveConfig("github_repo", configGithubRepo)}
+                  {...PLAIN_INPUT}
                   placeholder="owner/repo"
                 />
               </div>
@@ -896,6 +900,7 @@ function SessionLauncher({
                 value={newPermission}
                 onChange={(e) => setNewPermission(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleAddPermission()}
+                {...PLAIN_INPUT}
                 placeholder="Bash(gh:*)"
               />
               <button onClick={handleAddPermission} disabled={!newPermission.trim()}>Add</button>
@@ -1192,6 +1197,7 @@ function SessionLauncher({
             <div className="launcher-search">
               <input
                 type="text"
+                {...PLAIN_INPUT}
                 placeholder="Search sessions..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1307,6 +1313,7 @@ function SessionLauncher({
               <div className="launcher-search">
                 <input
                   type="text"
+                  {...PLAIN_INPUT}
                   placeholder="Search discovered sessions..."
                   value={importSearch}
                   onChange={(e) => setImportSearch(e.target.value)}
@@ -1438,6 +1445,7 @@ function SessionLauncher({
               value={newSessionTicket}
               onChange={(e) => setNewSessionTicket(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleCreateSession()}
+              {...PLAIN_INPUT}
               placeholder="ABC-1234, owner/repo#42 or #42"
             />
             <span className="new-session-hint">

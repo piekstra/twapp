@@ -103,5 +103,6 @@ CI derives the version from `version.txt` (major.minor) plus the run number, inj
 - **CLI/GUI parity**: session operations (create, fork, ticket link, rename, lanes, close, delete) exist in both; change them together. Window-state operations go over `hub.sock` (`HubRequest`), file operations are shared functions.
 - **Claude resume cwd**: preserve the configured `claude_cwd` on opens and restarts. Locate history by conversation ID across project folders without rewriting that cwd from transcript records. Cross-project ID resume requires Claude Code 2.1.223 or later.
 - **Tauri commands**: `invoke<T>("command_name", { camelCaseArgs })` from the frontend, `#[tauri::command]` in Rust. Snake_case argument keys are silently dropped.
+- **Search and identifier fields** (search boxes, paths, tickets, repos, permission rules) spread `PLAIN_INPUT` from `utils/plainInput.ts`, so macOS spelling correction and capitalization leave what was typed alone.
 - **Design tokens**: `hub/hub.css` defines the surfaces, lines, text, accent and state colors for light and dark, and maps App.css's older variables onto them; session colors appear as swatches, not painted surfaces.
 - **Color palette**: 9 named colors in `cli/theme.rs` and `hub/SessionPanel.tsx`; `getDarkModeAccentColor()` in `color.ts` derives dark-mode variants.
