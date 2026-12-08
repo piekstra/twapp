@@ -4,7 +4,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { copyText, hubApi } from "./api";
-import { nextReattach, OutputChannel, type GapRun } from "./outputChannel";
+import { OutputChannel } from "./outputChannel";
+import { nextReattach, type GapRun } from "./reattachBackoff";
 import { pathLinks } from "./terminalLinks";
 
 interface HostedTerminal {
