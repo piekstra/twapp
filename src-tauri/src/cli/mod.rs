@@ -1800,7 +1800,13 @@ fn cmd_status(json: bool) -> i32 {
         println!("COMPLETED QUICK TASKS");
         for task in completed.iter().take(10) {
             let field = |k: &str| task.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            let copy_failed = if task.get("archive_error").is_some_and(|e| !e.is_null()) { " (conversation not copied)" } else { "" };
+            let copy_failed = if task.get("copying").and_then(|v| v.as_bool()).unwrap_or(false) {
+                " (saving its conversation)"
+            } else if task.get("archive_error").is_some_and(|e| !e.is_null()) {
+                " (conversation not copied)"
+            } else {
+                ""
+            };
             println!(
                 "  {:<40} {}  {}{}",
                 truncate_display(&field("name"), 40),

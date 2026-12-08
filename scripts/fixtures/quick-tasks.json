@@ -436,6 +436,14 @@
       "archive_error": "Read-only file system (os error 30)"
     },
     {
+      "key": "/work/quick-tasks/release-notes",
+      "name": "Draft the release notes",
+      "done_at": "2026-10-30T15:00:00Z",
+      "archived_at": "2026-10-30T15:00:05Z",
+      "summary": "Drafted the 2.4 release notes in the thread for review.",
+      "copying": true
+    },
+    {
       "key": "/work/quick-tasks/old-one",
       "name": "Older than a week",
       "done_at": "2026-10-20T10:00:00Z",

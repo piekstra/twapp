@@ -94,6 +94,11 @@ pub struct CompletedTask {
     /// harness's own transcript, which the copy only guards against cleanup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_error: Option<String>,
+    /// Out of the window, with the copy of its conversation still being
+    /// written. Listed from the moment it leaves the window, so a quit
+    /// meanwhile loses nothing: the next start makes the copy again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copying: bool,
 }
 
 /// How long the window lists a completed quick task.
@@ -289,6 +294,7 @@ mod tests {
             summary: String::new(),
             archived_at: archived_at.into(),
             archive_error: None,
+            copying: false,
         };
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T12:00:00Z").unwrap().to_utc();
         let kept = recent_completed(

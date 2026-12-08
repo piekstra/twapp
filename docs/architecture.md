@@ -474,13 +474,16 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   own agent set it. The session's state, the selection and the focus are
   checked in the same lock hold that takes the session out of the window
   (`HubInner::take_finished_task`), so a task the user went to, or whose agent
-  started a turn, since the last poll stays. Every ready task is taken out and
-  its terminals stopped before any copy is made. A thread off the poll loop
-  then archives each with the summary as the note, the only write of that
-  copy, and only then records a `CompletedTask` (name, summary, when, and why
-  the copy failed if it did) in `hub.json`, so Reopen never finds a task whose
-  copy is still being written. A task opened again meanwhile is not listed.
-  Times are compared parsed, not as text.
+  started a turn, since the last poll stays. The same lock hold records a
+  `CompletedTask` (name, summary, when) marked `copying`, saved to `hub.json`
+  with the removal, so the task is in the session list or the completed list
+  at every moment. Every ready task is taken out and its terminals stopped
+  before any copy is made. A thread off the poll loop then archives each with
+  the summary as the note, the only write of that copy, and clears `copying`,
+  recording why the copy failed if it did. At start the window makes again
+  every copy a quit cut short. An open of the task (`open_args`, and Reopen
+  before it unarchives) waits for its copy, so its agent never resumes on a
+  transcript still being copied. Times are compared parsed, not as text.
 - **Completed.** The snapshot carries the tasks completed in the last 30 days.
   The sidebar lists the last week's under Done, each with its summary and
   Reopen, which unarchives the session and wakes it. A task that enters the

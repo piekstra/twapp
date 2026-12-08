@@ -118,10 +118,12 @@ export default function CompletedTasks({
               )}
               {expanded && (
                 <div className="done-actions">
-                  <button className="button ghost small" onClick={() => reopen(t.key)} disabled={reopening !== null}>
+                  <button className="button ghost small" onClick={() => reopen(t.key)} disabled={reopening !== null || !!t.copying}>
                     {reopening === t.key ? "Reopening..." : "Reopen"}
                   </button>
-                  <span className="done-hint">Starts its agent again on the same conversation.</span>
+                  <span className="done-hint">
+                    {t.copying ? "Saving its conversation; Reopen is ready once it is saved." : "Starts its agent again on the same conversation."}
+                  </span>
                 </div>
               )}
               {error?.key === t.key && (

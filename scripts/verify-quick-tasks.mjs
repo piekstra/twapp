@@ -68,8 +68,13 @@ try {
 
     // Done lists the last week's completed tasks, newest first; one opens to its summary and Reopen.
     const done = sidebar.locator('.lane-done');
-    assert.equal(await done.locator('.lane-head .count').textContent(), '2');
-    assert.deepEqual(await done.locator('.done-name').allTextContents(), ['Check why the nightly ledger export skipped Tuesday', 'Help Ana']);
+    assert.equal(await done.locator('.lane-head .count').textContent(), '3');
+    assert.deepEqual(await done.locator('.done-name').allTextContents(), ['Check why the nightly ledger export skipped Tuesday', 'Help Ana', 'Draft the release notes']);
+    // A task whose copy is still being written cannot be reopened yet.
+    const saving = done.locator('.done-row').nth(2);
+    await saving.locator('.done-row-head').click();
+    assert.equal(await saving.getByRole('button', { name: 'Reopen' }).isDisabled(), true);
+    assert.match(await saving.locator('.done-hint').textContent(), /^Saving its conversation/);
     // A task whose conversation was not copied says so once opened.
     const second = done.locator('.done-row').nth(1);
     await second.locator('.done-row-head').click();
@@ -132,7 +137,7 @@ try {
     assert.equal(created.name, 'help Lee');
     assert.equal(created.quick, true);
     assert.equal(created.brief, 'Lee needs the two payout migrations run in uat: https://example.slack.com/archives/C1/p1');
-    results.push({ theme, width, marks: 2, done: 2, overflow: overflow.length + panelOverflow.length });
+    results.push({ theme, width, marks: 2, done: 3, overflow: overflow.length + panelOverflow.length });
     await page.close();
   }
 } finally {
