@@ -93,6 +93,10 @@ pub struct SessionData {
     pub use_chrome: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_terminal_theme: Option<bool>,
+    /// Set for a quick task, a session that leaves the window once its work
+    /// is done (`cli::quick`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_task: Option<super::quick::QuickTask>,
 }
 
 impl SessionData {
@@ -117,6 +121,7 @@ impl SessionData {
             imported_from: None,
             use_chrome: self.use_chrome,
             override_terminal_theme: self.override_terminal_theme,
+            quick_task: None,
         }
     }
 
@@ -742,6 +747,7 @@ mod tests {
             imported_from: None,
             use_chrome: None,
             override_terminal_theme: None,
+            quick_task: None,
         }
     }
 
@@ -805,6 +811,7 @@ mod tests {
             imported_from: None,
             use_chrome: None,
             override_terminal_theme: None,
+            quick_task: None,
         };
 
         assert_eq!(
@@ -838,6 +845,7 @@ mod tests {
             imported_from: None,
             use_chrome: None,
             override_terminal_theme: None,
+            quick_task: None,
         };
 
         assert!(data.needs_migration(AgentProvider::Codex));

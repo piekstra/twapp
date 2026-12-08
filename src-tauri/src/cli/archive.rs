@@ -132,6 +132,8 @@ pub fn archive(dir: &Path, note: Option<&str>, homes: &Homes) -> Result<Archive,
         files,
     };
     let json = serde_json::to_string_pretty(&archive).map_err(|e| e.to_string())?;
+    // Copies made the directory, unless the session has no transcript on disk.
+    std::fs::create_dir_all(&target).map_err(|e| format!("create {}: {}", target.display(), e))?;
     super::fsutil::write_atomic(&target.join(MANIFEST), json).map_err(|e| e.to_string())?;
     Ok(archive)
 }
@@ -237,6 +239,23 @@ mod tests {
         unarchive(&dir).unwrap();
         assert!(!is_archived(&dir));
         assert!(transcript.is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_session_with_no_transcript_on_disk_is_archived() {
+        let tmp = std::env::temp_dir().join(format!("twapp-archive-{}", uuid::Uuid::new_v4()));
+        let dir = tmp.join("work/fresh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let homes = Homes {
+            transcripts: TranscriptRoots { claude_projects: tmp.join("projects"), codex_history: tmp.join("history.jsonl") },
+            codex_sessions: tmp.join("codex"),
+        };
+        let data: SessionData = serde_json::from_value(serde_json::json!({"session_id": "abc", "name": "fresh"})).unwrap();
+        super::super::session::write_session(&dir, &data).unwrap();
+        let archive = archive(&dir, Some("done"), &homes).unwrap();
+        assert!(archive.files.is_empty());
+        assert_eq!(load(&dir).and_then(|a| a.note).as_deref(), Some("done"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

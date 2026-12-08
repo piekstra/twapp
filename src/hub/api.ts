@@ -180,6 +180,8 @@ export interface SessionView {
   ticket_suggestion?: string | null;
   /** Set for an archived session: its note, or "" when it has none. */
   archive_note?: string | null;
+  /** Set for a quick task, a session that leaves the window once its agent marks it done. */
+  quick_task?: QuickTask | null;
   /** Open blockers recorded in the session directory. */
   blockers?: Blocker[];
   /** Open decisions, actions and follow-ups the agent recorded for the user. */
@@ -303,6 +305,25 @@ export interface HubSnapshot {
   sessions: SessionView[];
   selected: string | null;
   host_error: string | null;
+  /** Quick tasks archived once done, newest first. */
+  completed?: CompletedTask[];
+}
+
+export interface QuickTask {
+  /** Set when the agent ran `twapp done`; the window archives the task once its turn ends and the user is not on it. */
+  done?: { at: string; summary: string; in_turn: boolean } | null;
+}
+
+export interface CompletedTask {
+  key: string;
+  name: string;
+  done_at: string;
+  summary: string;
+  archived_at: string;
+  /** Why the copy of its conversation failed; Reopen still resumes it from the harness's own transcript. */
+  archive_error?: string | null;
+  /** Out of the window, with the copy of its conversation still being written; Reopen waits for it. */
+  copying?: boolean;
 }
 
 export interface TriageItem {
@@ -359,6 +380,10 @@ export const hubApi = {
     invoke<boolean>("hub_ask_close", { key, id, outcome, answer, send }),
   askStartSession: (key: string, id: string) => invoke<string>("hub_ask_start_session", { key, id }),
   archive: (directory: string, note: string | null) => invoke("archive_session", { directory, note }),
+  /** Restore a completed quick task's conversation and start it again, no longer marked done. */
+  reopenTask: (key: string) => invoke("hub_reopen_task", { key }),
+  /** Clear a quick task's done mark, so it stays in the window. */
+  keepTask: (key: string) => invoke("hub_keep_task", { key }),
   unarchive: (directory: string) => invoke("unarchive_session", { directory }),
   setEffort: (key: string, name: string | null) => invoke("hub_set_effort", { key, name }),
   findEfforts: () => invoke<number>("hub_find_efforts"),

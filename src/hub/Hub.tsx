@@ -486,6 +486,7 @@ export default function Hub() {
     () => [
       { id: "overview", label: "Overview", hint: "⌘0", run: () => { setShowLibrary(false); setOverview(true); } },
       { id: "new", label: "New session", hint: "⌘N", run: () => openLibrary("new-session") },
+      { id: "new-quick", label: "New quick task", run: () => openLibrary("new-quick-task") },
       { id: "all", label: "All sessions", run: () => openLibrary("sessions") },
       ...(current
         ? [
@@ -749,6 +750,8 @@ export default function Hub() {
       onCollapse={onCollapse}
       onLayout={() => setLayoutMenuOpen((v) => !v)}
       side={variant === "rail" ? "left" : sidebarSide}
+      completed={hub.completed}
+      onReopen={(key) => hubApi.reopenTask(key).then(() => undefined)}
     />
   );
 
