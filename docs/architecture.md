@@ -84,6 +84,36 @@ After a replay the GUI resizes the PTY one column narrower and then back. The
 harness TUIs redraw completely on a size change, so the screen is correct even
 when the ring buffer started partway through a frame.
 
+Each terminal's output reaches the page on its own Tauri channel. Tauri numbers
+the messages and the page applies them in that order. A message under 1 KiB is
+delivered with the script that announces it; a larger one is fetched by the page
+in a second request. Tauri's page script retries a failed fetch once, but the
+backend hands each message over only once, so a fetch that failed after the
+handover is retried for nothing and the message is never delivered, with only a
+console error. With Tauri's own receiving `Channel`, every later message then
+waits on the missing one forever: the terminal shows nothing more while its
+keys still reach the session, and only a new channel (a new session, or a
+restarted window) shows output again. The page's receiver
+(`hub/outputChannel.ts`) keeps the order but gives up on a message that has not
+arrived after five seconds while later ones wait. The terminal then attaches
+again on a new channel, which clears its screen and replays the PTY's buffer as
+any attach does. A terminal off screen attaches again too, so it stays current
+and the backend stops sending to a channel nobody reads. A terminal that loses
+another message within ten minutes of the last waits 5 s, then 10 s, doubling up
+to five minutes, so a delivery that keeps failing cannot replay in a loop; it
+says so on its screen, and showing it tries at once. The receiver speaks Tauri's
+channel protocol, which is not public API, so `tauri` and `@tauri-apps/api` are
+pinned to exact versions.
+
+The window logs to `~/Library/Logs/com.piekstra.twapp/twapp.log` (twapp's lines
+at info and above, other crates' warnings, two files of at most 1 MiB): losing
+and regaining `ptyd`, requests `ptyd` did not answer within ten seconds, input
+that could not be delivered, a terminal that attached again after a lost
+message, a lost WebGL context, and the page's console errors and warnings, at
+most 20 a minute. `ptyd` logs to `~/.local/state/twapp/ptyd.log`. Restart
+Window (the twapp menu and the palette) quits the window and opens it again;
+the sessions keep running in `ptyd`.
+
 ## Status engine
 
 The status engine derives one state per hosted session from signals it already

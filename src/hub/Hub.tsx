@@ -510,6 +510,7 @@ export default function Hub() {
       { id: "layout-split", label: "Layout: sessions left, details right", run: () => setMode("split") },
       { id: "import", label: "Import sessions", run: () => openLibrary("import") },
       { id: "settings", label: "Settings", hint: "⌘,", run: () => openLibrary("settings") },
+      { id: "restart-window", label: "Restart the window (sessions keep running)", run: () => void invoke("relaunch_app").catch(console.error) },
       ...(current ? [{ id: "delete", label: `Delete ${current.name}`, run: () => setDeleteTarget(current) }] : []),
       {
         id: "update",

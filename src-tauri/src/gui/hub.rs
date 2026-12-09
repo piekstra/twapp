@@ -945,6 +945,7 @@ impl Hub {
             let mut inner = self.inner.lock();
             inner.host_error = None;
             if previous != 0 && previous != pid {
+                log::warn!("the terminal host changed from pid {} to {}; its terminals are gone", previous, pid);
                 inner.forget_ptys();
             } else {
                 let alive: HashMap<u64, &crate::ptyd::PtyInfo> =
@@ -979,11 +980,21 @@ impl Hub {
                 .filter_map(|t| t.pty.map(|p| (p, t.channel.clone())))
                 .collect()
         };
+        let screens = attach.iter().filter(|(_, channel)| channel.is_some()).count();
+        log::info!(
+            "connected to the terminal host (pid {}, {} terminals running); following the {} the window holds, replaying {} into the page",
+            pid,
+            live.iter().filter(|i| i.alive).count(),
+            attach.len(),
+            screens
+        );
         for (pty, channel) in attach {
             if let Some(channel) = &channel {
                 let _ = channel.send(reset_marker());
             }
-            client.attach(pty, channel.is_some()).ok();
+            if let Err(e) = client.attach(pty, channel.is_some()) {
+                log::warn!("following pty {} after connecting: {}", pty, e);
+            }
         }
         *guard = Some(client.clone());
         drop(guard);
@@ -1743,6 +1754,9 @@ impl Hub {
     }
 
     fn op_loop(&self, rx: std::sync::mpsc::Receiver<TerminalOp>) {
+        // Failed input is logged once per tab, not once per key, until input
+        // reaches a terminal again.
+        let mut reported: Option<(String, String)> = None;
         while let Ok(op) = rx.recv() {
             let (key, tab) = match &op {
                 TerminalOp::Write { key, tab, .. } | TerminalOp::Resize { key, tab, .. } => {
@@ -1757,14 +1771,30 @@ impl Hub {
                 }
                 t.pty
             };
-            let Some(pty) = pty else { continue };
-            let Ok(client) = self.ptyd() else { continue };
-            match op {
-                TerminalOp::Write { data, .. } => {
-                    client.write(pty, &data).ok();
+            let is_write = matches!(op, TerminalOp::Write { .. });
+            let target = match pty {
+                // A terminal shown before its PTY starts is sized then.
+                None if !is_write => continue,
+                None => Err("no terminal is running".to_string()),
+                Some(pty) => self.ptyd().map(|client| (pty, client)),
+            };
+            let result = target.and_then(|(pty, client)| {
+                match op {
+                    TerminalOp::Write { data, .. } => client.write(pty, &data),
+                    TerminalOp::Resize { rows, cols, .. } => client.resize(pty, rows, cols),
                 }
-                TerminalOp::Resize { rows, cols, .. } => {
-                    client.resize(pty, rows, cols).ok();
+                .map_err(|e| format!("pty {}: {}", pty, e))
+            });
+            match result {
+                Ok(()) if is_write => reported = None,
+                Ok(()) => {}
+                Err(e) if !is_write => log::warn!("resize of {} {} failed: {}", key, tab, e),
+                Err(e) => {
+                    let tab_id = (key, tab);
+                    if reported.as_ref() != Some(&tab_id) {
+                        log::warn!("input to {} {} failed: {}", tab_id.0, tab_id.1, e);
+                        reported = Some(tab_id);
+                    }
                 }
             }
         }
@@ -2137,6 +2167,7 @@ impl Hub {
                 }
             }
             ClientEvent::Disconnected => {
+                log::warn!("lost the connection to the terminal host; reconnecting");
                 *self.ptyd.lock() = None;
                 self.inner.lock().host_error =
                     Some("Reconnecting to the terminal host...".to_string());
@@ -3127,6 +3158,14 @@ fn paste_bytes(message: &str) -> Vec<u8> {
 pub fn hub_write(key: String, tab: String, data: String) -> Result<(), String> {
     require_hub()?.write(&key, &tab, data.into_bytes());
     Ok(())
+}
+
+/// A line from the page for the window's log: a terminal whose output
+/// stopped, a lost WebGL context, a console error. Kept short.
+#[tauri::command]
+pub fn hub_log(message: String) {
+    let line: String = message.chars().take(1000).collect();
+    log::warn!(target: "twapp_lib::webview", "{}", line);
 }
 
 #[tauri::command]

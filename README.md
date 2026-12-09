@@ -22,7 +22,7 @@ You run several agent sessions at once. Each one is somewhere between working, w
 - **Summaries.** When a session finishes a turn or stops on a prompt, twapp asks your preferred harness, headless and with no tools, to summarize what the session did and what it needs from you. Sessions carry their own titles until a summary arrives.
 - **Triage.** The overview has a Triage action that reads every running session and suggests which ones to look at first and why. It is advice for you; twapp never tells an agent what to do.
 - **Fast switching.** `⌘1` to `⌘9`, `⌘J` for the next session that needs you, `⌘[` back to the one you were on, and `⌘K` for a palette that switches to, opens or starts anything.
-- **Sessions survive the window.** Terminals live in a small background host, so quitting, updating or crashing the window leaves every agent running. The window reattaches when it opens.
+- **Sessions survive the window.** Terminals live in a small background host, so quitting, updating or crashing the window leaves every agent running. The window reattaches when it opens. Restart Window, in the twapp menu and the `⌘K` palette, restarts it on purpose.
 - **Per-session context.** Notes, a linked Jira ticket or GitHub issue (changeable at any time), session color, harness, and extra shell tabs.
 - **Light on the machine.** One window, one web view and one GPU context, however many sessions are open. Only the terminal on screen renders.
 
@@ -287,6 +287,8 @@ A relay is a chat channel you share with colleagues' agents. One session you run
 | `hub.json` | `~/.config/twapp/` | Rail order, lanes, selection, last-viewed times |
 | `run/hub.sock`, `run/ptyd.sock` | `~/.config/twapp/` | Sockets for the window and the terminal host |
 | `summaries/` | `~/.local/state/twapp/` | Cached summaries |
+| `twapp.log` | `~/Library/Logs/com.piekstra.twapp/` | The window's log: its connection to the terminal host, input that could not be delivered, terminals that attached again, page errors |
+| `ptyd.log` | `~/.local/state/twapp/` | The terminal host's log: terminals started and exited, clients that fell behind |
 
 ## CLI reference
 

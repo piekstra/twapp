@@ -1,4 +1,5 @@
-import { invoke, Channel } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import type { OutputChannel } from "./outputChannel";
 import type { AgentProvider } from "../types";
 
 /** Copy through the system clipboard; the webview's clipboard API can refuse a write. */
@@ -402,8 +403,12 @@ export const hubApi = {
   blockerNote: (key: string, id: string, text: string) => invoke("hub_blocker_note", { key, id, text }),
   blockerSend: (key: string, id: string) => invoke("hub_blocker_send", { key, id }),
   rename: (directory: string, newName: string) => invoke("rename_session", { directory, newName }),
-  start: (key: string, tab: string, rows: number, cols: number, channel: Channel<ArrayBuffer>) =>
+  start: (key: string, tab: string, rows: number, cols: number, channel: OutputChannel) =>
     invoke("hub_start", { key, tab, rows, cols, channel }),
+  /** A line for the window's log; never fails the caller. */
+  log: (message: string) => {
+    invoke("hub_log", { message }).catch(() => {});
+  },
   write: (key: string, tab: string, data: string) => invoke("hub_write", { key, tab, data }),
   resize: (key: string, tab: string, rows: number, cols: number) =>
     invoke("hub_resize", { key, tab, rows, cols }),
