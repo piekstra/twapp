@@ -2717,12 +2717,23 @@ kbd {
   line-height: 1.4;
 }
 
-.opening-banner {
+/* The window's banners (an open in progress or failed, a failed restart),
+   stacked at the top of the main area. */
+.window-banners {
   position: absolute;
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.opening-banner {
+  pointer-events: auto;
   display: flex;
   gap: 10px;
   align-items: center;

@@ -893,20 +893,24 @@ export default function Hub() {
       {!split && sidebarSide === "left" && (layout.sidebarThin ? thin("left", "sidebar", toggleSidebar) : sidebar(false))}
 
       <main className="hub-main">
-        {restartError && (
-          <div className="opening-banner error" role="alert">
-            Could not restart the window: {restartError}
-          </div>
-        )}
-        {opening && !restartError && (
-          <div className={`opening-banner${opening.error ? " error" : ""}`} role="status">
-            {opening.error ? (
-              <>Could not open {opening.name}: {opening.error}</>
-            ) : (
-              <>
-                <div className="starting-spinner" />
-                Opening {opening.name}
-              </>
+        {(restartError || opening) && (
+          <div className="window-banners">
+            {restartError && (
+              <div className="opening-banner error" role="alert">
+                Could not restart the window: {restartError}
+              </div>
+            )}
+            {opening && (
+              <div className={`opening-banner${opening.error ? " error" : ""}`} role="status">
+                {opening.error ? (
+                  <>Could not open {opening.name}: {opening.error}</>
+                ) : (
+                  <>
+                    <div className="starting-spinner" />
+                    Opening {opening.name}
+                  </>
+                )}
+              </div>
             )}
           </div>
         )}

@@ -115,8 +115,8 @@ the page's console errors and warnings, at most 20 a minute. A log that cannot
 be opened leaves the window running without one. What the page sends goes
 through `hub_log`, which takes at most 60 lines a minute, cuts each to 1000
 characters and writes control characters as escapes, so page text cannot forge
-a line. The page writes no terminal output there: bytes in a console message
-are described by their size. `ptyd` logs to `~/.local/state/twapp/ptyd.log`.
+a line. A console message's text arguments are written, each clipped to 500
+characters; its byte arguments are described by their size and never written. `ptyd` logs to `~/.local/state/twapp/ptyd.log`.
 Restart Window (the twapp menu and the palette) quits the window and opens it
 again, and says on screen when it could not; the sessions keep running in
 `ptyd`.
