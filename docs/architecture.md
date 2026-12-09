@@ -528,9 +528,11 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   Reopen, which unarchives the session and wakes it. A task that enters the
   window again (Reopen, `twapp wake`, opening it from All sessions) loses its
   done mark and leaves the list.
-- **Surfaces.** A bolt on the task's row, a check once done with "Done,
-  archived when you leave it", the panel's Quick task block, `twapp status`,
-  and New quick task in the command palette.
+- **Surfaces.** A bolt on the task's row, a check once done, the panel's Quick
+  task block, `twapp status`, and New quick task in the command palette. A done
+  task's row and panel name the open asks and blockers that keep it in the
+  window (`keptOpenBy` in `src/hub/quickTask.ts`, matching `quick::waiting`);
+  with none open they say it is archived when the user leaves it.
 
 ## Window layout
 
