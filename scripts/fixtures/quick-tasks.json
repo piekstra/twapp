@@ -206,11 +206,33 @@
       "blocked_since": null,
       "checked_at": null,
       "blockers": [],
-      "asks": [],
+      "asks": [
+        {
+          "id": "f1",
+          "kind": "followup",
+          "title": "Tidy the old export table",
+          "status": "open",
+          "created_at": "2026-11-03T11:29:00Z"
+        },
+        {
+          "id": "f2",
+          "kind": "followup",
+          "title": "Delete the unused alert",
+          "status": "open",
+          "created_at": "2026-11-03T11:29:00Z"
+        }
+      ],
       "resources": {
         "rss_kb": 624640,
         "cpu_tenths": 1,
         "processes": 5
+      },
+      "quick_task": {
+        "done": {
+          "at": "2026-11-03T11:30:00Z",
+          "in_turn": true,
+          "summary": "Found the cause."
+        }
       }
     },
     {

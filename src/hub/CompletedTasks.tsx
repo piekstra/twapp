@@ -18,7 +18,7 @@ export function QuickMark({ done }: { done: boolean }) {
   return (
     <span
       className={`quick-mark${done ? " done" : ""}`}
-      title={done ? "Quick task, done: archived when you leave it" : "Quick task: archives itself when the work is done"}
+      title={done ? "Quick task, done" : "Quick task: archives itself when the work is done"}
       aria-label={done ? "Quick task, done" : "Quick task"}
       role="img"
     >

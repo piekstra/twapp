@@ -52,10 +52,12 @@ try {
 
     // Each live quick task carries the mark; the one marked done says what happens next.
     const marks = sidebar.locator('.rail-row .quick-mark');
-    assert.equal(await marks.count(), 2);
-    assert.deepEqual(await marks.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))).then(l => l.sort()), ['Quick task', 'Quick task, done']);
+    assert.equal(await marks.count(), 3);
+    assert.deepEqual(await marks.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))).then(l => l.sort()), ['Quick task', 'Quick task, done', 'Quick task, done']);
     const doneRow = sidebar.locator('.rail-row').filter({ hasText: 'Rotate the staging webhook secret' });
     assert.equal(await doneRow.locator('.rail-done-note').textContent(), 'Done, archived when you leave it');
+    const heldRow = sidebar.locator('.rail-row').filter({ hasText: 'Old investigation' });
+    assert.equal(await heldRow.locator('.rail-done-note').textContent(), 'Done, kept open by 2 follow-ups');
 
     // The selected done task's panel shows the summary and offers to keep it.
     const quickState = page.locator('.quick-state.done');
@@ -137,7 +139,7 @@ try {
     assert.equal(created.name, 'help Lee');
     assert.equal(created.quick, true);
     assert.equal(created.brief, 'Lee needs the two payout migrations run in uat: https://example.slack.com/archives/C1/p1');
-    results.push({ theme, width, marks: 2, done: 3, overflow: overflow.length + panelOverflow.length });
+    results.push({ theme, width, marks: 3, done: 3, overflow: overflow.length + panelOverflow.length });
     await page.close();
   }
 } finally {
