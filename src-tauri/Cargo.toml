@@ -10,7 +10,7 @@ rust-version = "1.89"
 
 [lib]
 name = "twapp_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.3", features = [] }
@@ -39,3 +39,11 @@ plist = "1"
 clap_complete = "4"
 base64 = "0.22"
 libc = "0.2"
+
+# Full debug info took most of each worktree's build output. Line tables keep
+# file and line numbers in twapp's backtraces; dependency frames keep their names.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

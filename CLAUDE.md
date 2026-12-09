@@ -83,6 +83,10 @@ npm test
 cd src-tauri && cargo test && cargo clippy --all-targets
 ```
 
+### Build output
+
+A worktree's build output stays after its pull request merges: `src-tauri/target` takes a few gigabytes once both the test and release builds have run, and grows as the twapp crate is rebuilt, since each rebuild leaves the object files of the code it compiled again. Remove a worktree once its pull request merges (`git worktree remove <dir>`). In a worktree still in use, `cargo clean -p twapp` in `src-tauri` drops twapp's own test build output, left-behind object files included, and keeps the dependencies built. `node scripts/clean-builds.mjs` lists the build output in every worktree of the repository, and `--apply` removes it from worktrees whose work is finished; its header says what it removes and what it keeps.
+
 ### Icon packaging
 
 After regenerating icons, run `python3 scripts/order-icon.py`. Keep the largest
