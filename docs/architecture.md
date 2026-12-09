@@ -107,12 +107,19 @@ pinned to exact versions.
 
 The window logs to `~/Library/Logs/com.piekstra.twapp/twapp.log` (twapp's lines
 at info and above, other crates' warnings, two files of at most 1 MiB): losing
-and regaining `ptyd`, requests `ptyd` did not answer within ten seconds, input
-that could not be delivered, a terminal that attached again after a lost
-message, a lost WebGL context, and the page's console errors and warnings, at
-most 20 a minute. `ptyd` logs to `~/.local/state/twapp/ptyd.log`. Restart
-Window (the twapp menu and the palette) quits the window and opens it again;
-the sessions keep running in `ptyd`.
+and regaining `ptyd`, the first of a run of requests `ptyd` did not answer
+within ten seconds and how many it missed once it answers again, input and
+resizes that could not be delivered (once per tab until one succeeds), a
+terminal that attached again after a lost message, a lost WebGL context, and
+the page's console errors and warnings, at most 20 a minute. A log that cannot
+be opened leaves the window running without one. What the page sends goes
+through `hub_log`, which takes at most 60 lines a minute, cuts each to 1000
+characters and writes control characters as escapes, so page text cannot forge
+a line. A console message's text arguments are written, each clipped to 500
+characters; its byte arguments are described by their size and never written. `ptyd` logs to `~/.local/state/twapp/ptyd.log`.
+Restart Window (the twapp menu and the palette) quits the window and opens it
+again, and says on screen when it could not; the sessions keep running in
+`ptyd`.
 
 ## Status engine
 

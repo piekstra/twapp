@@ -1754,9 +1754,10 @@ impl Hub {
     }
 
     fn op_loop(&self, rx: std::sync::mpsc::Receiver<TerminalOp>) {
-        // Failed input is logged once per tab, not once per key, until input
-        // reaches a terminal again.
-        let mut reported: Option<(String, String)> = None;
+        // Failed input and failed resizes are each logged once per tab, not
+        // once per key or per size a drag passes through, until one succeeds.
+        let mut input_failed = OncePerTab::default();
+        let mut resize_failed = OncePerTab::default();
         while let Ok(op) = rx.recv() {
             let (key, tab) = match &op {
                 TerminalOp::Write { key, tab, .. } | TerminalOp::Resize { key, tab, .. } => {
@@ -1786,14 +1787,16 @@ impl Hub {
                 .map_err(|e| format!("pty {}: {}", pty, e))
             });
             match result {
-                Ok(()) if is_write => reported = None,
-                Ok(()) => {}
-                Err(e) if !is_write => log::warn!("resize of {} {} failed: {}", key, tab, e),
+                Ok(()) if is_write => input_failed.clear(),
+                Ok(()) => resize_failed.clear(),
+                Err(e) if !is_write => {
+                    if resize_failed.first(&key, &tab) {
+                        log::warn!("resize of {} {} failed: {}", key, tab, e);
+                    }
+                }
                 Err(e) => {
-                    let tab_id = (key, tab);
-                    if reported.as_ref() != Some(&tab_id) {
-                        log::warn!("input to {} {} failed: {}", tab_id.0, tab_id.1, e);
-                        reported = Some(tab_id);
+                    if input_failed.first(&key, &tab) {
+                        log::warn!("input to {} {} failed: {}", key, tab, e);
                     }
                 }
             }
@@ -3160,12 +3163,114 @@ pub fn hub_write(key: String, tab: String, data: String) -> Result<(), String> {
     Ok(())
 }
 
+/// A failure logged once per tab: the next one is logged only after a
+/// success or a failure on another tab.
+#[derive(Default)]
+struct OncePerTab(Option<(String, String)>);
+
+impl OncePerTab {
+    /// Whether this failure is the first in a run on `key` and `tab`.
+    fn first(&mut self, key: &str, tab: &str) -> bool {
+        if self.0.as_ref().is_some_and(|(k, t)| k == key && t == tab) {
+            return false;
+        }
+        self.0 = Some((key.to_string(), tab.to_string()));
+        true
+    }
+
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Lines the page may write to the window's log in a minute. The page keeps
+/// its console copy to 20 a minute itself; this holds in the process that
+/// owns the file, so a page calling in a loop cannot rotate out the lines the
+/// log is kept for.
+const PAGE_LINES_PER_MINUTE: u32 = 60;
+const PAGE_LINE_CHARS: usize = 1000;
+
+/// What to do with one line from the page.
+#[derive(Debug, PartialEq)]
+enum PageLine {
+    /// Log it, after saying how many the minute before dropped, if any.
+    Log { dropped_before: u32 },
+    /// Drop it; `first` when it is the first dropped this minute.
+    Drop { first: bool },
+}
+
+/// The page's lines in the current minute.
+struct PageLines {
+    minute_start: Option<std::time::Instant>,
+    taken: u32,
+    dropped: u32,
+}
+
+impl PageLines {
+    const fn new() -> Self {
+        Self { minute_start: None, taken: 0, dropped: 0 }
+    }
+
+    fn admit(&mut self, now: std::time::Instant) -> PageLine {
+        let mut dropped_before = 0;
+        if self
+            .minute_start
+            .is_none_or(|start| now.duration_since(start) >= Duration::from_secs(60))
+        {
+            dropped_before = std::mem::take(&mut self.dropped);
+            self.minute_start = Some(now);
+            self.taken = 0;
+        }
+        if self.taken < PAGE_LINES_PER_MINUTE {
+            self.taken += 1;
+            PageLine::Log { dropped_before }
+        } else {
+            self.dropped += 1;
+            PageLine::Drop { first: self.dropped == 1 }
+        }
+    }
+}
+
+static PAGE_LINES: std::sync::Mutex<PageLines> = std::sync::Mutex::new(PageLines::new());
+
+/// Page text as one line of the log: at most `PAGE_LINE_CHARS` characters,
+/// with control characters and line separators written as escapes, so a
+/// newline in a console message cannot start a line of its own.
+fn page_log_line(message: &str) -> String {
+    let mut line = String::new();
+    for c in message.chars().take(PAGE_LINE_CHARS) {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
 /// A line from the page for the window's log: a terminal whose output
 /// stopped, a lost WebGL context, a console error. Kept short.
 #[tauri::command]
 pub fn hub_log(message: String) {
-    let line: String = message.chars().take(1000).collect();
-    log::warn!(target: "twapp_lib::webview", "{}", line);
+    const TARGET: &str = "twapp_lib::webview";
+    let verdict = PAGE_LINES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .admit(std::time::Instant::now());
+    match verdict {
+        PageLine::Log { dropped_before } => {
+            if dropped_before > 0 {
+                log::warn!(target: TARGET, "dropped {} more lines from the page in the minute before", dropped_before);
+            }
+            log::warn!(target: TARGET, "{}", page_log_line(&message));
+        }
+        PageLine::Drop { first: true } => log::warn!(
+            target: TARGET,
+            "the page sent more than {} lines this minute; dropping the rest of it",
+            PAGE_LINES_PER_MINUTE
+        ),
+        PageLine::Drop { first: false } => {}
+    }
 }
 
 #[tauri::command]
@@ -3395,6 +3500,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_failure_is_logged_once_per_tab_until_one_succeeds() {
+        let mut failed = OncePerTab::default();
+        assert!(failed.first("/a", "main"));
+        assert!(!failed.first("/a", "main"));
+        assert!(failed.first("/a", "shell-1"));
+        assert!(failed.first("/b", "shell-1"));
+        assert!(!failed.first("/b", "shell-1"));
+        failed.clear();
+        assert!(failed.first("/b", "shell-1"));
+    }
+
+    #[test]
+    fn the_page_writes_at_most_its_lines_a_minute_and_the_drop_is_counted() {
+        let start = std::time::Instant::now();
+        let mut lines = PageLines::new();
+        for _ in 0..PAGE_LINES_PER_MINUTE {
+            assert_eq!(lines.admit(start), PageLine::Log { dropped_before: 0 });
+        }
+        assert_eq!(lines.admit(start + Duration::from_secs(1)), PageLine::Drop { first: true });
+        for _ in 0..4 {
+            assert_eq!(lines.admit(start + Duration::from_secs(59)), PageLine::Drop { first: false });
+        }
+        assert_eq!(lines.admit(start + Duration::from_secs(60)), PageLine::Log { dropped_before: 5 });
+        assert_eq!(lines.admit(start + Duration::from_secs(61)), PageLine::Log { dropped_before: 0 });
+    }
+
+    #[test]
+    fn a_page_line_cannot_start_a_line_of_its_own() {
+        assert_eq!(
+            page_log_line("console.error: failed\nERROR forged line\r\u{1b}[2J\u{2028}end"),
+            "console.error: failed\\nERROR forged line\\r\\u{1b}[2J\\u{2028}end"
+        );
+        assert_eq!(page_log_line("plain text, tabs\tand all"), "plain text, tabs\\tand all");
+        let long = "é".repeat(PAGE_LINE_CHARS + 10);
+        assert_eq!(page_log_line(&long).chars().count(), PAGE_LINE_CHARS);
+    }
 
     #[test]
     fn socket_requests_have_a_stable_wire_shape() {

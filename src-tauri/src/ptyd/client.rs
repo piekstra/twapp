@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,6 +73,10 @@ struct Inner {
     writer: Mutex<UnixStream>,
     pending: Mutex<HashMap<u64, Sender<ResponseResult>>>,
     next_id: AtomicU64,
+    /// Requests in a row that got no answer in time. Only the first of a run
+    /// is logged, and the count once one is answered again, so a frozen
+    /// server does not fill the window's log with one line per request.
+    unanswered: AtomicU32,
     handler: RwLock<Option<Handler>>,
     connected: AtomicBool,
     daemon: Mutex<Option<DaemonInfo>>,
@@ -112,6 +116,7 @@ impl PtydClient {
             writer: Mutex::new(stream),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            unanswered: AtomicU32::new(0),
             handler: RwLock::new(None),
             connected: AtomicBool::new(true),
             daemon: Mutex::new(None),
@@ -261,12 +266,25 @@ impl PtydClient {
             self.inner.pending.lock().remove(&id);
             return Err(ClientError::Io(e.to_string()));
         }
-        match rx.recv_timeout(REQUEST_TIMEOUT) {
+        let answer = rx.recv_timeout(REQUEST_TIMEOUT);
+        if answer.is_ok() {
+            let missed = self.inner.unanswered.swap(0, Ordering::SeqCst);
+            if missed > 0 {
+                log::info!("ptyd answered again after {} unanswered request(s)", missed);
+            }
+        }
+        match answer {
             Ok(ResponseResult::Ok(body)) => Ok(body),
             Ok(ResponseResult::Err(e)) => Err(ClientError::Remote(e)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 self.inner.pending.lock().remove(&id);
-                log::warn!("ptyd did not answer request {} within {:?}", id, REQUEST_TIMEOUT);
+                if self.inner.unanswered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    log::warn!(
+                        "ptyd did not answer request {} within {:?}; later ones it misses are counted",
+                        id,
+                        REQUEST_TIMEOUT
+                    );
+                }
                 Err(ClientError::Timeout)
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::Disconnected),

@@ -29,10 +29,13 @@ async function openPage(theme, { webgl }) {
     window.__writes = [];
     window.__logs = [];
     window.__relaunches = 0;
+    window.__relaunchFails = false;
+    window.__listeners = {};
     const callbacks = {};
     let counter = 0;
     const bytes = (text) => Array.from(new TextEncoder().encode(text));
     window.__deliver = (id, index, text) => callbacks[id]?.({ index, message: bytes(text) });
+    window.__emit = (event, payload) => (window.__listeners[event] || []).forEach((h) => callbacks[h]?.({ event, id: 0, payload }));
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -40,6 +43,18 @@ async function openPage(theme, { webgl }) {
       unregisterCallback: (id) => { delete callbacks[id]; },
       invoke: async (cmd, args) => {
         if (cmd === 'hub_snapshot') return snapshot;
+        if (cmd === 'list_all_sessions') {
+          return {
+            home_dir: '/work',
+            sessions: [{
+              session_id: 'g', provider: 'claude', provider_session_id: null, needs_migration: false,
+              name: 'Gamma notes', color: 'blue', ticket_key: null, directory: '/work/gamma', claude_cwd: '/work/gamma',
+              last_active: null, created: '2026-12-01T00:00:00Z', is_running: false, message_count: null,
+              imported: false, forked_from: null,
+            }],
+          };
+        }
+        if (cmd === 'hub_open') throw 'its directory is gone';
         if (cmd === 'hub_session_disk') return { running: false, sessions: [] };
         if (cmd === 'hub_outside_agents') return [];
         if (cmd === 'get_theme_preference') return theme;
@@ -48,11 +63,17 @@ async function openPage(theme, { webgl }) {
         if (cmd === 'get_ticket') return null;
         if (cmd === 'get_font_family_preference') return 'monospace';
         if (cmd === 'plugin:app|version') return '0.0.0';
-        if (cmd === 'plugin:event|listen') return ++counter;
+        if (cmd === 'plugin:event|listen') {
+          (window.__listeners[args.event] ||= []).push(args.handler);
+          return ++counter;
+        }
         if (cmd === 'plugin:event|unlisten') return null;
         if (cmd === 'hub_write') window.__writes.push(args.data);
         if (cmd === 'hub_log') window.__logs.push(args.message);
-        if (cmd === 'relaunch_app') window.__relaunches += 1;
+        if (cmd === 'relaunch_app') {
+          window.__relaunches += 1;
+          if (window.__relaunchFails) throw 'Failed to relaunch twapp: Resource temporarily unavailable (os error 35)';
+        }
         if (cmd === 'hub_start') {
           // The channel arrives as Tauri passes it to the backend: "__CHANNEL__:<id>".
           const id = Number(JSON.parse(JSON.stringify(args.channel)).split(':')[1]);
@@ -162,6 +183,34 @@ for (const theme of ['light', 'dark']) {
   await page.screenshot({ path: path.join(dir, `palette-${theme}.png`) });
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.__relaunches === 1);
+
+  // A restart that cannot start the new window says so on screen, from the
+  // palette and from the twapp menu (which reports it as an event).
+  const banner = page.locator('.opening-banner.error[role="alert"]');
+  await page.evaluate(() => { window.__relaunchFails = true; });
+  await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
+  await page.keyboard.type('restart the window');
+  await page.keyboard.press('Enter');
+  await banner.waitFor();
+  assert.equal(await banner.innerText(), 'Could not restart the window: Failed to relaunch twapp: Resource temporarily unavailable (os error 35)');
+  await page.screenshot({ path: path.join(dir, `restart-failed-${theme}.png`) });
+  await page.waitForFunction(() => window.__logs.some((l) => l.startsWith('console.error: restart window:')));
+  await banner.waitFor({ state: 'detached', timeout: 10000 });
+  await page.evaluate(() => window.__emit('hub:restart-failed', 'Failed to relaunch twapp: from the menu'));
+  await banner.waitFor();
+  assert.equal(await banner.innerText(), 'Could not restart the window: Failed to relaunch twapp: from the menu');
+
+  // An open that fails meanwhile shows its own banner below it.
+  await page.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
+  await page.keyboard.type('gamma notes');
+  await page.keyboard.press('Enter');
+  const banners = page.locator('.window-banners .opening-banner.error');
+  await page.waitForFunction(() => document.querySelectorAll('.window-banners .opening-banner.error').length === 2);
+  assert.deepEqual(await banners.allInnerTexts(), [
+    'Could not restart the window: Failed to relaunch twapp: from the menu',
+    'Could not open Gamma notes: its directory is gone',
+  ]);
+  await page.screenshot({ path: path.join(dir, `banners-${theme}.png`) });
   results.push({ theme, starts: (await starts()).length, logs: await page.evaluate(() => window.__logs.length) });
   await page.close();
 }
