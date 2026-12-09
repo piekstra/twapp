@@ -8,6 +8,7 @@ import { copyText, LANES, STATE_LABELS, hubApi, sinceLabel, type Lane, type Sess
 import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
+import { PLAIN_INPUT } from "../utils/plainInput";
 
 export const SESSION_COLORS = [
   { hex: "#ffe0e0", name: "Rose" },
@@ -756,7 +757,7 @@ export default function SessionPanel({
                         className="session-settings-input"
                         value={fields[key]}
                         onChange={(e) => setFields((prev) => (prev ? { ...prev, [key]: e.target.value } : prev))}
-                        spellCheck={false}
+                        {...PLAIN_INPUT}
                       />
                     </div>
                   ))}

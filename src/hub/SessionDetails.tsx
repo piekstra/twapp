@@ -11,6 +11,7 @@ import { hubApi, sinceLabel, type Pull, type SessionView, type TicketHistoryEntr
 import { ExternalLink } from "./Linkify";
 import AskList from "./AskList";
 import BlockerList from "./BlockerList";
+import { PLAIN_INPUT } from "../utils/plainInput";
 
 export type DetailTab = "ticket" | "pulls" | "asks" | "blockers" | "yaks" | "notes";
 
@@ -213,6 +214,7 @@ function TicketTab({ ticket: t, history, now }: { ticket: Ticket; history: Ticke
           <div className="input-row">
             <input
               className="input"
+              {...PLAIN_INPUT}
               placeholder="ABC-123, 123, or owner/repo#123"
               value={key}
               onChange={(e) => setKey(e.target.value)}

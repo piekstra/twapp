@@ -30,6 +30,7 @@ import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
 import Overview from "./Overview";
 import CommandPalette, { type PaletteCommand } from "./CommandPalette";
+import { PLAIN_INPUT } from "../utils/plainInput";
 
 type UpdateInfo = { latestVersion: string; releaseNotes: string; releaseUrl: string; downloadUrl: string };
 
@@ -1141,6 +1142,7 @@ export default function Hub() {
               </label>
               <input
                 className="fork-input"
+                {...PLAIN_INPUT}
                 placeholder="Ticket, e.g. ABC-123"
                 value={forkTicket}
                 autoFocus
