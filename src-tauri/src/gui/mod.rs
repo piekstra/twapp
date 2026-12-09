@@ -185,7 +185,11 @@ pub fn run(args: GuiArgs) {
             hub::hub_log,
         ])
         .setup(move |app| {
-            app.handle().plugin(log_plugin())?;
+            // The log explains problems; it is not a reason to keep the window
+            // from opening. A Logs directory that cannot be written leaves it off.
+            if let Err(e) = app.handle().plugin(log_plugin()) {
+                eprintln!("twapp: the window's log is off: {}", e);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("twapp");
             }
@@ -258,6 +262,7 @@ pub fn run(args: GuiArgs) {
                 if event.id().0 == "restart-window" {
                     if let Err(e) = files::relaunch_app() {
                         log::error!("restart window: {}", e);
+                        let _ = app_handle.emit("hub:restart-failed", e);
                     }
                     return;
                 }

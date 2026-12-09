@@ -294,6 +294,29 @@ export default function Hub() {
   // until then the window says so, and no terminal takes the keys typed.
   const [opening, setOpening] = useState<{ name: string; error?: string } | null>(null);
   const openingRef = useRef(false);
+
+  // Restart Window, from the palette or the twapp menu, says on screen when
+  // it could not start the new window.
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const restartErrorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showRestartError = useCallback((e: unknown) => {
+    setRestartError(e instanceof Error ? e.message : String(e));
+    clearTimeout(restartErrorTimer.current);
+    restartErrorTimer.current = setTimeout(() => setRestartError(null), 8000);
+  }, []);
+  const restartWindow = useCallback(() => {
+    invoke("relaunch_app").catch((e) => {
+      console.error("restart window:", e);
+      showRestartError(e);
+    });
+  }, [showRestartError]);
+  useEffect(() => {
+    const un = listen<string>("hub:restart-failed", (e) => showRestartError(e.payload));
+    return () => {
+      un.then((u) => u());
+      clearTimeout(restartErrorTimer.current);
+    };
+  }, [showRestartError]);
   const openDirectory = useCallback(
     async (directory: string, name?: string) => {
       openingRef.current = true;
@@ -510,7 +533,7 @@ export default function Hub() {
       { id: "layout-split", label: "Layout: sessions left, details right", run: () => setMode("split") },
       { id: "import", label: "Import sessions", run: () => openLibrary("import") },
       { id: "settings", label: "Settings", hint: "⌘,", run: () => openLibrary("settings") },
-      { id: "restart-window", label: "Restart the window (sessions keep running)", run: () => void invoke("relaunch_app").catch(console.error) },
+      { id: "restart-window", label: "Restart the window (sessions keep running)", run: () => restartWindow() },
       ...(current ? [{ id: "delete", label: `Delete ${current.name}`, run: () => setDeleteTarget(current) }] : []),
       {
         id: "update",
@@ -521,7 +544,7 @@ export default function Hub() {
         },
       },
     ],
-    [previous, goBack, current, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork],
+    [previous, goBack, current, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
   );
 
   // --- Keyboard --------------------------------------------------------------
@@ -870,7 +893,12 @@ export default function Hub() {
       {!split && sidebarSide === "left" && (layout.sidebarThin ? thin("left", "sidebar", toggleSidebar) : sidebar(false))}
 
       <main className="hub-main">
-        {opening && (
+        {restartError && (
+          <div className="opening-banner error" role="alert">
+            Could not restart the window: {restartError}
+          </div>
+        )}
+        {opening && !restartError && (
           <div className={`opening-banner${opening.error ? " error" : ""}`} role="status">
             {opening.error ? (
               <>Could not open {opening.name}: {opening.error}</>
