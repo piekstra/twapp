@@ -210,7 +210,7 @@
       "summary": null,
       "last_viewed": null,
       "attention": false,
-      "lane": "background",
+      "lane": "priority",
       "blocked_since": null,
       "checked_at": null,
       "blockers": [],

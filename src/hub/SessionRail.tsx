@@ -160,18 +160,26 @@ export default function SessionRail({
   const groupOf = new Map<string, string>();
   for (const rows of rowsByLane.values()) for (const r of rows) groupOf.set(r.session.key, r.under?.root ?? r.session.key);
   // Where a drop on row `s` lands. Within the dragged session's own group it
-  // goes before that row and keeps the session's lane, and a starter dropped
-  // on its own group stays put; from outside, a drop on a group lands as one
-  // on its starter.
+  // goes before a row of the same lane, keeping the lane (nested rows follow
+  // lane order, so another lane's row is no target), and a starter dropped on
+  // its own group stays put. From outside, a drop on a group lands as one on
+  // its starter.
   const dropOn = (s: SessionView): { key: string; lane: Lane } | null => {
     if (!dragKey) return null;
     const group = groupOf.get(s.key) ?? s.key;
     if ((groupOf.get(dragKey) ?? dragKey) === group) {
-      if (dragKey === group || dragKey === s.key) return null;
-      return { key: s.key, lane: sessions.find((x) => x.key === dragKey)?.lane ?? "background" };
+      const lane = sessions.find((x) => x.key === dragKey)?.lane ?? "background";
+      if (dragKey === group || dragKey === s.key || (s.lane ?? "background") !== lane) return null;
+      return { key: s.key, lane };
     }
     const starter = sessions.find((x) => x.key === group) ?? s;
     return { key: starter.key, lane: starter.lane ?? "background" };
+  };
+  // A nested row dragged out of its group leaves it, so it shows where it
+  // was dropped.
+  const dropAt = (key: string | null, lane: Lane) => {
+    if (dragKey && groupOf.get(dragKey) !== dragKey && (key === null || groupOf.get(key) !== groupOf.get(dragKey))) onUngroup(dragKey);
+    finishDrop(key, lane);
   };
 
   const row = ({ session: s, under }: ListRow) => {
@@ -202,7 +210,7 @@ export default function SessionRail({
           e.preventDefault();
           e.stopPropagation();
           const at = dropOn(s);
-          if (at) finishDrop(at.key, at.lane);
+          if (at) dropAt(at.key, at.lane);
           setDragKey(null);
           setDrop(null);
         }}
@@ -315,7 +323,7 @@ export default function SessionRail({
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    finishDrop(null, l.lane);
+                    dropAt(null, l.lane);
                     setDragKey(null);
                     setDrop(null);
                   }}

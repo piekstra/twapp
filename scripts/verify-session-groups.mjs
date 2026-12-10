@@ -170,33 +170,56 @@ try {
 
     // Screen readers hear which session a nested row is listed under.
     assert.equal(await rowNamed(rail, 'Check the export job').locator('.sr-only').textContent(), ', listed under Bank cutover for the partner sandbox');
+    const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter(c => c.cmd === cmd).map(c => c.args), cmd);
 
-    // The palette offers Show on its own for the selected session when it is
-    // listed under another.
-    await rail.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
-    await page.keyboard.type('on its own');
-    await page.getByText('Show Fix the redirect URI on its own').waitFor();
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'hub_ungroup'));
-    assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_ungroup').map(c => c.args.key)), ['/work/quick-tasks/redirect']);
+    // ⌥⌘↓ steps down the rows as shown: from the group's last row to the
+    // next top-level row, not to the next session of its own lane.
+    await rowNamed(rail, 'Check the export job').click();
+    await page.keyboard.press('Alt+Meta+ArrowDown');
+    assert.equal((await calls('hub_select')).at(-1).key, '/work/release');
 
-    // Within its own group a drop reorders and keeps the session's lane; a
-    // starter dropped on its own group stays put.
-    const reorders = () => page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').length);
+    // Within its own group a drop reorders before a row of the same lane and
+    // keeps the lane; a row of another lane, or a starter dropped on its own
+    // group, is no target.
     await rowNamed(rail, 'Bank cutover for the partner sandbox').dragTo(rowNamed(rail, 'Check the export job'));
-    assert.equal(await reorders(), 0, 'a starter dropped on its own group');
+    assert.equal((await calls('hub_reorder')).length, 0, 'a starter dropped on its own group');
     await rowNamed(rail, 'Check the export job').dragTo(rowNamed(rail, 'Fix the redirect URI'));
-    const inGroup = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').at(-1)?.args.keys);
-    assert.equal(inGroup[inGroup.indexOf('/work/quick-tasks/export') + 1], '/work/quick-tasks/redirect');
-    assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_set_lane').length), 0, 'it keeps its own lane');
+    assert.equal((await calls('hub_reorder')).length, 0, 'a row of another lane in the group');
+    await rowNamed(rail, 'Run the payout migrations with a deliberately long session name').dragTo(rowNamed(rail, 'Fix the redirect URI'));
+    const inGroup = (await calls('hub_reorder')).at(-1).keys;
+    assert.equal(inGroup[inGroup.indexOf('/work/quick-tasks/migrations') + 1], '/work/quick-tasks/redirect');
+    assert.deepEqual((await lanes(rail)).priority.slice(0, 4), [
+      'Bank cutover for the partner sandbox',
+      '  Run the payout migrations with a deliberately long session name',
+      '  Fix the redirect URI',
+      '  Check the export job.',
+    ]);
+    assert.equal((await calls('hub_set_lane')).length, 0, 'it keeps its own lane');
 
     // From outside, a drop on a row listed under its starter lands where a
     // drop on the starter would: just above it, in its lane.
     await rowNamed(rail, 'Docs refresh').dragTo(rowNamed(rail, 'Check the export job'));
-    const reorder = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').at(-1)?.args.keys);
+    const reorder = (await calls('hub_reorder')).at(-1).keys;
     assert.equal(reorder[reorder.indexOf('/work/docs') + 1], '/work/cutover');
-    assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_set_lane').map(c => c.args)), [{ key: '/work/docs', lane: 'priority' }]);
+    assert.deepEqual(await calls('hub_set_lane'), [{ key: '/work/docs', lane: 'priority' }]);
     assert.equal((await lanes(rail)).priority[0], 'Docs refresh');
+
+    // A nested row dragged out of its group leaves it and shows where it was dropped.
+    await rowNamed(rail, 'Draft the vendor reply').dragTo(rowNamed(rail, 'Release build'));
+    assert.deepEqual(await calls('hub_ungroup'), [{ key: '/work/vendor-reply' }]);
+    assert.deepEqual((await lanes(rail)).priority.slice(-2), ['Draft the vendor reply', 'Release build']);
+    assert.deepEqual((await lanes(rail)).blocked, ['Waiting on the vendor']);
+
+    // The palette offers Show on its own for the selected session when it is
+    // listed under another.
+    await rowNamed(rail, 'Check the export job').click();
+    await rail.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
+    await page.keyboard.type('on its own');
+    await page.getByText('Show Check the export job on its own').waitFor();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'hub_ungroup').length === 2);
+    assert.deepEqual((await calls('hub_ungroup')).at(-1), { key: '/work/quick-tasks/export' });
+    assert.deepEqual((await lanes(rail)).parked, ['Check the export job']);
     results.push({ theme, layout: 'split' });
     await page.close();
   }

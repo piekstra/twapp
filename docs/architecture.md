@@ -558,12 +558,17 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   indented with a branch line, whatever its own lane, so one effort reads in
   one place: `laneRows` in `src/hub/railFilter.ts` follows `started_by` up to
   the top-most starter the list shows and nests every session below it one
-  level deep, in the user's order. A session whose starter is hidden or not in
-  the window, or whose starters loop, is listed in its own lane. Nested rows
-  fold with their starter's lane, count there and take the `⌘` numbers of
-  where they show; a drop on one lands as a drop on its starter. Whether a
-  nested row is hidden as stopped follows its own lane. **Show on its own** in
-  a nested row's menu, or `twapp ungroup`, clears `started_by`.
+  level deep, by lane and then in the user's order. A session whose starter is
+  hidden or not in the window, or whose starters loop, is listed in its own
+  lane. Nested rows fold with their starter's lane, count there and take the
+  `⌘` numbers and `⌥⌘↑`/`⌥⌘↓` steps of where they show. A drop from outside
+  the group on a nested row lands as a drop on its starter. Within the group a
+  row reorders before another of its own lane and keeps that lane (nested rows
+  follow lane order), and a starter dropped on its own group stays put. A
+  nested row dragged out of its group leaves it. Whether a nested row is
+  hidden as stopped, and the lane it returns to, follow its own lane. **Show
+  on its own** in a nested row's menu or the command palette, `twapp ungroup`,
+  or that drag clears `started_by`.
 - **Thin bar.** Each sidebar collapses to a strip a few pixels wide with one
   tick per session, colored by what the session needs; a tick selects its
   session and hovering the strip shows the full sidebar over the terminal.

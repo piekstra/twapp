@@ -569,7 +569,7 @@ export default function Hub() {
             { id: "restart", label: `Restart ${current.name}`, run: () => restart() },
             { id: "close", label: `Close ${current.name}`, run: () => setConfirmClose(current) },
             ...(current.started_by
-              ? [{ id: "ungroup", label: `Show ${current.name} on its own`, run: () => hubApi.ungroup(current.key).catch(console.error) }]
+              ? [{ id: "ungroup", label: `Show ${current.name} on its own`, run: () => ungroup(current.key) }]
               : []),
             { id: "summarize", label: `Summarize ${current.name}`, run: () => hubApi.summarize(current.key) },
             { id: "tab", label: "New shell tab", hint: "⌘T", run: () => newTab() },
@@ -759,6 +759,13 @@ export default function Hub() {
     hubApi.reorder(keys).catch(console.error);
     if (lanePrev !== lane) hubApi.setLane(moved, lane).catch(console.error);
   };
+  const ungroup = (key: string) => {
+    hub.setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.key === key ? { ...s, started_by: null } : s)),
+    }));
+    hubApi.ungroup(key).catch(console.error);
+  };
   const setLane = (key: string, lane: Lane) => {
     hub.setState((prev) => ({
       ...prev,
@@ -831,7 +838,7 @@ export default function Hub() {
       side={variant === "rail" ? "left" : sidebarSide}
       completed={hub.completed}
       onReopen={(key) => hubApi.reopenTask(key).then(() => undefined)}
-      onUngroup={(key) => hubApi.ungroup(key).catch(console.error)}
+      onUngroup={ungroup}
     />
   );
 
