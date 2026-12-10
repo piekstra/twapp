@@ -87,7 +87,7 @@ A blocker is someone outside the session. What the session needs from the user g
 - **Action**: something only the user can do: run a command in their own shell, click an approval, accept a prompt, delete a secret, reply to someone. `twapp action add "<what to do>" [--command "<the exact command>"] [--after "<when it can be done>"] [--ref <PR or URL>]`.
 - **Follow-up**: work you noticed that is outside this session's scope: a bug elsewhere, drift between environments, a cleanup for later. `twapp followup add "<what>" --context "<what to do, why it matters, what you found>"`. The title names the work in at most 48 characters, like a session name ("Fix the redirect URI claim in banno docs"), because the user can start a new session for it from the window and the title becomes that session's name; everything else goes in `--context`, which becomes the new session's prompt. The user can also send it back to this session to work on here.
 
-  When the user wants the work started now rather than left for later, start the session yourself: `twapp work --name "<title>" --brief "<brief>" --provider <claude|codex> --background` opens it in the window without switching to it, and its agent starts on the brief: the same text you would have put in `--context`, including anything the user said should guide the work. Pass `--provider` when more than one harness is configured, or the command refuses. Add `--quick` when the work is small and self-contained (see Quick tasks). Mark the follow-up done once the session is started, and say in a note which session took it.
+  When the user wants the work started now rather than left for later, start the session yourself: `twapp work --name "<title>" --brief "<brief>" --provider <claude|codex> --background` opens it in the window without switching to it, and its agent starts on the brief: the same text you would have put in `--context`, including anything the user said should guide the work. Pass `--provider` when more than one harness is configured, or the command refuses. Add `--quick` when the work is small and self-contained (see Quick tasks), and `--separate` when it is not part of your work (see Handing work to a new session). Mark the follow-up done once the session is started, and say in a note which session took it.
 
 Keep them current:
 
@@ -187,7 +187,7 @@ When the user asks for separate work like that to be done now, or a follow-up yo
 twapp work --quick --name "<short name>" --brief "<what to do>" --background
 ```
 
-The brief is its agent's first message and all it knows: say what to do and who asked, link the thread, ticket or pull request, and include anything the user said that should guide it. It is a handoff (see Handing work to a new session): it reports to the user, not to you.
+The brief is its agent's first message and all it knows: say what to do and who asked, link the thread, ticket or pull request, and include anything the user said that should guide it. It is a handoff (see Handing work to a new session): it reports to the user, not to you, and takes `--separate` when its work is not part of yours.
 
 In a quick task, the session context says how it ends:
 

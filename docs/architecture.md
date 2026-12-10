@@ -662,8 +662,9 @@ so a session's `⌘` number does not change with its state, except in a lane
 hiding its stopped sessions: a row that leaves or rejoins the list there
 shifts the numbers after it. Sessions sit in
 one of four lanes the user assigns (`priority`, `background`, `blocked`, `parked`); every
-view lists them lane by lane, keeping the user's order within each, with
-started sessions under their starters. A new
+view lists them lane by lane, keeping the user's order within each; the
+session list also nests started sessions under their starters (see Started
+sessions). A new
 session starts at the top of its lane. The backend
 holds one order across all sessions and the frontend groups it, so a drag sends
 the new full order and, when the row changed lanes, the new lane.
@@ -703,7 +704,9 @@ stores the groups it names (source `auto`, replaced on the next run, never
 over a `user` effort); and links the frontend computes on every render, which
 join sessions sharing an epic or a ticket, a fork and its parent, or a session
 and the one that started it (`started_by`). A link needs two sessions to make
-a group; a forked or started session whose parent has an effort takes it.
+a group. A forked or started session takes the effort of the nearest session
+up its links that has one; a group without one is named after its epic or
+ticket, else after its top-most starter or original.
 
 ## Session context
 

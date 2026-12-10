@@ -2,7 +2,7 @@ import { askSummary } from "./AskList";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
 import { hiddenFromList, laneRows, type ListRow } from "./railFilter";
-import { LANES, STATE_LABELS, effortsOf, headlineOf, hubApi, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
+import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { keptOpenBy } from "./quickTask";
 
@@ -54,6 +54,8 @@ interface Props {
   /** Quick tasks archived once done, newest first. */
   completed: CompletedTask[];
   onReopen: (key: string) => Promise<void>;
+  /** List a session in its own lane instead of under its starter. */
+  onUngroup: (key: string) => void;
 }
 
 /** Sessions' efforts, computed once per render of the list. */
@@ -86,6 +88,7 @@ export default function SessionRail({
   part = "all",
   completed,
   onReopen,
+  onUngroup,
 }: Props) {
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ key: string | null; lane: Lane } | null>(null);
@@ -153,9 +156,25 @@ export default function SessionRail({
     onMove(ordered, dragKey, lane);
   };
 
+  // Each listed session's group: the starter it is listed under, or itself.
+  const groupOf = new Map<string, string>();
+  for (const rows of rowsByLane.values()) for (const r of rows) groupOf.set(r.session.key, r.under?.root ?? r.session.key);
+  // Where a drop on row `s` lands. Within the dragged session's own group it
+  // goes before that row and keeps the session's lane, and a starter dropped
+  // on its own group stays put; from outside, a drop on a group lands as one
+  // on its starter.
+  const dropOn = (s: SessionView): { key: string; lane: Lane } | null => {
+    if (!dragKey) return null;
+    const group = groupOf.get(s.key) ?? s.key;
+    if ((groupOf.get(dragKey) ?? dragKey) === group) {
+      if (dragKey === group || dragKey === s.key) return null;
+      return { key: s.key, lane: sessions.find((x) => x.key === dragKey)?.lane ?? "background" };
+    }
+    const starter = sessions.find((x) => x.key === group) ?? s;
+    return { key: starter.key, lane: starter.lane ?? "background" };
+  };
+
   const row = ({ session: s, under }: ListRow) => {
-    // A drop on a row listed under its starter lands on the starter's row.
-    const target = under ? sessions.find((x) => x.key === under.root) ?? s : s;
     const accent = s.color ? (isDark ? getDarkModeAccentColor(s.color) : s.color) : undefined;
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
@@ -174,14 +193,16 @@ export default function SessionRail({
         draggable
         onDragStart={() => setDragKey(s.key)}
         onDragOver={(e) => {
-          e.preventDefault();
           e.stopPropagation();
-          setDrop({ key: target.key, lane: target.lane ?? "background" });
+          const at = dropOn(s);
+          if (at) e.preventDefault();
+          setDrop(at);
         }}
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          finishDrop(target.key, target.lane ?? "background");
+          const at = dropOn(s);
+          if (at) finishDrop(at.key, at.lane);
           setDragKey(null);
           setDrop(null);
         }}
@@ -196,6 +217,7 @@ export default function SessionRail({
           <div className="rail-row-top">
             <StateDot session={s} />
             <span className="rail-name">{s.name}</span>
+            {under && <span className="sr-only">, listed under {sessions.find((x) => x.key === under.root)?.name}</span>}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
@@ -365,7 +387,7 @@ export default function SessionRail({
               <button
                 className="menu-item"
                 onClick={() => {
-                  hubApi.ungroup(menu.key).catch(console.error);
+                  onUngroup(menu.key);
                   setMenu(null);
                 }}
               >

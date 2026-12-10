@@ -1469,7 +1469,8 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             use_chrome: if chrome { Some(true) } else { None },
             override_terminal_theme: None,
             quick_task: None,
-            started_by: None,
+            // Forked in place: the same directory, so the same place in the list.
+            started_by: session_data.started_by,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {

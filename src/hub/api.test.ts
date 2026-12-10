@@ -151,4 +151,21 @@ describe("effortsOf", () => {
     expect(efforts.get("/w/task")).toBe("Q3 launch");
     expect(efforts.has("/w/orphan")).toBe(false);
   });
+
+  it("gives a chain of started sessions the same effort and name in any list order", () => {
+    const grand = session({ key: "/w/g", name: "Grandchild", started_by: "/w/c" });
+    const child = session({ key: "/w/c", name: "Child", started_by: "/w/r" });
+    const root = session({ key: "/w/r", name: "Root" });
+    for (const list of [[grand, child, root], [root, child, grand], [child, grand, root]]) {
+      expect(list.map((s) => effortsOf(list).get(s.key))).toEqual(["Root", "Root", "Root"]);
+      const withEffort = list.map((s) => (s === root ? { ...s, effort: { name: "Q3", source: "user" as const } } : s));
+      expect(withEffort.map((s) => effortsOf(withEffort).get(s.key))).toEqual(["Q3", "Q3", "Q3"]);
+    }
+  });
+
+  it("names a loop of starters after one of its sessions without hanging", () => {
+    const list = [session({ key: "/w/a", name: "A", started_by: "/w/b" }), session({ key: "/w/b", name: "B", started_by: "/w/a" })];
+    const efforts = effortsOf(list);
+    expect(efforts.get("/w/a")).toBe(efforts.get("/w/b"));
+  });
 });

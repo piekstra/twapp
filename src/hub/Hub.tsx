@@ -568,6 +568,9 @@ export default function Hub() {
             { id: "fork", label: `Fork ${current.name}`, hint: "⌘⇧N", run: openFork },
             { id: "restart", label: `Restart ${current.name}`, run: () => restart() },
             { id: "close", label: `Close ${current.name}`, run: () => setConfirmClose(current) },
+            ...(current.started_by
+              ? [{ id: "ungroup", label: `Show ${current.name} on its own`, run: () => hubApi.ungroup(current.key).catch(console.error) }]
+              : []),
             { id: "summarize", label: `Summarize ${current.name}`, run: () => hubApi.summarize(current.key) },
             { id: "tab", label: "New shell tab", hint: "⌘T", run: () => newTab() },
             { id: "rebuild", label: "Rebuild twapp from this session's directory", run: () => rebuild() },
@@ -828,6 +831,7 @@ export default function Hub() {
       side={variant === "rail" ? "left" : sidebarSide}
       completed={hub.completed}
       onReopen={(key) => hubApi.reopenTask(key).then(() => undefined)}
+      onUngroup={(key) => hubApi.ungroup(key).catch(console.error)}
     />
   );
 

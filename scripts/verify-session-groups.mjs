@@ -48,6 +48,10 @@ const open = async (theme, layout) => {
   return page;
 };
 
+// A row by its session's name, not by text naming its starter or effort.
+const rowNamed = (list, name) =>
+  list.locator('.rail-row').filter({ has: list.page().locator('.rail-name', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
+
 // Each lane's rows as names, a nested one as "  name", the group's last as "  name.".
 const lanes = (list) => list.evaluate(el => Object.fromEntries([...el.querySelectorAll('.lane')].map(l => [
   [...l.classList].find(c => c.startsWith('lane-') && c !== 'lane').slice(5),
@@ -134,11 +138,11 @@ try {
       await page.screenshot({ path: path.join(dir, `groups-${theme}-${width}.png`) });
 
       // Show on its own is offered on a session another started, not on a starter.
-      await list.locator('.rail-row', { hasText: 'Bank cutover for the partner sandbox' }).click({ button: 'right' });
+      await rowNamed(list, 'Bank cutover for the partner sandbox').click({ button: 'right' });
       assert.equal(await page.locator('.context-menu').getByText('Show on its own').count(), 0);
       await page.keyboard.press('Escape');
       await page.locator('body').click({ position: { x: 300, y: 300 } });
-      await list.locator('.rail-row', { hasText: 'Docs refresh' }).click({ button: 'right' });
+      await rowNamed(list, 'Docs refresh').click({ button: 'right' });
       const item = page.locator('.context-menu').getByRole('button', { name: /Show on its own/ });
       await item.waitFor();
       const menuBox = await page.locator('.context-menu').boundingBox();
@@ -159,14 +163,36 @@ try {
     assert.equal(await rail.locator('.lane-background .lane-eye').innerText(), '1');
     await checkBranches(rail, `${theme} rail`);
     // A started session joins its starter's effort.
-    const effort = await rail.locator('.rail-row', { hasText: 'Check the export job' }).locator('.rail-effort').textContent();
+    const effort = await rowNamed(rail, 'Check the export job').locator('.rail-effort').textContent();
     assert.equal(effort, 'Bank cutover for the partner sandbox');
     assert.deepEqual(await overflowOf(rail), [], 'nothing in the rail runs past it');
     await page.screenshot({ path: path.join(dir, `groups-rail-${theme}.png`), clip: { x: 0, y: 0, width: 420, height: 900 } });
 
-    // A drop on a row listed under its starter lands where a drop on the
-    // starter would: just above it, in its lane.
-    await rail.locator('.rail-row', { hasText: 'Docs refresh' }).dragTo(rail.locator('.rail-row', { hasText: 'Check the export job' }));
+    // Screen readers hear which session a nested row is listed under.
+    assert.equal(await rowNamed(rail, 'Check the export job').locator('.sr-only').textContent(), ', listed under Bank cutover for the partner sandbox');
+
+    // The palette offers Show on its own for the selected session when it is
+    // listed under another.
+    await rail.locator('.rail-header-actions button[title="Switch or open (⌘K)"]').first().click();
+    await page.keyboard.type('on its own');
+    await page.getByText('Show Fix the redirect URI on its own').waitFor();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'hub_ungroup'));
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_ungroup').map(c => c.args.key)), ['/work/quick-tasks/redirect']);
+
+    // Within its own group a drop reorders and keeps the session's lane; a
+    // starter dropped on its own group stays put.
+    const reorders = () => page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').length);
+    await rowNamed(rail, 'Bank cutover for the partner sandbox').dragTo(rowNamed(rail, 'Check the export job'));
+    assert.equal(await reorders(), 0, 'a starter dropped on its own group');
+    await rowNamed(rail, 'Check the export job').dragTo(rowNamed(rail, 'Fix the redirect URI'));
+    const inGroup = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').at(-1)?.args.keys);
+    assert.equal(inGroup[inGroup.indexOf('/work/quick-tasks/export') + 1], '/work/quick-tasks/redirect');
+    assert.equal(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_set_lane').length), 0, 'it keeps its own lane');
+
+    // From outside, a drop on a row listed under its starter lands where a
+    // drop on the starter would: just above it, in its lane.
+    await rowNamed(rail, 'Docs refresh').dragTo(rowNamed(rail, 'Check the export job'));
     const reorder = await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_reorder').at(-1)?.args.keys);
     assert.equal(reorder[reorder.indexOf('/work/docs') + 1], '/work/cutover');
     assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_set_lane').map(c => c.args)), [{ key: '/work/docs', lane: 'priority' }]);
