@@ -172,8 +172,11 @@ try {
     assert.deepEqual(await overflowOf(rail), [], 'nothing in the rail runs past it');
     await page.screenshot({ path: path.join(dir, `groups-rail-${theme}.png`), clip: { x: 0, y: 0, width: 420, height: 900 } });
 
-    // Screen readers hear which session a nested row is listed under.
-    assert.equal(await rowNamed(rail, 'Check the export job').locator('.sr-only').textContent(), ', listed under Bank cutover for the partner sandbox');
+    // Screen readers hear which session a nested row is listed under,
+    // and a nested row in another lane than its starter's names its own.
+    assert.deepEqual(await rowNamed(rail, 'Check the export job').locator('.sr-only').allTextContents(), [', listed under Bank cutover for the partner sandbox', ', in Parked']);
+    assert.equal(await rowNamed(rail, 'Check the export job').locator('.rail-row-lane').getAttribute('title'), 'In Parked');
+    assert.equal(await rowNamed(rail, 'Fix the redirect URI').locator('.rail-row-lane').count(), 0, 'same lane as its starter');
     const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter(c => c.cmd === cmd).map(c => c.args), cmd);
 
     // ⌥⌘↓ steps down the rows as shown: from the group's last row to the

@@ -166,6 +166,10 @@ export default function SessionRail({
   };
 
   const row = ({ session: s, under }: ListRow) => {
+    const starter = under ? sessions.find((x) => x.key === under.root) : undefined;
+    // A nested row in another lane than its starter's: its own lane decides
+    // Move to, the eye and drops, so it is named.
+    const ownLane = starter && (s.lane ?? "background") !== (starter.lane ?? "background") ? LANES.find((l) => l.lane === (s.lane ?? "background")) : undefined;
     const accent = s.color ? (isDark ? getDarkModeAccentColor(s.color) : s.color) : undefined;
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
@@ -208,7 +212,13 @@ export default function SessionRail({
           <div className="rail-row-top">
             <StateDot session={s} />
             <span className="rail-name">{s.name}</span>
-            {under && <span className="sr-only">, listed under {sessions.find((x) => x.key === under.root)?.name}</span>}
+            {starter && <span className="sr-only">, listed under {starter.name}</span>}
+            {ownLane && (
+              <span className="rail-row-lane" title={`In ${ownLane.label}`}>
+                <span className={`lane-dot lane-dot-${ownLane.lane}`} aria-hidden="true" />
+                <span className="sr-only">, in {ownLane.label}</span>
+              </span>
+            )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}

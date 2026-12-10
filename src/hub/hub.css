@@ -774,6 +774,13 @@ kbd {
   height: 1px;
 }
 
+/* A nested row in another lane than its starter's names its own lane. */
+.rail-row-lane {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .rail-swatch {
   width: 3px;
   border-radius: 2px;
@@ -1796,7 +1803,7 @@ kbd {
 
 .menu-item-hint {
   font-size: 11px;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .menu-separator {
