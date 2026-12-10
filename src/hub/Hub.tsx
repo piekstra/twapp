@@ -27,7 +27,7 @@ import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
 import StatusLine from "./StatusLine";
-import { listedSessions } from "./railFilter";
+import { isNested, listedSessions } from "./railFilter";
 import { clamp, loadLayout, saveLayout, type LayoutMode, type LayoutPrefs } from "./layout";
 import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
@@ -568,7 +568,7 @@ export default function Hub() {
             { id: "fork", label: `Fork ${current.name}`, hint: "⌘⇧N", run: openFork },
             { id: "restart", label: `Restart ${current.name}`, run: () => restart() },
             { id: "close", label: `Close ${current.name}`, run: () => setConfirmClose(current) },
-            ...(current.started_by
+            ...(isNested(sessions, layout.hideStoppedLanes, selected, current.key)
               ? [{ id: "ungroup", label: `Show ${current.name} on its own`, run: () => ungroup(current.key) }]
               : []),
             { id: "summarize", label: `Summarize ${current.name}`, run: () => hubApi.summarize(current.key) },
@@ -598,7 +598,7 @@ export default function Hub() {
         },
       },
     ],
-    [previous, goBack, current, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
+    [previous, goBack, current, sessions, selected, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
   );
 
   // --- Keyboard --------------------------------------------------------------

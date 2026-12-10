@@ -1,7 +1,7 @@
 import { askSummary } from "./AskList";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
-import { hiddenFromList, laneRows, type ListRow } from "./railFilter";
+import { dropTarget, groupsOf, hiddenFromList, laneRows, leavesGroup, type Drop, type ListRow } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { keptOpenBy } from "./quickTask";
@@ -91,7 +91,7 @@ export default function SessionRail({
   onUngroup,
 }: Props) {
   const [dragKey, setDragKey] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ key: string | null; lane: Lane } | null>(null);
+  const [drop, setDrop] = useState<{ key: string | null; lane: Lane; after?: boolean } | null>(null);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const needing = sessions.filter((s) => s.attention);
@@ -134,12 +134,12 @@ export default function SessionRail({
     for (const r of rowsByLane.get(l.lane)!) shortcutIndex.set(r.session.key, n++);
   }
 
-  const finishDrop = (targetKey: string | null, lane: Lane) => {
+  const finishDrop = (targetKey: string | null, lane: Lane, after = false) => {
     if (!dragKey) return;
     const ordered = lanes.flatMap((l) => l.sessions.map((s) => s.key)).filter((k) => k !== dragKey);
     let at: number;
     if (targetKey && targetKey !== dragKey) {
-      at = ordered.indexOf(targetKey);
+      at = ordered.indexOf(targetKey) + (after ? 1 : 0);
     } else {
       // Dropped on a lane's header or its empty space: the end of that lane.
       const laneKeys = lanes.find((l) => l.lane === lane)!.sessions.map((s) => s.key).filter((k) => k !== dragKey);
@@ -156,30 +156,13 @@ export default function SessionRail({
     onMove(ordered, dragKey, lane);
   };
 
-  // Each listed session's group: the starter it is listed under, or itself.
-  const groupOf = new Map<string, string>();
-  for (const rows of rowsByLane.values()) for (const r of rows) groupOf.set(r.session.key, r.under?.root ?? r.session.key);
-  // Where a drop on row `s` lands. Within the dragged session's own group it
-  // goes before a row of the same lane, keeping the lane (nested rows follow
-  // lane order, so another lane's row is no target), and a starter dropped on
-  // its own group stays put. From outside, a drop on a group lands as one on
-  // its starter.
-  const dropOn = (s: SessionView): { key: string; lane: Lane } | null => {
-    if (!dragKey) return null;
-    const group = groupOf.get(s.key) ?? s.key;
-    if ((groupOf.get(dragKey) ?? dragKey) === group) {
-      const lane = sessions.find((x) => x.key === dragKey)?.lane ?? "background";
-      if (dragKey === group || dragKey === s.key || (s.lane ?? "background") !== lane) return null;
-      return { key: s.key, lane };
-    }
-    const starter = sessions.find((x) => x.key === group) ?? s;
-    return { key: starter.key, lane: starter.lane ?? "background" };
-  };
+  const groupOf = groupsOf(rowsByLane);
+  const dropOn = (s: SessionView): Drop | null => (dragKey ? dropTarget(rowsByLane, sessions, dragKey, s.key) : null);
   // A nested row dragged out of its group leaves it, so it shows where it
   // was dropped.
-  const dropAt = (key: string | null, lane: Lane) => {
-    if (dragKey && groupOf.get(dragKey) !== dragKey && (key === null || groupOf.get(key) !== groupOf.get(dragKey))) onUngroup(dragKey);
-    finishDrop(key, lane);
+  const dropAt = (key: string | null, lane: Lane, after = false) => {
+    if (dragKey && leavesGroup(rowsByLane, dragKey, key)) onUngroup(dragKey);
+    finishDrop(key, lane, after);
   };
 
   const row = ({ session: s, under }: ListRow) => {
@@ -192,7 +175,7 @@ export default function SessionRail({
     return (
       <div
         key={s.key}
-        className={`rail-row${under ? ` nested${under.last ? " nested-last" : ""}` : ""}${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? " drop-target" : ""}`}
+        className={`rail-row${under ? ` nested${under.last ? " nested-last" : ""}` : ""}${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? (drop.after ? " drop-target drop-after" : " drop-target") : ""}`}
         onClick={() => onSelect(s.key)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -210,7 +193,7 @@ export default function SessionRail({
           e.preventDefault();
           e.stopPropagation();
           const at = dropOn(s);
-          if (at) dropAt(at.key, at.lane);
+          if (at) dropAt(at.key, at.lane, at.after);
           setDragKey(null);
           setDrop(null);
         }}
@@ -389,7 +372,7 @@ export default function SessionRail({
               </button>
             );
           })}
-          {sessions.find((s) => s.key === menu.key)?.started_by && (
+          {groupOf.has(menu.key) && groupOf.get(menu.key) !== menu.key && (
             <>
               <div className="menu-separator" />
               <button

@@ -137,19 +137,23 @@ try {
       assert.equal((await selects()).at(-1), '/work/quick-tasks/migrations', '⌘3 selects the third row as shown');
       await page.screenshot({ path: path.join(dir, `groups-${theme}-${width}.png`) });
 
-      // Show on its own is offered on a session another started, not on a starter.
-      await rowNamed(list, 'Bank cutover for the partner sandbox').click({ button: 'right' });
-      assert.equal(await page.locator('.context-menu').getByText('Show on its own').count(), 0);
-      await page.keyboard.press('Escape');
-      await page.locator('body').click({ position: { x: 300, y: 300 } });
-      await rowNamed(list, 'Docs refresh').click({ button: 'right' });
+      // Show on its own is offered on a row listed under its starter, not on
+      // a starter or on a session whose starter is not in the window.
+      for (const name of ['Bank cutover for the partner sandbox', 'Docs refresh']) {
+        await rowNamed(list, name).click({ button: 'right' });
+        await page.locator('.context-menu').waitFor();
+        assert.equal(await page.locator('.context-menu').getByText('Show on its own').count(), 0, name);
+        await page.locator('body').click({ position: { x: 300, y: 300 } });
+      }
+      // The row nearest the bottom, so the menu has to move up to fit.
+      await rowNamed(list, 'Write up the reader findings').click({ button: 'right' });
       const item = page.locator('.context-menu').getByRole('button', { name: /Show on its own/ });
       await item.waitFor();
       const menuBox = await page.locator('.context-menu').boundingBox();
       assert.ok(menuBox.y + menuBox.height <= 900 && menuBox.x + menuBox.width <= 1280, 'the menu opens inside the window');
       await page.screenshot({ path: path.join(dir, `groups-menu-${theme}-${width}.png`) });
       await item.click();
-      assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_ungroup')), [{ cmd: 'hub_ungroup', args: { key: '/work/docs' } }]);
+      assert.deepEqual(await page.evaluate(() => window.__calls.filter(c => c.cmd === 'hub_ungroup')), [{ cmd: 'hub_ungroup', args: { key: '/work/reader-notes' } }]);
       results.push({ theme, width, rows: Object.values(EXPECTED).flat().length, overflow: overflow.length });
       await page.close();
     }
