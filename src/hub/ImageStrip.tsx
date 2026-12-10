@@ -10,14 +10,15 @@ const loaded = new Map<string, Promise<string>>();
 const KEEP = 48;
 
 /** A picture's `src`: the file, or the bytes that came with it. A file is read
- * once per turn; with no turn (`null`) it is read every time, as it may have changed. */
-export function imageSource(image: TurnImage, turn: string | null, directory: string): Promise<string> {
+ * once per newest image (`latest`), so one drawn again shows anew once the
+ * agent shows it; with no `latest` (null) it is read every time. */
+export function imageSource(image: TurnImage, latest: string | null, directory: string): Promise<string> {
   if (!image.path) return Promise.resolve(`data:${image.media_type};base64,${image.data ?? ""}`);
   const path = image.path;
   const read = () =>
     invoke<string>("read_file_base64", { path, directory }).then((base64) => `data:${imageMimeType(path)};base64,${base64}`);
-  if (turn === null) return read();
-  const cacheKey = `${directory}|${turn}|${path}`;
+  if (latest === null) return read();
+  const cacheKey = `${directory}|${latest}|${path}`;
   let source = loaded.get(cacheKey);
   if (!source) {
     source = read();
@@ -36,7 +37,7 @@ export function imageName(image: TurnImage): string {
   return `${tool} image`;
 }
 
-function Tile({ image, turn, directory, onOpen }: { image: TurnImage; turn: string; directory: string; onOpen: () => void }) {
+function Tile({ image, latest, directory, onOpen }: { image: TurnImage; latest: string; directory: string; onOpen: () => void }) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [small, setSmall] = useState(false);
@@ -44,14 +45,14 @@ function Tile({ image, turn, directory, onOpen }: { image: TurnImage; turn: stri
     let live = true;
     setSrc(null);
     setFailed(null);
-    imageSource(image, turn, directory).then(
+    imageSource(image, latest, directory).then(
       (s) => live && setSrc(s),
       (e) => live && setFailed(String(e)),
     );
     return () => {
       live = false;
     };
-  }, [image, turn, directory]);
+  }, [image, latest, directory]);
   const name = imageName(image);
   return (
     <button className="image-tile" onClick={onOpen} title={failed ? `${image.path}: ${failed}` : (image.path ?? name)}>
@@ -59,7 +60,7 @@ function Tile({ image, turn, directory, onOpen }: { image: TurnImage; turn: stri
         {src && (
           <img
             src={src}
-            alt={name}
+            alt=""
             draggable={false}
             className={small ? "pixel" : undefined}
             onLoad={(e) => setSmall(e.currentTarget.naturalWidth > 0 && e.currentTarget.naturalWidth <= 128)}
@@ -73,7 +74,8 @@ function Tile({ image, turn, directory, onOpen }: { image: TurnImage; turn: stri
 }
 
 interface Props {
-  turn: string;
+  /** The newest image's tool call, which names this set of pictures. */
+  latest: string;
   images: TurnImage[];
   /** The session directory, which relative paths are read from. */
   directory: string;
@@ -82,13 +84,13 @@ interface Props {
 }
 
 /** The pictures the agent showed in its latest turn that showed any, under the terminal. */
-export default function ImageStrip({ turn, images, directory, onOpen, onClose }: Props) {
+export default function ImageStrip({ latest, images, directory, onOpen, onClose }: Props) {
   const open = async (index: number) => {
     const items = await Promise.all(
       images.map(async (image): Promise<GalleryItem> => {
         const name = imageName(image);
         if (image.path) return { name, path: image.path };
-        return { name: `${name}.${image.media_type.split("/")[1] ?? "png"}`, src: await imageSource(image, turn, directory) };
+        return { name: `${name}.${image.media_type.split("/")[1] ?? "png"}`, src: await imageSource(image, latest, directory) };
       }),
     );
     onOpen(items, index);
@@ -101,7 +103,7 @@ export default function ImageStrip({ turn, images, directory, onOpen, onClose }:
         <button
           className="icon-button small image-strip-close"
           onClick={onClose}
-          title="Hide until a later turn shows images"
+          title="Hide until the agent shows another image"
           aria-label="Hide the images"
         >
           ✕
@@ -110,9 +112,9 @@ export default function ImageStrip({ turn, images, directory, onOpen, onClose }:
       <div className="image-strip-row">
         {images.map((image, index) => (
           <Tile
-            key={`${turn}:${image.path ?? index}`}
+            key={`${latest}:${image.path ?? index}`}
             image={image}
-            turn={turn}
+            latest={latest}
             directory={directory}
             onOpen={() => open(index)}
           />

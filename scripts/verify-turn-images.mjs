@@ -31,8 +31,8 @@ const files = {
   '~/.cache/designs/matcha/preview.png': png([90, 160, 70], [240, 250, 235], (x, y) => y > 5 && y < 13 && x > 3 && x < 12),
 };
 const render = png([200, 40, 60], [20, 20, 30], (x, y) => (x + y) % 4 < 2);
-const images = (turn) => ({
-  turn,
+const images = (latest) => ({
+  latest,
   images: [
     { path: '~/.cache/designs/espresso/preview.png', media_type: 'image/png', data: null, tool: 'Read' },
     { path: '~/.cache/designs/matcha/preview.png', media_type: 'image/png', data: null, tool: 'Read' },
@@ -72,8 +72,15 @@ try {
           if (cmd === 'get_font_family_preference') return 'monospace';
           if (cmd === 'plugin:app|version') return '0.0.0';
           if (cmd === 'plugin:event|listen') return ++counter;
-          if (cmd === 'hub_turn_images') return args.key === '/work/alpha' ? window.__turn() : null;
+          if (cmd === 'hub_turn_images') {
+            if (args.key !== '/work/alpha') return null;
+            const reply = await window.__turn();
+            window.__asked = [...(window.__asked ?? []), args.known];
+            // A window that holds these pictures is sent the call alone.
+            return args.known === reply.latest ? { latest: reply.latest, images: null } : reply;
+          }
           if (cmd === 'read_file_base64') {
+            if (window.__slow === args.path) await new Promise(r => setTimeout(r, 500));
             if (files[args.path]) return files[args.path];
             throw new Error(`File not found: ${args.path}`);
           }
@@ -99,21 +106,39 @@ try {
     assert.ok(overflow <= 0, `strip overflows by ${overflow}px`);
     await page.screenshot({ path: path.join(dir, `strip-${theme}.png`), clip: { x: 0, y: 420, width: 1280, height: 380 } });
 
+    // Each tile is named by its visible text alone.
+    assert.deepEqual(await strip.locator('.image-tile img').evaluateAll(els => els.map(e => e.getAttribute('alt'))), ['', '', '']);
+
     // A tile opens the preview, and the arrows step through the turn's pictures.
     await strip.locator('.image-tile').nth(1).click();
     const header = page.locator('.file-preview-header');
     await header.waitFor();
-    assert.equal(await header.locator('.file-preview-gallery-count').innerText(), '2 of 3');
+    const count = header.locator('.file-preview-gallery-count');
+    assert.equal(await count.getAttribute('role'), 'status');
+    assert.equal(await count.textContent(), '2 of 3: matcha/preview.png', 'a screen reader hears the position and the name');
     assert.equal(await header.locator('.file-preview-path').innerText(), '~/.cache/designs/matcha/preview.png');
     await page.locator('.file-preview-image img.pixel').waitFor();
     await page.screenshot({ path: path.join(dir, `preview-${theme}.png`) });
     await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.querySelector('.file-preview-gallery-count')?.textContent === '3 of 3');
+    await page.waitForFunction(() => document.querySelector('.file-preview-gallery-count')?.textContent.startsWith('3 of 3'));
     assert.equal(await header.locator('.file-preview-path').innerText(), 'preview image.png');
     await page.keyboard.press('ArrowRight');
-    await page.waitForFunction(() => document.querySelector('.file-preview-gallery-count')?.textContent === '1 of 3');
+    await page.waitForFunction(() => document.querySelector('.file-preview-gallery-count')?.textContent.startsWith('1 of 3'));
     await page.keyboard.press('Escape');
     await header.waitFor({ state: 'detached' });
+
+    // A slow read that finishes after the next picture showed, or after the
+    // preview closed, is dropped.
+    await page.evaluate(() => { window.__slow = '~/.cache/designs/matcha/preview.png'; });
+    await strip.locator('.image-tile').nth(1).click();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(800);
+    assert.equal(await header.locator('.file-preview-path').innerText(), 'preview image.png', 'the later picture stays');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(800);
+    assert.equal(await header.count(), 0, 'a read finishing after close does not open the preview');
+    await page.evaluate(() => { window.__slow = null; });
 
     // Resting the pointer on an image path in the terminal shows its picture;
     // a path whose file is gone shows nothing.
@@ -144,11 +169,13 @@ try {
     await page.locator('.xterm-rows').waitFor();
     await page.waitForTimeout(800);
     assert.equal(await strip.count(), 0, 'a closed turn stays closed');
-    // A later turn's pictures: switching back to the session reads them at once.
+    // A later image's pictures: switching back to the session reads them at once.
     current = images('t2');
     await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
     await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
     await strip.waitFor();
+    const asked = await page.evaluate(() => window.__asked);
+    assert.ok(asked.includes('t1'), 'the window says which pictures it holds');
     results.push({ theme, ok: true });
     await context.close();
   }

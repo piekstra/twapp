@@ -20,7 +20,7 @@ import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
-import { CLOSED_IMAGE_TURNS_KEY, loadClosedTurns } from "./imageTurns";
+import { loadClosedImages, saveClosedImages } from "./imageTurns";
 import { TerminalManager, type ImageHover as Hover } from "./terminals";
 import ImageHover from "./ImageHover";
 import { useHub } from "./useHub";
@@ -114,7 +114,9 @@ export default function Hub() {
   // showed any, read again as its transcript grows (at most every 3 seconds).
   const [imageHover, setImageHover] = useState<Hover>(null);
   const [turnImages, setTurnImages] = useState<Record<string, TurnImages | null>>({});
-  const [closedTurns, setClosedTurns] = useState<Record<string, string>>(loadClosedTurns);
+  const [closedImages, setClosedImages] = useState<Record<string, string>>(loadClosedImages);
+  const heldImages = useRef(turnImages);
+  heldImages.current = turnImages;
   const imagesKey = current?.key ?? null;
   const transcriptLen = current?.status.transcript_len ?? 0;
   const imagesReadAt = useRef({ key: "", at: 0 });
@@ -125,8 +127,16 @@ export default function Hub() {
     const last = imagesReadAt.current.key === imagesKey ? imagesReadAt.current.at : 0;
     const read = () =>
       hubApi
-        .turnImages(imagesKey)
-        .then((found) => live && setTurnImages((prev) => ({ ...prev, [imagesKey]: found })))
+        .turnImages(imagesKey, heldImages.current[imagesKey]?.latest ?? null)
+        .then((reply) => {
+          if (!live) return;
+          setTurnImages((prev) => {
+            if (!reply) return { ...prev, [imagesKey]: null };
+            // No pictures: the window holds this call's already.
+            if (!reply.images) return prev;
+            return { ...prev, [imagesKey]: { latest: reply.latest, images: reply.images } };
+          });
+        })
         .catch(console.error)
         .finally(() => (imagesReadAt.current = { key: imagesKey, at: Date.now() }));
     const timer = setTimeout(read, Math.max(0, last + 3000 - Date.now()));
@@ -135,19 +145,17 @@ export default function Hub() {
       clearTimeout(timer);
     };
   }, [imagesKey, transcriptLen]);
-  const closeTurnImages = (key: string, turn: string) =>
-    setClosedTurns((prev) => {
-      const next = { ...prev, [key]: turn };
-      try {
-        localStorage.setItem(CLOSED_IMAGE_TURNS_KEY, JSON.stringify(next));
-      } catch {
-        // Without storage the strip stays closed for this run only.
-      }
+  const closeTurnImages = (key: string, latest: string) =>
+    setClosedImages((prev) => {
+      // Sessions no longer in the window are dropped as the record is written.
+      const open = new Set(sessions.map((s) => s.key));
+      const next = Object.fromEntries(Object.entries({ ...prev, [key]: latest }).filter(([k]) => open.has(k)));
+      saveClosedImages(next);
       return next;
     });
   const shownImages = current ? turnImages[current.key] : null;
   const showImageStrip =
-    !!current && activeTab === "main" && !!shownImages && shownImages.images.length > 0 && closedTurns[current.key] !== shownImages.turn;
+    !!current && activeTab === "main" && !!shownImages && shownImages.images.length > 0 && closedImages[current.key] !== shownImages.latest;
 
   // --- Clock for relative times ---------------------------------------------
   useEffect(() => {
@@ -1050,11 +1058,11 @@ export default function Hub() {
           </div>
           {showImageStrip && current && shownImages && (
             <ImageStrip
-              turn={shownImages.turn}
+              latest={shownImages.latest}
               images={shownImages.images}
               directory={current.key}
               onOpen={(items, index) => previewRef.current?.openGallery(items, index, current.key)}
-              onClose={() => closeTurnImages(current.key, shownImages.turn)}
+              onClose={() => closeTurnImages(current.key, shownImages.latest)}
             />
           )}
         </div>

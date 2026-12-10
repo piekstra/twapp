@@ -7,8 +7,9 @@
 //! tool's render) comes with its bytes, which have no file to load from.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -16,8 +17,11 @@ use serde_json::Value;
 /// How much of the transcript's end is read: image results are large, and a
 /// turn's images sit near its end.
 const TAIL_BYTES: u64 = 8 * 1024 * 1024;
-/// An image with no file larger than this (as base64) is left out.
+/// An image with no file larger than this (as base64) is left out: the
+/// window would have to hold and draw it, and the transcript keeps it.
 const MAX_INLINE: usize = 3 * 1024 * 1024;
+/// Transcripts whose last reading is remembered.
+const REMEMBERED: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TurnImage {
@@ -32,11 +36,20 @@ pub struct TurnImage {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TurnImages {
-    /// Names the turn by the tool call of its first image, which stays the
-    /// same however much of the transcript is read, so the window can tell a
-    /// new turn's images from ones the user already closed.
-    pub turn: String,
+    /// The tool call of the turn's newest image. It is at the transcript's
+    /// end, so it is the same however much of the transcript is read, and it
+    /// changes whenever the agent shows another image.
+    pub latest: String,
     pub images: Vec<TurnImage>,
+}
+
+/// What the window is sent: the newest image's call, and the pictures only
+/// when the window does not hold that call's pictures already, so a
+/// transcript that only grows does not send the same bytes again.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TurnImagesReply {
+    pub latest: String,
+    pub images: Option<Vec<TurnImage>>,
 }
 
 fn is_image_path(path: &str) -> bool {
@@ -57,17 +70,19 @@ fn is_prompt(record: &Value) -> bool {
     }
 }
 
-/// The latest turn in these transcript lines (oldest first) that showed an image.
+/// The latest turn in these transcript lines (oldest first) that showed an
+/// image. A result whose call is not in the lines (cut off at the window's
+/// start) is left out, since nothing tells whether it came from a file.
 pub fn latest_turn_images(lines: &[String]) -> Option<TurnImages> {
     let mut tools: HashMap<String, (String, Option<String>)> = HashMap::new();
     let mut found: Option<TurnImages> = None;
-    let mut turn = String::new();
+    let mut latest = String::new();
     let mut current: Vec<TurnImage> = Vec::new();
-    let finish = |turn: &mut String, current: &mut Vec<TurnImage>, found: &mut Option<TurnImages>| {
+    let finish = |latest: &mut String, current: &mut Vec<TurnImage>, found: &mut Option<TurnImages>| {
         if !current.is_empty() {
-            *found = Some(TurnImages { turn: std::mem::take(turn), images: std::mem::take(current) });
+            *found = Some(TurnImages { latest: std::mem::take(latest), images: std::mem::take(current) });
         }
-        turn.clear();
+        latest.clear();
     };
     for line in lines {
         let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
@@ -75,7 +90,7 @@ pub fn latest_turn_images(lines: &[String]) -> Option<TurnImages> {
             continue;
         }
         if is_prompt(&record) {
-            finish(&mut turn, &mut current, &mut found);
+            finish(&mut latest, &mut current, &mut found);
             continue;
         }
         let Some(blocks) = record["message"]["content"].as_array() else { continue };
@@ -90,10 +105,13 @@ pub fn latest_turn_images(lines: &[String]) -> Option<TurnImages> {
                 Some("tool_result") => {
                     let Some(content) = block["content"].as_array() else { continue };
                     let call = block["tool_use_id"].as_str().unwrap_or_default();
-                    let (tool, file) = tools.get(call).cloned().unwrap_or_default();
+                    let Some((tool, file)) = tools.get(call).cloned() else { continue };
                     for image in content.iter().filter(|c| c["type"] == "image") {
                         let media_type = image["source"]["media_type"].as_str().unwrap_or("image/png").to_string();
                         let entry = if tool == "Read" && file.is_some() {
+                            // A file read again (drawn anew, say) is news to the
+                            // user, but one tile for it is enough.
+                            latest = call.to_string();
                             if current.iter().any(|i| i.path == file) {
                                 continue;
                             }
@@ -102,11 +120,9 @@ pub fn latest_turn_images(lines: &[String]) -> Option<TurnImages> {
                             let Some(data) = image["source"]["data"].as_str().filter(|d| d.len() <= MAX_INLINE) else {
                                 continue;
                             };
+                            latest = call.to_string();
                             TurnImage { path: None, media_type, data: Some(data.to_string()), tool: tool.clone() }
                         };
-                        if current.is_empty() {
-                            turn = call.to_string();
-                        }
                         current.push(entry);
                     }
                 }
@@ -114,28 +130,43 @@ pub fn latest_turn_images(lines: &[String]) -> Option<TurnImages> {
             }
         }
     }
-    finish(&mut turn, &mut current, &mut found);
+    finish(&mut latest, &mut current, &mut found);
     found
 }
 
-/// Each transcript's size when it was last read, and what it held.
-type Cache = Mutex<HashMap<std::path::PathBuf, (u64, Option<TurnImages>)>>;
+/// Each transcript's size and modification time when it was last read, and
+/// the newest image call it held.
+type Readings = Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Option<String>)>>;
 
-/// The latest turn that showed images in a transcript, read again only when
-/// the file has grown.
-pub fn transcript_turn_images(path: &Path) -> Option<TurnImages> {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let len = std::fs::metadata(path).ok()?.len();
-    if let Some((seen, images)) = cache.lock().ok()?.get(path) {
-        if *seen == len {
-            return images.clone();
+/// The latest turn that showed images in a transcript, for a window that
+/// already holds the pictures of `known` (an earlier reply's `latest`). The
+/// transcript is read again only when its size or time changed, or when the
+/// window needs pictures it does not hold.
+pub fn turn_images(path: &Path, known: Option<&str>) -> Option<TurnImagesReply> {
+    static READINGS: OnceLock<Readings> = OnceLock::new();
+    let readings = READINGS.get_or_init(Default::default);
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    if let Some((len, modified, latest)) = readings.lock().ok()?.get(path) {
+        if (*len, *modified) == stamp {
+            let latest = latest.clone()?;
+            if known == Some(latest.as_str()) {
+                return Some(TurnImagesReply { latest, images: None });
+            }
         }
     }
-    let (lines, len) = super::tail_lines(path, TAIL_BYTES)?;
-    let images = latest_turn_images(&lines);
-    cache.lock().ok()?.insert(path.to_path_buf(), (len, images.clone()));
-    images
+    let (lines, _) = super::tail_lines(path, TAIL_BYTES)?;
+    let found = latest_turn_images(&lines);
+    {
+        let mut readings = readings.lock().ok()?;
+        if readings.len() >= REMEMBERED && !readings.contains_key(path) {
+            readings.clear();
+        }
+        readings.insert(path.to_path_buf(), (stamp.0, stamp.1, found.as_ref().map(|f| f.latest.clone())));
+    }
+    let found = found?;
+    let images = (known != Some(found.latest.as_str())).then_some(found.images);
+    Some(TurnImagesReply { latest: found.latest, images })
 }
 
 #[cfg(test)]
@@ -150,7 +181,8 @@ mod tests {
     #[test]
     fn the_latest_turn_with_images_is_kept_past_a_later_turn_without() {
         let found = latest_turn_images(&fixture()).unwrap();
-        assert_eq!(found.turn, "t1");
+        // The GIF read again is the turn's newest image.
+        assert_eq!(found.latest, "t4");
         let shown: Vec<(Option<&str>, &str, bool)> = found
             .images
             .iter()
@@ -167,21 +199,57 @@ mod tests {
     #[test]
     fn a_new_turn_with_images_replaces_the_earlier_one() {
         let lines = fixture();
-        let first_turn = &lines[..3];
-        let found = latest_turn_images(first_turn).unwrap();
-        assert_eq!(found.turn, "t0");
+        let found = latest_turn_images(&lines[..3]).unwrap();
+        assert_eq!(found.latest, "t0");
         assert_eq!(found.images[0].path.as_deref(), Some("/designs/old.png"));
     }
 
     #[test]
-    fn a_window_that_starts_inside_a_turn_names_it_the_same() {
+    fn a_result_whose_call_was_cut_off_is_left_out() {
         let lines = fixture();
-        assert_eq!(latest_turn_images(&lines[4..]).unwrap().turn, "t1");
+        // The window starts after the first Read's call: its result alone
+        // cannot say which file it showed.
+        let found = latest_turn_images(&lines[5..]).unwrap();
+        assert_eq!(found.latest, "t4");
+        let paths: Vec<Option<&str>> = found.images.iter().map(|i| i.path.as_deref()).collect();
+        assert_eq!(paths, vec![None, Some("/designs/coffee/preview.gif")]);
+    }
+
+    #[test]
+    fn an_image_too_large_to_hold_is_left_out() {
+        let big = "A".repeat(MAX_INLINE + 1);
+        let lines = vec![
+            r#"{"type":"user","uuid":"p","message":{"content":"take a screenshot"}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"s","name":"screenshot","input":{}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"s","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{}"}}}}]}}]}}}}"#,
+                big
+            ),
+        ];
+        assert_eq!(latest_turn_images(&lines), None);
     }
 
     #[test]
     fn a_transcript_without_images_has_none() {
         let lines = fixture();
         assert_eq!(latest_turn_images(&lines[11..]), None);
+    }
+
+    #[test]
+    fn a_window_holding_the_newest_pictures_is_not_sent_them_again() {
+        let dir = std::env::temp_dir().join(format!("twapp-turn-images-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, fixture().join("\n")).unwrap();
+
+        let first = turn_images(&path, None).unwrap();
+        assert_eq!(first.latest, "t4");
+        assert_eq!(first.images.map(|i| i.len()), Some(2));
+        // Asked again by a window that holds them: the call alone.
+        assert_eq!(turn_images(&path, Some("t4")), Some(TurnImagesReply { latest: "t4".into(), images: None }));
+        // A window holding an older turn's pictures is sent the new ones.
+        assert_eq!(turn_images(&path, Some("t0")).unwrap().images.map(|i| i.len()), Some(2));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

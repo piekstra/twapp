@@ -1,12 +1,22 @@
-/** Where the window keeps, per session, the turn whose images the user closed. */
-export const CLOSED_IMAGE_TURNS_KEY = "twapp-closed-image-turns";
+/** Where the window keeps, per session, the newest image the user closed the
+ * strip on: `{ version: 1, closed: { [session key]: tool call } }`. */
+const KEY = "twapp-closed-images";
+const VERSION = 1;
 
-export function loadClosedTurns(): Record<string, string> {
+export function loadClosedImages(): Record<string, string> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(CLOSED_IMAGE_TURNS_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === "string"));
+    const parsed = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    if (!parsed || parsed.version !== VERSION || typeof parsed.closed !== "object" || Array.isArray(parsed.closed)) return {};
+    return Object.fromEntries(Object.entries(parsed.closed).filter((e): e is [string, string] => typeof e[1] === "string"));
   } catch {
     return {};
+  }
+}
+
+export function saveClosedImages(closed: Record<string, string>) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ version: VERSION, closed }));
+  } catch {
+    // Without storage the strip stays closed for this run only.
   }
 }

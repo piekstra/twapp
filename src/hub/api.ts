@@ -375,10 +375,17 @@ export interface TurnImage {
   tool: string;
 }
 
-/** The images of the latest turn that showed any; `turn` names that turn. */
+/** The images of the latest turn that showed any; `latest` is the tool call
+ * of the newest one, which changes whenever the agent shows another. */
 export interface TurnImages {
-  turn: string;
+  latest: string;
   images: TurnImage[];
+}
+
+/** `images` is null when the window already holds `latest`'s pictures. */
+export interface TurnImagesReply {
+  latest: string;
+  images: TurnImage[] | null;
 }
 
 export const hubApi = {
@@ -436,7 +443,7 @@ export const hubApi = {
   triage: () => invoke<Triage>("hub_triage"),
   usage: (days = 7) => invoke<UsageReport>("hub_usage", { days }),
   sessionDisk: () => invoke<DiskReport>("hub_session_disk"),
-  turnImages: (key: string) => invoke<TurnImages | null>("hub_turn_images", { key }),
+  turnImages: (key: string, known: string | null) => invoke<TurnImagesReply | null>("hub_turn_images", { key, known }),
   /** False when a measurement is already running. */
   measureDisk: () => invoke<boolean>("hub_measure_disk"),
   outsideAgents: () => invoke<OutsideAgent[]>("hub_outside_agents"),

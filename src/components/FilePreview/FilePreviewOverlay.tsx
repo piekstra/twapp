@@ -44,10 +44,16 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   const imagePanStart = useRef({ x: 0, y: 0 });
   const imageContainerRef = useRef<HTMLDivElement>(null);
   const [gallery, setGallery] = useState<{ items: GalleryItem[]; index: number } | null>(null);
+  // Each file shown or closed takes a number; a read that finishes after a
+  // later one began is dropped, so it neither shows the wrong picture nor
+  // opens the preview again after it was closed.
+  const request = useRef(0);
   // Pixel art drawn a few pixels wide stays sharp when it is scaled up.
   const [pixelated, setPixelated] = useState(false);
 
   const handleFilePreview = async (filePath: string, directory: string | null = previewDirectory) => {
+    const asked = ++request.current;
+    const current = () => asked === request.current;
     setPreviewDirectory(directory);
     setPreviewLoading(true);
     setPreviewError(null);
@@ -64,21 +70,25 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     try {
       if (isImageFile(filePath)) {
         const base64 = await invoke<string>("read_file_base64", { path: filePath, directory });
+        if (!current()) return;
         setPreviewFile({ path: filePath, content: `data:${imageMimeType(filePath)};base64,${base64}` });
       } else if (isPdfFile(filePath)) {
         const base64 = await invoke<string>("read_file_base64", { path: filePath, directory });
+        if (!current()) return;
         const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
         const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
         setPreviewFile({ path: filePath, content: url });
       } else {
         const content = await invoke<string>("read_file", { path: filePath, directory });
+        if (!current()) return;
         setPreviewFile({ path: filePath, content });
       }
     } catch (e) {
+      if (!current()) return;
       setPreviewError(e instanceof Error ? e.message : String(e));
       setPreviewFile({ path: filePath, content: "" });
     } finally {
-      setPreviewLoading(false);
+      if (current()) setPreviewLoading(false);
     }
   };
 
@@ -89,6 +99,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
       handleFilePreview(item.path, directory);
       return;
     }
+    request.current += 1;
+    setPreviewLoading(false);
     setPreviewError(null);
     setImageZoom(1);
     setImagePan({ x: 0, y: 0 });
@@ -103,6 +115,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   };
 
   const close = () => {
+    request.current += 1;
+    setPreviewLoading(false);
     setPreviewFile(null);
     setPreviewError(null);
     setPreviewSearchOpen(false);
@@ -160,7 +174,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
 
   // File preview keyboard shortcuts (Escape, Cmd+F)
   useEffect(() => {
-    if (!previewFile) return;
+    // A gallery takes ← → and Escape while its first picture still loads.
+    if (!previewFile && !gallery) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (previewSearchOpen) {
@@ -292,8 +307,9 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
                   <button className="file-preview-toggle" onClick={() => stepGallery(-1)} title="Previous image (←)" aria-label="Previous image">
                     ←
                   </button>
-                  <span className="file-preview-gallery-count">
+                  <span className="file-preview-gallery-count" role="status">
                     {gallery.index + 1} of {gallery.items.length}
+                    <span className="sr-only">: {gallery.items[gallery.index]?.name}</span>
                   </span>
                   <button className="file-preview-toggle" onClick={() => stepGallery(1)} title="Next image (→)" aria-label="Next image">
                     →
