@@ -56,3 +56,10 @@ it.each(["─", "-", "_", ".", "="])("keeps a full-width rule of %s apart from t
     { text: "src/hub/terminals.ts:180", start: { x: 3, y: 2 }, end: { x: 26, y: 2 } },
   ]);
 });
+
+it("finds a path under the home directory, as Claude Code prints an image it read", () => {
+  const row = buffer("  › [image] ~/.cache/draft/a.png (26KB)");
+  expect(pathLinks(row, 1, COLS)).toEqual([
+    { text: "~/.cache/draft/a.png", start: { x: 13, y: 1 }, end: { x: 32, y: 1 } },
+  ]);
+});

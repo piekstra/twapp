@@ -4773,3 +4773,120 @@ kbd {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* --- Images the agent showed, under the terminal ------------------------- */
+
+.image-strip {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  background: var(--surface-1);
+  padding: 6px 10px 8px;
+}
+
+.image-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font: 600 10.5px var(--font-ui);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+
+.image-strip-head .count {
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.image-strip-close {
+  margin-left: auto;
+}
+
+.image-strip-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.image-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  flex-shrink: 0;
+  width: 112px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-raised);
+  color: var(--text-2);
+  cursor: pointer;
+  font: 11px var(--font-ui);
+}
+
+.image-tile:hover,
+.image-tile:focus-visible {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+
+.image-tile-pic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 80px;
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.image-tile-pic img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* Pixel art a few dozen pixels wide fills the tile and stays sharp. */
+.image-tile-pic img.pixel {
+  width: 80px;
+  height: 80px;
+  image-rendering: pixelated;
+}
+
+.image-tile-missing {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.image-tile-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The thumbnail shown while the pointer rests on an image path in a terminal. */
+.image-hover {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2, 0 6px 24px rgba(0, 0, 0, 0.25));
+}
+
+.image-hover img {
+  display: block;
+  max-width: 240px;
+  max-height: 240px;
+}
+
+.image-hover img.pixel {
+  width: 192px;
+  height: 192px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}

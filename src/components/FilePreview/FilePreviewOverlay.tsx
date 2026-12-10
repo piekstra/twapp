@@ -9,8 +9,17 @@ import { markdownComponents as buildMarkdownComponents } from "../markdown";
 import { renderJsonNode, renderYamlNode } from "./renderers";
 import { PLAIN_INPUT } from "../../utils/plainInput";
 
+/** One picture of a gallery: a file, or an image with no file (`src`). */
+export interface GalleryItem {
+  name: string;
+  path?: string;
+  src?: string;
+}
+
 export interface FilePreviewHandle {
   open: (path: string, directory?: string | null) => void;
+  /** Show `items[index]`, with ← and → stepping through the rest. */
+  openGallery: (items: GalleryItem[], index: number, directory?: string | null) => void;
 }
 
 /** Overlay that previews a file the user ⌘-clicked in a terminal or note. */
@@ -34,8 +43,17 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   const imageDragStart = useRef({ x: 0, y: 0 });
   const imagePanStart = useRef({ x: 0, y: 0 });
   const imageContainerRef = useRef<HTMLDivElement>(null);
+  const [gallery, setGallery] = useState<{ items: GalleryItem[]; index: number } | null>(null);
+  // Each file shown or closed takes a number; a read that finishes after a
+  // later one began is dropped, so it neither shows the wrong picture nor
+  // opens the preview again after it was closed.
+  const request = useRef(0);
+  // Pixel art drawn a few pixels wide stays sharp when it is scaled up.
+  const [pixelated, setPixelated] = useState(false);
 
   const handleFilePreview = async (filePath: string, directory: string | null = previewDirectory) => {
+    const asked = ++request.current;
+    const current = () => asked === request.current;
     setPreviewDirectory(directory);
     setPreviewLoading(true);
     setPreviewError(null);
@@ -48,30 +66,73 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     setPreviewSearchIndex(0);
     setImageZoom(1);
     setImagePan({ x: 0, y: 0 });
+    setPixelated(false);
     try {
       if (isImageFile(filePath)) {
         const base64 = await invoke<string>("read_file_base64", { path: filePath, directory });
+        if (!current()) return;
         setPreviewFile({ path: filePath, content: `data:${imageMimeType(filePath)};base64,${base64}` });
       } else if (isPdfFile(filePath)) {
         const base64 = await invoke<string>("read_file_base64", { path: filePath, directory });
+        if (!current()) return;
         const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
         const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
         setPreviewFile({ path: filePath, content: url });
       } else {
         const content = await invoke<string>("read_file", { path: filePath, directory });
+        if (!current()) return;
         setPreviewFile({ path: filePath, content });
       }
     } catch (e) {
+      if (!current()) return;
       setPreviewError(e instanceof Error ? e.message : String(e));
       setPreviewFile({ path: filePath, content: "" });
     } finally {
-      setPreviewLoading(false);
+      if (current()) setPreviewLoading(false);
     }
+  };
+
+  const showGalleryItem = (items: GalleryItem[], index: number, directory: string | null) => {
+    const item = items[index];
+    setGallery({ items, index });
+    if (item.path) {
+      handleFilePreview(item.path, directory);
+      return;
+    }
+    request.current += 1;
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setImageZoom(1);
+    setImagePan({ x: 0, y: 0 });
+    setPixelated(false);
+    setPreviewFile({ path: item.name, content: item.src ?? "" });
+  };
+
+  const stepGallery = (delta: number) => {
+    if (!gallery || gallery.items.length < 2) return;
+    const count = gallery.items.length;
+    showGalleryItem(gallery.items, (gallery.index + delta + count) % count, previewDirectory);
+  };
+
+  const close = () => {
+    request.current += 1;
+    setPreviewLoading(false);
+    setPreviewFile(null);
+    setPreviewError(null);
+    setPreviewSearchOpen(false);
+    setPreviewSearchQuery("");
+    setGallery(null);
   };
 
   useImperativeHandle(ref, () => ({
     open: (path: string, directory?: string | null) => {
+      setGallery(null);
       handleFilePreview(path, directory ?? null);
+    },
+    openGallery: (items: GalleryItem[], index: number, directory?: string | null) => {
+      if (items.length === 0) return;
+      setPreviewDirectory(directory ?? null);
+      showGalleryItem(items, Math.max(0, Math.min(index, items.length - 1)), directory ?? null);
     },
   }));
 
@@ -113,7 +174,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
 
   // File preview keyboard shortcuts (Escape, Cmd+F)
   useEffect(() => {
-    if (!previewFile) return;
+    // A gallery takes ← → and Escape while its first picture still loads.
+    if (!previewFile && !gallery) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (previewSearchOpen) {
@@ -121,9 +183,13 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
           setPreviewSearchQuery("");
           setPreviewSearchCount(0);
         } else {
-          setPreviewFile(null);
-          setPreviewError(null);
+          close();
         }
+      }
+      if (gallery && !previewSearchOpen && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        stepGallery(e.key === "ArrowRight" ? 1 : -1);
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "f") {
         const path = previewFile?.path || "";
@@ -137,7 +203,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [previewFile, previewSearchOpen]);
+  }, [previewFile, previewSearchOpen, gallery, previewDirectory]);
 
   // Image preview wheel-to-zoom (non-passive for preventDefault)
   useEffect(() => {
@@ -228,7 +294,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   if (!previewFile && !previewLoading) return null;
 
   return (
-      <div className="file-preview-overlay" onClick={() => { setPreviewFile(null); setPreviewError(null); setPreviewSearchOpen(false); setPreviewSearchQuery(""); }}>
+      <div className="file-preview-overlay" onClick={close}>
         <div
           className={`file-preview-panel${previewFile && !previewError && isPdfFile(previewFile.path) ? " file-preview-panel-tall" : ""}`}
           onClick={(e) => e.stopPropagation()}
@@ -236,6 +302,20 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
           <div className="file-preview-header">
             <span className="file-preview-path">{previewFile?.path ?? ""}</span>
             <div className="file-preview-header-actions">
+              {gallery && gallery.items.length > 1 && (
+                <div className="file-preview-gallery-nav">
+                  <button className="file-preview-toggle" onClick={() => stepGallery(-1)} title="Previous image (←)" aria-label="Previous image">
+                    ←
+                  </button>
+                  <span className="file-preview-gallery-count" role="status">
+                    {gallery.index + 1} of {gallery.items.length}
+                    <span className="sr-only">: {gallery.items[gallery.index]?.name}</span>
+                  </span>
+                  <button className="file-preview-toggle" onClick={() => stepGallery(1)} title="Next image (→)" aria-label="Next image">
+                    →
+                  </button>
+                </div>
+              )}
               {previewFile?.path.endsWith(".json") && parsedJson !== null && (
                 <button
                   className="file-preview-toggle"
@@ -273,7 +353,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
               )}
               <button
                 className="file-preview-close"
-                onClick={() => { setPreviewFile(null); setPreviewError(null); }}
+                onClick={close}
               >
                 x
               </button>
@@ -374,6 +454,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
                   src={previewFile.content}
                   alt={previewFile.path.split("/").pop() || "preview"}
                   draggable={false}
+                  onLoad={(e) => setPixelated(e.currentTarget.naturalWidth > 0 && e.currentTarget.naturalWidth <= 256)}
+                  className={pixelated ? "pixel" : undefined}
                   style={{
                     transform: `scale(${imageZoom}) translate(${imagePan.x / imageZoom}px, ${imagePan.y / imageZoom}px)`,
                   }}

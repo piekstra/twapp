@@ -18,8 +18,11 @@ import { markdownComponents } from "../components/markdown";
 import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
-import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView } from "./api";
-import { TerminalManager } from "./terminals";
+import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
+import ImageStrip from "./ImageStrip";
+import { loadClosedImages, saveClosedImages } from "./imageTurns";
+import { TerminalManager, type ImageHover as Hover } from "./terminals";
+import ImageHover from "./ImageHover";
 import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
@@ -107,6 +110,53 @@ export default function Hub() {
   const activeTab = (current && activeTabs[current.key]) || "main";
   const showingTerminal = !overview && !!current;
 
+  // The images the selected session's agent showed in its latest turn that
+  // showed any, read again as its transcript grows (at most every 3 seconds).
+  const [imageHover, setImageHover] = useState<Hover>(null);
+  const [turnImages, setTurnImages] = useState<Record<string, TurnImages | null>>({});
+  const [closedImages, setClosedImages] = useState<Record<string, string>>(loadClosedImages);
+  const heldImages = useRef(turnImages);
+  heldImages.current = turnImages;
+  const imagesKey = current?.key ?? null;
+  const transcriptLen = current?.status.transcript_len ?? 0;
+  const imagesReadAt = useRef({ key: "", at: 0 });
+  useEffect(() => {
+    if (!imagesKey) return;
+    let live = true;
+    // A session just switched to is read at once.
+    const last = imagesReadAt.current.key === imagesKey ? imagesReadAt.current.at : 0;
+    const read = () =>
+      hubApi
+        .turnImages(imagesKey, heldImages.current[imagesKey]?.latest ?? null)
+        .then((reply) => {
+          if (!live) return;
+          setTurnImages((prev) => {
+            if (!reply) return { ...prev, [imagesKey]: null };
+            // No pictures: the window holds this call's already.
+            if (!reply.images) return prev;
+            return { ...prev, [imagesKey]: { latest: reply.latest, images: reply.images } };
+          });
+        })
+        .catch(console.error)
+        .finally(() => (imagesReadAt.current = { key: imagesKey, at: Date.now() }));
+    const timer = setTimeout(read, Math.max(0, last + 3000 - Date.now()));
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [imagesKey, transcriptLen]);
+  const closeTurnImages = (key: string, latest: string) =>
+    setClosedImages((prev) => {
+      // Sessions no longer in the window are dropped as the record is written.
+      const open = new Set(sessions.map((s) => s.key));
+      const next = Object.fromEntries(Object.entries({ ...prev, [key]: latest }).filter(([k]) => open.has(k)));
+      saveClosedImages(next);
+      return next;
+    });
+  const shownImages = current ? turnImages[current.key] : null;
+  const showImageStrip =
+    !!current && activeTab === "main" && !!shownImages && shownImages.images.length > 0 && closedImages[current.key] !== shownImages.latest;
+
   // --- Clock for relative times ---------------------------------------------
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 15000);
@@ -126,6 +176,7 @@ export default function Hub() {
       .then((on) => manager.setCopyOnSelect(on))
       .catch(() => {});
     manager.setFileOpener((path, directory) => previewRef.current?.open(path, directory));
+    manager.setImageHover(setImageHover);
     return () => {
       un.then((u) => u());
     };
@@ -1005,6 +1056,15 @@ export default function Hub() {
               <StartingOverlay key={`${current.key}:${activeTab}`} session={current} tab={activeTab} />
             )}
           </div>
+          {showImageStrip && current && shownImages && (
+            <ImageStrip
+              latest={shownImages.latest}
+              images={shownImages.images}
+              directory={current.key}
+              onOpen={(items, index) => previewRef.current?.openGallery(items, index, current.key)}
+              onClose={() => closeTurnImages(current.key, shownImages.latest)}
+            />
+          )}
         </div>
         {peek === "sidebar" && !split && layout.sidebarThin && sidebar(true)}
         {peek === "rail" && split && layout.railThin && (
@@ -1266,6 +1326,7 @@ export default function Hub() {
       )}
 
       <FilePreviewOverlay ref={previewRef} />
+      {imageHover && <ImageHover hover={imageHover} />}
     </div>
   );
 }
