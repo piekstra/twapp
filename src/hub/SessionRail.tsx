@@ -158,6 +158,14 @@ export default function SessionRail({
 
   const groupOf = groupsOf(rowsByLane);
   const dropOn = (s: SessionView): Drop | null => (dragKey ? dropTarget(rowsByLane, sessions, dragKey, s.key) : null);
+  // A nested row let go in the 1px gap between two rows meant to land among
+  // them, not to leave its group for the lane's end.
+  const strayDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!dragKey || !leavesGroup(rowsByLane, dragKey, null)) return false;
+    const rows = e.currentTarget.querySelectorAll(":scope > .rail-row");
+    const last = rows[rows.length - 1];
+    return !!last && e.clientY < last.getBoundingClientRect().bottom;
+  };
   // A nested row dragged out of its group leaves it, so it shows where it
   // was dropped.
   const dropAt = (key: string | null, lane: Lane, after = false) => {
@@ -190,7 +198,9 @@ export default function SessionRail({
         onDragOver={(e) => {
           e.stopPropagation();
           const at = dropOn(s);
-          if (at) e.preventDefault();
+          // A file dragged in from outside is refused here too, so the page
+          // does not open it (see main.tsx).
+          if (at || !dragKey) e.preventDefault();
           setDrop(at);
         }}
         onDrop={(e) => {
@@ -216,8 +226,10 @@ export default function SessionRail({
             {ownLane && (
               <span className="rail-row-lane">
                 <span className={`lane-dot lane-dot-${ownLane.lane}`} aria-hidden="true" />
-                <span className="sr-only">, in </span>
-                {ownLane.label}
+                <span className="rail-row-lane-name">
+                  <span className="sr-only">, in </span>
+                  {ownLane.label}
+                </span>
               </span>
             )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
@@ -313,11 +325,11 @@ export default function SessionRail({
                   className={`lane lane-${l.lane}${drop && drop.key === null && drop.lane === l.lane ? " drop-target" : ""}`}
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setDrop({ key: null, lane: l.lane });
+                    setDrop(strayDrop(e) ? null : { key: null, lane: l.lane });
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    dropAt(null, l.lane);
+                    if (!strayDrop(e)) dropAt(null, l.lane);
                     setDragKey(null);
                     setDrop(null);
                   }}

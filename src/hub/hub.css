@@ -779,9 +779,21 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  min-width: 0;
   font-size: 10.5px;
-  color: var(--text-2);
+  color: var(--text-1);
+}
+
+.rail-row-lane-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The name keeps room beside a lane label in a narrow list. */
+.rail-row.nested .rail-name {
+  min-width: 56px;
 }
 
 .rail-swatch {

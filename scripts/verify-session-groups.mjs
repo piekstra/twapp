@@ -203,6 +203,17 @@ try {
     ]);
     assert.equal((await calls('hub_set_lane')).length, 0, 'it keeps its own lane');
 
+    // Let go in the 1px gap between two rows of its group, a nested row stays in it.
+    const reordersBefore = (await calls('hub_reorder')).length;
+    const gapAbove = await rowNamed(rail, 'Check the export job').boundingBox();
+    const from = await rowNamed(rail, 'Fix the redirect URI').boundingBox();
+    await page.mouse.move(from.x + 60, from.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 60, Math.floor(gapAbove.y) - 1, { steps: 8 });
+    await page.mouse.up();
+    assert.equal((await calls('hub_reorder')).length, reordersBefore, 'no move');
+    assert.equal((await calls('hub_ungroup')).length, 0, 'still in its group');
+
     // From outside, a drop on a row listed under its starter lands where a
     // drop on the starter would: just above it, in its lane.
     await rowNamed(rail, 'Docs refresh').dragTo(rowNamed(rail, 'Check the export job'));
@@ -229,6 +240,16 @@ try {
     assert.deepEqual((await lanes(rail)).parked, ['Check the export job']);
     results.push({ theme, layout: 'split' });
     await page.close();
+
+    // In the narrowest full rail a nested row's name keeps room beside its lane label.
+    const narrow = await open(theme, { version: 2, mode: 'split', railWidth: 200, collapsedLanes: [], hideStoppedLanes: [] });
+    const thin = narrow.locator('.rail-rail');
+    await thin.locator('.rail-row').first().waitFor();
+    const nameWidths = await thin.locator('.rail-row.nested .rail-name').evaluateAll(els => els.map(e => e.getBoundingClientRect().width));
+    assert.ok(nameWidths.every(w => w >= 50), `nested names ${nameWidths.map(Math.round).join(', ')}px wide`);
+    assert.deepEqual(await overflowOf(thin), [], 'nothing in the narrow rail runs past it');
+    await narrow.screenshot({ path: path.join(dir, `groups-rail-200-${theme}.png`), clip: { x: 0, y: 0, width: 300, height: 700 } });
+    await narrow.close();
   }
 } finally {
   await browser.close();
