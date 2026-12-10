@@ -210,6 +210,9 @@ pub struct SessionView {
     pub archive_note: Option<String>,
     /// Set for a quick task, with its done mark once the agent set one.
     pub quick_task: Option<crate::cli::quick::QuickTask>,
+    /// The key of the session whose agent started this one, which the list
+    /// shows it under.
+    pub started_by: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -587,6 +590,7 @@ impl HubSession {
             ticket: linked.as_ref().map(|t| TicketBrief { title: t.title.clone(), status: t.status.clone(), url: t.url.clone() }),
             epic: linked.and_then(|t| t.epic),
             forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
+            started_by: data.as_ref().and_then(|d| d.started_by.clone()),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
             archive_note: crate::cli::archive::load(Path::new(&self.key)).map(|a| a.note.unwrap_or_default()),
@@ -3343,6 +3347,14 @@ pub async fn hub_reopen_task(key: String) -> Result<(), String> {
 #[tauri::command]
 pub fn hub_keep_task(key: String) -> Result<(), String> {
     crate::cli::quick::undo(Path::new(&key))?;
+    require_hub()?.emit_changed();
+    Ok(())
+}
+
+/// List a session in its own lane instead of under the session that started it.
+#[tauri::command]
+pub fn hub_ungroup(key: String) -> Result<(), String> {
+    crate::cli::session::ungroup(Path::new(&key))?;
     require_hub()?.emit_changed();
     Ok(())
 }

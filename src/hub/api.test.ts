@@ -136,4 +136,19 @@ describe("effortsOf", () => {
     expect(efforts.has("b")).toBe(false);
     expect(efforts.get("d")).toBe("Checkout revamp");
   });
+
+  it("puts a session with the one that started it, under that session's effort or name", () => {
+    const list = [
+      session({ key: "/w/cutover", name: "Bank cutover" }),
+      session({ key: "/w/fix", name: "Fix redirect", started_by: "/w/cutover" }),
+      session({ key: "/w/migrate", name: "Run migrations", started_by: "/w/fix" }),
+      session({ key: "/w/plan", name: "Plan", effort: { name: "Q3 launch", source: "user" } }),
+      session({ key: "/w/task", name: "Task", started_by: "/w/plan" }),
+      session({ key: "/w/orphan", name: "Orphan", started_by: "/w/closed" }),
+    ];
+    const efforts = effortsOf(list);
+    expect(["/w/cutover", "/w/fix", "/w/migrate"].map((k) => efforts.get(k))).toEqual(["Bank cutover", "Bank cutover", "Bank cutover"]);
+    expect(efforts.get("/w/task")).toBe("Q3 launch");
+    expect(efforts.has("/w/orphan")).toBe(false);
+  });
 });

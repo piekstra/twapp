@@ -197,6 +197,8 @@ export interface SessionView {
   epic?: string | null;
   /** The session id this one was forked from. */
   forked_from?: string | null;
+  /** The key of the session whose agent started this one; the list shows it under that session. */
+  started_by?: string | null;
   /** What the main tab's last start did: resumed a conversation or began one. */
   launch_kind?: "resume" | "new" | null;
   /** The running agent lacks the current twapp session instructions. */
@@ -406,6 +408,7 @@ export const hubApi = {
   reopenTask: (key: string) => invoke("hub_reopen_task", { key }),
   /** Clear a quick task's done mark, so it stays in the window. */
   keepTask: (key: string) => invoke("hub_keep_task", { key }),
+  ungroup: (key: string) => invoke("hub_ungroup", { key }),
   unarchive: (directory: string) => invoke("unarchive_session", { directory }),
   setEffort: (key: string, name: string | null) => invoke("hub_set_effort", { key, name }),
   findEfforts: () => invoke<number>("hub_find_efforts"),
@@ -500,7 +503,8 @@ export function sinceLabel(iso: string, now = Date.now()): string {
 /**
  * The effort each session belongs to: the one the user set, else one "Find
  * related sessions" found, else a group the sessions' own links make (the same
- * epic or ticket, or one forked from the other). A link needs two sessions.
+ * epic or ticket, one forked from or started by the other). A link needs two
+ * sessions.
  */
 export function effortsOf(sessions: SessionView[]): Map<string, string> {
   const result = new Map<string, string>();
@@ -514,6 +518,7 @@ export function effortsOf(sessions: SessionView[]): Map<string, string> {
   };
   const join = (a: string, b: string) => parent.set(find(a), find(b));
   const byId = new Map(sessions.filter((s) => s.session_id).map((s) => [s.session_id!, s]));
+  const byKey = new Map(sessions.map((s) => [s.key, s]));
   const label = new Map<string, string>();
   const seen = new Map<string, string>();
   for (const s of loose) {
@@ -527,8 +532,8 @@ export function effortsOf(sessions: SessionView[]): Map<string, string> {
         label.set(other, value);
       } else seen.set(id, s.key);
     }
-    const from = s.forked_from ? byId.get(s.forked_from) : undefined;
-    if (from) {
+    for (const from of [s.forked_from ? byId.get(s.forked_from) : undefined, s.started_by ? byKey.get(s.started_by) : undefined]) {
+      if (!from || from.key === s.key) continue;
       const name = result.get(from.key);
       if (name) result.set(s.key, name);
       else if (parent.has(from.key)) {

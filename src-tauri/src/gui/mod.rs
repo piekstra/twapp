@@ -174,6 +174,7 @@ pub fn run(args: GuiArgs) {
             hub::hub_close,
             hub::hub_reopen_task,
             hub::hub_keep_task,
+            hub::hub_ungroup,
             hub::hub_summarize,
             hub::hub_triage,
             hub::hub_usage,

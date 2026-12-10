@@ -1,0 +1,440 @@
+{
+  "sessions": [
+    {
+      "key": "/work/cutover",
+      "name": "Bank cutover for the partner sandbox",
+      "provider": "claude",
+      "color": "#ffe0e0",
+      "session_id": "cutover-id",
+      "ticket_key": "PROJ-12",
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "your_turn",
+        "since": "2026-11-03T11:58:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "priority",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      }
+    },
+    {
+      "key": "/work/quick-tasks/redirect",
+      "name": "Fix the redirect URI",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "redirect-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "your_turn",
+        "since": "2026-11-03T11:56:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "priority",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [
+        {
+          "id": "f1",
+          "kind": "followup",
+          "title": "Tidy the old callback table",
+          "status": "open",
+          "created_at": "2026-11-03T11:54:00Z"
+        }
+      ],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/cutover",
+      "quick_task": {
+        "done": {
+          "at": "2026-11-03T11:55:00Z",
+          "in_turn": true,
+          "summary": "Fixed it."
+        }
+      }
+    },
+    {
+      "key": "/work/release",
+      "name": "Release build",
+      "provider": "claude",
+      "color": "#e0ffe0",
+      "session_id": "release-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "working",
+        "since": "2026-11-03T11:50:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "priority",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      }
+    },
+    {
+      "key": "/work/reader",
+      "name": "Reader scan across every repository",
+      "provider": "claude",
+      "color": "#fff0d0",
+      "session_id": "reader-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "your_turn",
+        "since": "2026-11-03T10:00:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "background",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      }
+    },
+    {
+      "key": "/work/quick-tasks/migrations",
+      "name": "Run the payout migrations with a deliberately long session name",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "migrations-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "working",
+        "since": "2026-11-03T11:59:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "background",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/cutover",
+      "quick_task": {}
+    },
+    {
+      "key": "/work/quick-tasks/export",
+      "name": "Check the export job",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "export-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "needs_approval",
+        "since": "2026-11-03T11:57:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": true,
+      "lane": "parked",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/quick-tasks/redirect",
+      "quick_task": {}
+    },
+    {
+      "key": "/work/reader-notes",
+      "name": "Write up the reader findings",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "reader-notes-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": false,
+          "alive": false
+        }
+      ],
+      "status": {
+        "state": "suspended",
+        "since": "2026-11-03T09:00:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "background",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/reader"
+    },
+    {
+      "key": "/work/docs",
+      "name": "Docs refresh",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "docs-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "your_turn",
+        "since": "2026-11-03T08:00:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "background",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/closed-session"
+    },
+    {
+      "key": "/work/vendor",
+      "name": "Waiting on the vendor",
+      "provider": "claude",
+      "color": "#f0e0ff",
+      "session_id": "vendor-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "your_turn",
+        "since": "2026-11-02T08:00:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "blocked",
+      "blocked_since": "2026-11-01T08:00:00Z",
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      }
+    },
+    {
+      "key": "/work/vendor-reply",
+      "name": "Draft the vendor reply",
+      "provider": "claude",
+      "color": "#e0f0ff",
+      "session_id": "vendor-reply-id",
+      "ticket_key": null,
+      "chrome": false,
+      "override_terminal_theme": false,
+      "tabs": [
+        {
+          "tab": "main",
+          "title": "Claude",
+          "started": true,
+          "alive": true
+        }
+      ],
+      "status": {
+        "state": "working",
+        "since": "2026-11-03T11:30:00Z",
+        "detail": null,
+        "title": null,
+        "last_message": null,
+        "transcript_path": null,
+        "transcript_len": 0,
+        "harness_pid": null
+      },
+      "summary": null,
+      "last_viewed": null,
+      "attention": false,
+      "lane": "priority",
+      "blocked_since": null,
+      "checked_at": null,
+      "blockers": [],
+      "asks": [],
+      "resources": {
+        "rss_kb": 831488,
+        "cpu_tenths": 34,
+        "processes": 9
+      },
+      "started_by": "/work/vendor"
+    }
+  ],
+  "selected": "/work/quick-tasks/redirect",
+  "host_error": null,
+  "completed": []
+}

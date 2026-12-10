@@ -732,6 +732,44 @@ kbd {
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
+/* A session listed under the session that started it: indented, with a
+ * branch from under the starter's state dot to this row's. */
+.rail-row.nested {
+  --branch-x: 22px;
+  --branch-y: 15px;
+  padding-left: 34px;
+}
+
+.rail-switcher .rail-row.nested {
+  --branch-y: 13px;
+}
+
+.rail-row.nested::before,
+.rail-row.nested::after {
+  content: "";
+  position: absolute;
+  left: var(--branch-x);
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+.rail-row.nested::before {
+  top: -1px;
+  bottom: 0;
+  width: 1px;
+}
+
+.rail-row.nested-last::before {
+  bottom: auto;
+  height: calc(var(--branch-y) + 1px);
+}
+
+.rail-row.nested::after {
+  top: var(--branch-y);
+  width: 8px;
+  height: 1px;
+}
+
 .rail-swatch {
   width: 3px;
   border-radius: 2px;

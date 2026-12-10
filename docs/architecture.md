@@ -552,6 +552,18 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   listed, a lane with every row hidden says how many are hidden, `⌥⌘↑`/`⌥⌘↓`
   skip hidden rows, and a drag still sends the full order, hidden sessions
   included.
+- **Started sessions.** A session another session's agent started with `twapp
+  work` records that session's key (`started_by` in its session file;
+  `--separate` leaves it out). The list shows it right under that starter,
+  indented with a branch line, whatever its own lane, so one effort reads in
+  one place: `laneRows` in `src/hub/railFilter.ts` follows `started_by` up to
+  the top-most starter the list shows and nests every session below it one
+  level deep, in the user's order. A session whose starter is hidden or not in
+  the window, or whose starters loop, is listed in its own lane. Nested rows
+  fold with their starter's lane, count there and take the `⌘` numbers of
+  where they show; a drop on one lands as a drop on its starter. Whether a
+  nested row is hidden as stopped follows its own lane. **Show on its own** in
+  a nested row's menu, or `twapp ungroup`, clears `started_by`.
 - **Thin bar.** Each sidebar collapses to a strip a few pixels wide with one
   tick per session, colored by what the session needs; a tick selects its
   session and hovering the strip shows the full sidebar over the terminal.
@@ -632,7 +644,7 @@ Keyboard:
 
 | Shortcut | Action |
 |---|---|
-| `⌘1` to `⌘9` | Select the session at that position among the rows showing (folded lanes and hidden stopped sessions are skipped). |
+| `⌘1` to `⌘9` | Select the session at that position among the rows showing, top to bottom (folded lanes and hidden stopped sessions are skipped). |
 | `⌘J` | Jump to the next session that needs attention. |
 | `⌘[` | Back to the session viewed before this one; again to return. The panel footer shows the same, at the left of the version. |
 | `⌘K` | Command palette: switch to or open any known session, new session, fork, settings. |
@@ -650,7 +662,8 @@ so a session's `⌘` number does not change with its state, except in a lane
 hiding its stopped sessions: a row that leaves or rejoins the list there
 shifts the numbers after it. Sessions sit in
 one of four lanes the user assigns (`priority`, `background`, `blocked`, `parked`); every
-view lists them lane by lane, keeping the user's order within each. A new
+view lists them lane by lane, keeping the user's order within each, with
+started sessions under their starters. A new
 session starts at the top of its lane. The backend
 holds one order across all sessions and the frontend groups it, so a drag sends
 the new full order and, when the row changed lanes, the new lane.
@@ -688,8 +701,9 @@ A session's effort comes from, in order: the user (`hub.json`, source
 ticket, epic, main effort and headline to one metered small-model call and
 stores the groups it names (source `auto`, replaced on the next run, never
 over a `user` effort); and links the frontend computes on every render, which
-join sessions sharing an epic or a ticket, or a fork and its parent. A link
-needs two sessions to make a group.
+join sessions sharing an epic or a ticket, a fork and its parent, or a session
+and the one that started it (`started_by`). A link needs two sessions to make
+a group; a forked or started session whose parent has an effort takes it.
 
 ## Session context
 

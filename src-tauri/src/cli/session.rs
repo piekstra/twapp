@@ -97,6 +97,10 @@ pub struct SessionData {
     /// is done (`cli::quick`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_task: Option<super::quick::QuickTask>,
+    /// The session whose agent started this one with `twapp work`, by its
+    /// key (`hub::session_key`). The window lists this session under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
 }
 
 impl SessionData {
@@ -122,6 +126,7 @@ impl SessionData {
             use_chrome: self.use_chrome,
             override_terminal_theme: self.override_terminal_theme,
             quick_task: None,
+            started_by: None,
         }
     }
 
@@ -634,6 +639,17 @@ pub fn write_session(work_dir: &Path, data: &SessionData) -> Result<(), String> 
         .map_err(|e| format!("Failed to write session file: {}", e))
 }
 
+/// Take a session out of the group of the session that started it, so the
+/// window lists it in its own lane. Returns whether it was in one.
+pub fn ungroup(work_dir: &Path) -> Result<bool, String> {
+    let mut data = read_session(work_dir)?;
+    if data.started_by.take().is_none() {
+        return Ok(false);
+    }
+    write_session(work_dir, &data)?;
+    Ok(true)
+}
+
 /// Run startup health checks and bring older sessions up to date.
 /// Called on every `work` and `resume` to ensure the session directory
 /// has everything the current version expects. Each check is idempotent and non-fatal.
@@ -748,6 +764,7 @@ mod tests {
             use_chrome: None,
             override_terminal_theme: None,
             quick_task: None,
+            started_by: None,
         }
     }
 
@@ -812,6 +829,7 @@ mod tests {
             use_chrome: None,
             override_terminal_theme: None,
             quick_task: None,
+            started_by: None,
         };
 
         assert_eq!(
@@ -846,6 +864,7 @@ mod tests {
             use_chrome: None,
             override_terminal_theme: None,
             quick_task: None,
+            started_by: None,
         };
 
         assert!(data.needs_migration(AgentProvider::Codex));
@@ -1177,6 +1196,20 @@ mod visit_sessions_tests {
 #[cfg(test)]
 mod conversation_id_tests {
     use super::*;
+
+    #[test]
+    fn ungroup_takes_a_session_out_of_its_starter_s_group() {
+        let dir = std::env::temp_dir().join(format!("twapp-ungroup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = serde_json::json!({"session_id": "", "name": "x", "color": "", "claude_cwd": "", "created": "2026-01-01T00:00:00Z", "started_by": "/w/parent"});
+        std::fs::write(dir.join(".twapp-session.json"), data.to_string()).unwrap();
+        assert_eq!(read_session(&dir).unwrap().started_by.as_deref(), Some("/w/parent"));
+        assert_eq!(ungroup(&dir), Ok(true));
+        assert_eq!(read_session(&dir).unwrap().started_by, None);
+        let raw = std::fs::read_to_string(dir.join(".twapp-session.json")).unwrap();
+        assert!(!raw.contains("started_by"), "an unset field is left out of the file");
+        assert_eq!(ungroup(&dir), Ok(false));
+    }
 
     #[test]
     fn a_session_file_with_a_crafted_conversation_id_is_refused() {

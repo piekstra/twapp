@@ -1,8 +1,8 @@
 import { askSummary } from "./AskList";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
-import { hiddenFromList } from "./railFilter";
-import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
+import { hiddenFromList, laneRows, type ListRow } from "./railFilter";
+import { LANES, STATE_LABELS, effortsOf, headlineOf, hubApi, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { keptOpenBy } from "./quickTask";
 
@@ -90,6 +90,7 @@ export default function SessionRail({
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ key: string | null; lane: Lane } | null>(null);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const needing = sessions.filter((s) => s.attention);
   const compact = variant === "switcher";
 
@@ -104,19 +105,30 @@ export default function SessionRail({
     };
   }, [menu]);
 
+  // Keep the menu inside the window: a row near the bottom or the right edge
+  // would open it partly off screen.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el || !menu) return;
+    const box = el.getBoundingClientRect();
+    el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - box.width - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - box.height - 4))}px`;
+  }, [menu]);
+
   const lanes = LANES.map(({ lane, label }) => ({
     lane,
     label,
     sessions: sessions.filter((s) => (s.lane ?? "background") === lane),
   }));
-  // Rows shown per lane; drops still place a session among every session in
-  // the lane, hidden ones included, so the saved order keeps them.
-  const shown = (l: (typeof lanes)[number]) => l.sessions.filter((s) => !hiddenFromList(s, hideStoppedLanes, selected));
+  // Rows shown per lane, a session another started listed under it; drops
+  // still place a session among every session in its own lane, hidden ones
+  // included, so the saved order keeps them.
+  const rowsByLane = laneRows(sessions, hideStoppedLanes, selected);
   const shortcutIndex = new Map<string, number>();
   let n = 0;
   for (const l of lanes) {
     if (collapsedLanes.includes(l.lane)) continue;
-    for (const s of shown(l)) shortcutIndex.set(s.key, n++);
+    for (const r of rowsByLane.get(l.lane)!) shortcutIndex.set(r.session.key, n++);
   }
 
   const finishDrop = (targetKey: string | null, lane: Lane) => {
@@ -141,7 +153,9 @@ export default function SessionRail({
     onMove(ordered, dragKey, lane);
   };
 
-  const row = (s: SessionView) => {
+  const row = ({ session: s, under }: ListRow) => {
+    // A drop on a row listed under its starter lands on the starter's row.
+    const target = under ? sessions.find((x) => x.key === under.root) ?? s : s;
     const accent = s.color ? (isDark ? getDarkModeAccentColor(s.color) : s.color) : undefined;
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
@@ -151,7 +165,7 @@ export default function SessionRail({
     return (
       <div
         key={s.key}
-        className={`rail-row${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? " drop-target" : ""}`}
+        className={`rail-row${under ? ` nested${under.last ? " nested-last" : ""}` : ""}${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? " drop-target" : ""}`}
         onClick={() => onSelect(s.key)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -162,12 +176,12 @@ export default function SessionRail({
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          setDrop({ key: s.key, lane: s.lane ?? "background" });
+          setDrop({ key: target.key, lane: target.lane ?? "background" });
         }}
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          finishDrop(s.key, s.lane ?? "background");
+          finishDrop(target.key, target.lane ?? "background");
           setDragKey(null);
           setDrop(null);
         }}
@@ -262,13 +276,13 @@ export default function SessionRail({
           {sessions.length > 0 &&
             lanes.map((l) => {
               const collapsed = collapsedLanes.includes(l.lane);
-              const needs = l.sessions.filter((s) => s.attention).length;
-              const rows = shown(l);
+              const rows = rowsByLane.get(l.lane)!;
+              const needs = rows.filter((r) => r.session.attention).length;
               const stopped = l.sessions.filter((s) => s.status.state === "suspended").length;
               // What a click would hide: the selected session and any needing the user stay.
               const wouldHide = l.sessions.filter((s) => hiddenFromList(s, [l.lane], selected)).length;
               const hiding = hideStoppedLanes.includes(l.lane);
-              const hidden = l.sessions.length - rows.length;
+              const hidden = l.sessions.filter((s) => hiddenFromList(s, hideStoppedLanes, selected)).length;
               return (
                 <div
                   key={l.lane}
@@ -313,8 +327,8 @@ export default function SessionRail({
                   )}
                   </div>
                   {!collapsed && rows.map(row)}
-                  {!collapsed && l.sessions.length === 0 && <div className="lane-empty">Drag a session here</div>}
-                  {!collapsed && l.sessions.length > 0 && rows.length === 0 && (
+                  {!collapsed && rows.length === 0 && hidden === 0 && <div className="lane-empty">Drag a session here</div>}
+                  {!collapsed && rows.length === 0 && hidden > 0 && (
                     <div className="lane-empty">
                       {hidden} stopped session{hidden === 1 ? "" : "s"} hidden
                     </div>
@@ -327,7 +341,7 @@ export default function SessionRail({
       )}
 
       {menu && (
-        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+        <div ref={menuRef} className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           <div className="menu-label">Move to</div>
           {LANES.map(({ lane, label }) => {
             const current = sessions.find((s) => s.key === menu.key)?.lane === lane;
@@ -345,6 +359,23 @@ export default function SessionRail({
               </button>
             );
           })}
+          {sessions.find((s) => s.key === menu.key)?.started_by && (
+            <>
+              <div className="menu-separator" />
+              <button
+                className="menu-item"
+                onClick={() => {
+                  hubApi.ungroup(menu.key).catch(console.error);
+                  setMenu(null);
+                }}
+              >
+                <span className="menu-item-text">
+                  Show on its own
+                  <span className="menu-item-hint">Not under the session that started it</span>
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </nav>

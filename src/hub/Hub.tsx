@@ -27,7 +27,7 @@ import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
 import StatusLine from "./StatusLine";
-import { hiddenFromList, listedSessions } from "./railFilter";
+import { listedSessions } from "./railFilter";
 import { clamp, loadLayout, saveLayout, type LayoutMode, type LayoutPrefs } from "./layout";
 import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
@@ -706,8 +706,8 @@ export default function Hub() {
       }
       if ((key === "ArrowUp" || key === "ArrowDown") && e.altKey && sessions.length > 0) {
         e.preventDefault();
-        // Hidden stopped rows are skipped: selecting one would start it.
-        const rows = sessions.filter((s) => !hiddenFromList(s, layout.hideStoppedLanes, selected));
+        // Down the list as shown; hidden stopped rows are skipped: selecting one would start it.
+        const rows = listedSessions(sessions, [], layout.hideStoppedLanes, selected);
         const idx = rows.findIndex((s) => s.key === selected);
         const delta = key === "ArrowDown" ? 1 : -1;
         const from = idx < 0 && delta < 0 ? 0 : idx;
