@@ -563,8 +563,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   lane. Nested rows fold with their starter's lane, count there and take the
   `⌘` numbers and `⌥⌘↑`/`⌥⌘↓` steps of where they show. A drop from outside
   the group on a nested row lands as a drop on its starter. Within the group a
-  row reorders before another of its own lane and keeps that lane (nested rows
-  follow lane order), and a starter dropped on its own group stays put. A
+  row moves next to another of its own lane (after it when dragged down, so
+  the group's end can be reached) and keeps that lane; nested rows follow lane
+  order, so a row of another lane is no target, and a starter dropped on its
+  own group stays put (`dropTarget` and `leavesGroup` in the same file). A
   nested row dragged out of its group leaves it. Whether a nested row is
   hidden as stopped, and the lane it returns to, follow its own lane. **Show
   on its own** in a nested row's menu or the command palette, `twapp ungroup`,
