@@ -7,6 +7,7 @@ import { copyText, hubApi } from "./api";
 import { OutputChannel } from "./outputChannel";
 import { nextReattach, type GapRun } from "./reattachBackoff";
 import { pathLinks } from "./terminalLinks";
+import { isImageFile } from "../utils/file";
 
 interface HostedTerminal {
   key: string;
@@ -36,6 +37,8 @@ function isResetMarker(message: unknown): boolean {
 }
 
 type FileOpener = (path: string, directory: string) => void;
+/** An image path the pointer rests on, where it is, or null once it leaves. */
+export type ImageHover = { path: string; directory: string; x: number; y: number } | null;
 
 function id(key: string, tab: string) {
   return `${key}\u0000${tab}`;
@@ -64,6 +67,7 @@ export class TerminalManager {
   private fontSize = 14;
   private copyOnSelect = true;
   private openFile: FileOpener = () => {};
+  private hoverImage: (hover: ImageHover) => void = () => {};
   private resizeObserver: ResizeObserver;
   private fitTimer: ReturnType<typeof setTimeout> | null = null;
   private waitingListeners = new Set<() => void>();
@@ -92,6 +96,10 @@ export class TerminalManager {
 
   setFileOpener(fn: FileOpener) {
     this.openFile = fn;
+  }
+
+  setImageHover(fn: (hover: ImageHover) => void) {
+    this.hoverImage = fn;
   }
 
   setFontFamily(fontFamily: string) {
@@ -194,8 +202,18 @@ export class TerminalManager {
           text: link.text,
           decorations: { pointerCursor: true, underline: true },
           activate: (event, linkText) => {
-            if (event.metaKey) this.openFile(linkText.replace(/:\d+$/, ""), key);
+            if (event.metaKey) {
+              this.hoverImage(null);
+              this.openFile(linkText.replace(/:\d+$/, ""), key);
+            }
           },
+          ...(isImageFile(link.text)
+            ? {
+                hover: (event: MouseEvent, linkText: string) =>
+                  this.hoverImage({ path: linkText, directory: key, x: event.clientX, y: event.clientY }),
+                leave: () => this.hoverImage(null),
+              }
+            : {}),
         }));
         callback(links.length > 0 ? links : undefined);
       },

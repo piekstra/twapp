@@ -4023,6 +4023,14 @@ pub fn hub_measure_disk() -> Result<bool, String> {
     Ok(require_hub()?.measure_disk())
 }
 
+/// The images the session's agent showed in its latest turn that showed any.
+#[tauri::command]
+pub fn hub_turn_images(key: String) -> Result<Option<crate::status::images::TurnImages>, String> {
+    let hub = require_hub()?;
+    let transcript = hub.inner.lock().sessions.iter().find(|s| s.key == key).and_then(|s| s.status.transcript_path.clone());
+    Ok(transcript.and_then(|t| crate::status::images::transcript_turn_images(Path::new(&t))))
+}
+
 #[tauri::command]
 pub fn hub_session_disk() -> Result<DiskReport, String> {
     let hub = require_hub()?;

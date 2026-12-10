@@ -1,8 +1,12 @@
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-/// Relative paths resolve against the session directory they were printed in.
+/// Relative paths resolve against the session directory they were printed
+/// in, and `~/` against the home directory, as agents print paths under it.
 fn resolve_path(path: &str, directory: Option<&str>) -> std::path::PathBuf {
+    if let (Some(rest), Some(home)) = (path.strip_prefix("~/"), dirs::home_dir()) {
+        return home.join(rest);
+    }
     let file_path = std::path::Path::new(path);
     if file_path.is_absolute() {
         file_path.to_path_buf()
@@ -228,5 +232,13 @@ mod tests {
         assert_eq!(read_file("letter.pdf".into(), directory), Err(NOT_TEXT.to_string()));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_under_home_resolves_there_and_a_relative_one_in_the_session() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(resolve_path("~/.cache/a.png", Some("/work")), home.join(".cache/a.png"));
+        assert_eq!(resolve_path("out/a.png", Some("/work")), std::path::PathBuf::from("/work/out/a.png"));
+        assert_eq!(resolve_path("/tmp/a.png", Some("/work")), std::path::PathBuf::from("/tmp/a.png"));
     }
 }

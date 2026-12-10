@@ -1,10 +1,10 @@
 const PATH_CHARS = "a-zA-Z0-9_./-";
 const FILE_PATH_REGEX = new RegExp(
-  `(?:^|[\\s"'\`(,])(\\/[${PATH_CHARS}]+\\.[a-zA-Z0-9]+(?::[0-9]+)?|[a-zA-Z0-9_.][${PATH_CHARS}]*\\.[a-zA-Z0-9]+(?::[0-9]+)?)`,
+  `(?:^|[\\s"'\`(,])(~?\\/[${PATH_CHARS}]+\\.[a-zA-Z0-9]+(?::[0-9]+)?|[a-zA-Z0-9_.][${PATH_CHARS}]*\\.[a-zA-Z0-9]+(?::[0-9]+)?)`,
   "g",
 );
 /** A character a path, or its line number, can contain. */
-const IN_PATH = new RegExp(`[:${PATH_CHARS}]`);
+const IN_PATH = new RegExp(`[~:${PATH_CHARS}]`);
 /** How many rows one path may run across. */
 const MAX_ROWS = 8;
 

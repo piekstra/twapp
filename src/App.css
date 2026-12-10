@@ -1973,6 +1973,25 @@ a.file-link {
   user-select: none;
 }
 
+/* A small picture (pixel art a few dozen pixels wide) is shown large and sharp. */
+.file-preview-image img.pixel {
+  width: min(100%, calc(80vh - 80px));
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.file-preview-gallery-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.file-preview-gallery-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .image-zoom-controls {
   position: absolute;
   bottom: 12px;

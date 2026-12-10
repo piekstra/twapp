@@ -556,6 +556,21 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   While the details are collapsed, a status line above the terminal shows the
   session's state, what it needs, and how many other sessions need attention.
 - **Terminal.** The selected session's terminal, with its extra shell tabs.
+  `⌘`-click on a file path previews it; a path may be relative to the
+  session directory or start with `~/`. Resting the pointer on an image path
+  shows its thumbnail, read from the file each time.
+- **Images from the latest turn.** Under the main tab, a strip shows the
+  pictures a Claude session's agent showed in its latest turn that showed
+  any (`status::images`): each `tool_result` image block, read from the
+  transcript's last 8 MiB again whenever it grows (at most every three
+  seconds for the session on screen). A `Read` of an image file shows that
+  file, so a GIF animates; any other tool's image (an MCP tool's render, a
+  screenshot) comes with its bytes. Subagents' images and images the user
+  pasted are left out. A turn is named by the tool call of its first image;
+  closing the strip records that name per session in local storage, so it
+  stays closed until a later turn shows images. A tile opens the preview,
+  which steps through the turn's pictures with `←` and `→`; pictures 256
+  pixels wide or less are drawn large with sharp pixels.
 - **Details.** Summary, restart, fork and close; ticket (link, change, unlink,
   refresh); notes; session settings.
 - **Overview.** A card per hosted session with its full summary and what it

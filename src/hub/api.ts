@@ -367,6 +367,20 @@ export function usageShare(r: UsageReport): string | null {
   return `${pct < 1 ? pct.toFixed(2) : pct.toFixed(1)}%`;
 }
 
+/** An image the agent showed: a file it read, or one with no file (`data`, base64). */
+export interface TurnImage {
+  path: string | null;
+  media_type: string;
+  data: string | null;
+  tool: string;
+}
+
+/** The images of the latest turn that showed any; `turn` names that turn. */
+export interface TurnImages {
+  turn: string;
+  images: TurnImage[];
+}
+
 export const hubApi = {
   snapshot: () => invoke<HubSnapshot>("hub_snapshot"),
   reports: (limit?: number) => invoke<Report[]>("hub_reports", { limit: limit ?? null }),
@@ -422,6 +436,7 @@ export const hubApi = {
   triage: () => invoke<Triage>("hub_triage"),
   usage: (days = 7) => invoke<UsageReport>("hub_usage", { days }),
   sessionDisk: () => invoke<DiskReport>("hub_session_disk"),
+  turnImages: (key: string) => invoke<TurnImages | null>("hub_turn_images", { key }),
   /** False when a measurement is already running. */
   measureDisk: () => invoke<boolean>("hub_measure_disk"),
   outsideAgents: () => invoke<OutsideAgent[]>("hub_outside_agents"),
