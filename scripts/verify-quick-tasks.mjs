@@ -52,10 +52,12 @@ try {
 
     // Each live quick task carries the mark; the one marked done says what happens next.
     const marks = sidebar.locator('.rail-row .quick-mark');
-    assert.equal(await marks.count(), 2);
-    assert.deepEqual(await marks.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))).then(l => l.sort()), ['Quick task', 'Quick task, done']);
+    assert.equal(await marks.count(), 3);
+    assert.deepEqual(await marks.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))).then(l => l.sort()), ['Quick task', 'Quick task, done', 'Quick task, done']);
     const doneRow = sidebar.locator('.rail-row').filter({ hasText: 'Rotate the staging webhook secret' });
     assert.equal(await doneRow.locator('.rail-done-note').textContent(), 'Done, archived when you leave it');
+    const heldRow = sidebar.locator('.rail-row').filter({ hasText: 'Old investigation' });
+    assert.equal(await heldRow.locator('.rail-done-note').textContent(), 'Done, kept open by 2 follow-ups');
 
     // The selected done task's panel shows the summary and offers to keep it.
     const quickState = page.locator('.quick-state.done');
@@ -96,15 +98,22 @@ try {
       return [...el.querySelectorAll('.rail-row, .done-row, .done-actions, .done-summary, .quick-mark')]
         .filter(e => e.getBoundingClientRect().right > box.right + 1).map(e => e.className);
     });
-    const panelOverflow = await page.locator('.quick-state').evaluate(el => {
+    const quickStateOverflow = () => page.locator('.quick-state').evaluate(el => {
       const box = el.parentElement.getBoundingClientRect();
       return [...el.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > box.right + 1).map(e => e.className);
     });
+    const panelOverflow = await quickStateOverflow();
     assert.deepEqual(overflow, [], 'nothing in the sidebar runs past it');
     assert.deepEqual(panelOverflow, [], 'nothing in the quick task state runs past the panel');
     await page.screenshot({ path: path.join(dir, `quick-${theme}-${width}.png`) });
     await sidebar.evaluate(el => { el.querySelector('.rail-list').scrollTop = 0; });
     await page.screenshot({ path: path.join(dir, `quick-list-${theme}-${width}.png`) });
+
+    // A done task with open follow-ups says in its panel that they hold it.
+    await heldRow.click();
+    await quickState.filter({ hasText: 'Kept open by 2 follow-ups until handled, then archived once you leave it, and listed under Done.' }).waitFor();
+    assert.deepEqual(await quickStateOverflow(), [], 'nothing in the held task state runs past the panel');
+    await page.screenshot({ path: path.join(dir, `quick-held-${theme}-${width}.png`) });
 
     await first.getByRole('button', { name: 'Reopen' }).click();
     await page.waitForFunction(() => window.__calls.some(c => c.cmd === 'hub_reopen_task'));
@@ -137,7 +146,7 @@ try {
     assert.equal(created.name, 'help Lee');
     assert.equal(created.quick, true);
     assert.equal(created.brief, 'Lee needs the two payout migrations run in uat: https://example.slack.com/archives/C1/p1');
-    results.push({ theme, width, marks: 2, done: 3, overflow: overflow.length + panelOverflow.length });
+    results.push({ theme, width, marks: 3, done: 3, overflow: overflow.length + panelOverflow.length });
     await page.close();
   }
 } finally {

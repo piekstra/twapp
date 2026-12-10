@@ -9,6 +9,7 @@ import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
 import { PLAIN_INPUT } from "../utils/plainInput";
+import { keptOpenBy } from "./quickTask";
 
 export const SESSION_COLORS = [
   { hex: "#ffe0e0", name: "Rose" },
@@ -147,6 +148,7 @@ export default function SessionPanel({
   useEffect(() => {
     setKeepError(null);
   }, [directory]);
+  const keptBy = keptOpenBy(session);
   // Keep it is the one way to stop a done task being archived, so a failure
   // shows, and focus stays in the block the button leaves.
   const keepTask = () => {
@@ -552,7 +554,9 @@ export default function SessionPanel({
               <span className="quick-badge">{session.quick_task.done ? "Quick task, done" : "Quick task"}</span>
               <span className="quick-state-hint">
                 {session.quick_task.done
-                  ? `Marked done ${sinceLabel(session.quick_task.done.at, now)} ago. It is archived once you leave it, and listed under Done.`
+                  ? `Marked done ${sinceLabel(session.quick_task.done.at, now)} ago. ${
+                      keptBy ? `Kept open by ${keptBy} until handled, then` : "It is"
+                    } archived once you leave it, and listed under Done.`
                   : "Archives itself when its agent finishes the work, then shows under Done in the sidebar."}
               </span>
             </div>

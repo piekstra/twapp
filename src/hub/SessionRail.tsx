@@ -4,6 +4,7 @@ import { getDarkModeAccentColor } from "../color";
 import { hiddenFromList } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
+import { keptOpenBy } from "./quickTask";
 
 export function StateDot({ session }: { session: SessionView }) {
   const state = session.status.state;
@@ -146,6 +147,7 @@ export default function SessionRail({
     const headline = headlineOf(s);
     const blocked = blockedLabel(s, now);
     const shortcut = shortcutIndex.get(s.key);
+    const keptBy = keptOpenBy(s);
     return (
       <div
         key={s.key}
@@ -202,7 +204,7 @@ export default function SessionRail({
               {effortMap(sessions).get(s.key) && <span className="rail-effort">{effortMap(sessions).get(s.key)}</span>}
             </div>
           )}
-          {s.quick_task?.done && <div className="rail-done-note">Done, archived when you leave it</div>}
+          {s.quick_task?.done && <div className="rail-done-note">{keptBy ? `Done, kept open by ${keptBy}` : "Done, archived when you leave it"}</div>}
           {headline && <div className={`rail-headline${compact ? " one-line" : ""}`}>{headline}</div>}
         </div>
       </div>
