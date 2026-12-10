@@ -158,13 +158,18 @@ export default function SessionRail({
 
   const groupOf = groupsOf(rowsByLane);
   const dropOn = (s: SessionView): Drop | null => (dragKey ? dropTarget(rowsByLane, sessions, dragKey, s.key) : null);
-  // A nested row let go in the 1px gap between two rows meant to land among
-  // them, not to leave its group for the lane's end.
-  const strayDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  // A nested row let go in the 1px gap between two rows of its own group
+  // meant to land among them, not to leave the group for the lane's end.
+  const strayDrop = (e: React.DragEvent<HTMLDivElement>, lane: Lane) => {
     if (!dragKey || !leavesGroup(rowsByLane, dragKey, null)) return false;
-    const rows = e.currentTarget.querySelectorAll(":scope > .rail-row");
-    const last = rows[rows.length - 1];
-    return !!last && e.clientY < last.getBoundingClientRect().bottom;
+    const group = groupOf.get(dragKey);
+    const els = rowsByLane
+      .get(lane)!
+      .filter((r) => groupOf.get(r.session.key) === group)
+      .map((r) => e.currentTarget.querySelector(`:scope > .rail-row[data-key="${CSS.escape(r.session.key)}"]`))
+      .filter((el): el is Element => !!el);
+    if (els.length === 0) return false;
+    return e.clientY >= els[0].getBoundingClientRect().top && e.clientY <= els[els.length - 1].getBoundingClientRect().bottom;
   };
   // A nested row dragged out of its group leaves it, so it shows where it
   // was dropped.
@@ -187,6 +192,7 @@ export default function SessionRail({
     return (
       <div
         key={s.key}
+        data-key={s.key}
         className={`rail-row${under ? ` nested${under.last ? " nested-last" : ""}` : ""}${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? (drop.after ? " drop-target drop-after" : " drop-target") : ""}`}
         onClick={() => onSelect(s.key)}
         onContextMenu={(e) => {
@@ -325,11 +331,11 @@ export default function SessionRail({
                   className={`lane lane-${l.lane}${drop && drop.key === null && drop.lane === l.lane ? " drop-target" : ""}`}
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setDrop(strayDrop(e) ? null : { key: null, lane: l.lane });
+                    setDrop(strayDrop(e, l.lane) ? null : { key: null, lane: l.lane });
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    if (!strayDrop(e)) dropAt(null, l.lane);
+                    if (!strayDrop(e, l.lane)) dropAt(null, l.lane);
                     setDragKey(null);
                     setDrop(null);
                   }}

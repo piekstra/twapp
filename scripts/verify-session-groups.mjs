@@ -238,6 +238,12 @@ try {
     await page.waitForFunction(() => window.__calls.filter(c => c.cmd === 'hub_ungroup').length === 2);
     assert.deepEqual((await calls('hub_ungroup')).at(-1), { key: '/work/quick-tasks/export' });
     assert.deepEqual((await lanes(rail)).parked, ['Check the export job']);
+
+    // A nested row dropped on another lane's header leaves its group for that lane's end.
+    await rowNamed(rail, 'Run the payout migrations with a deliberately long session name').dragTo(rail.locator('.lane-blocked .lane-head'));
+    assert.deepEqual((await calls('hub_ungroup')).at(-1), { key: '/work/quick-tasks/migrations' });
+    assert.deepEqual((await calls('hub_set_lane')).at(-1), { key: '/work/quick-tasks/migrations', lane: 'blocked' });
+    assert.equal((await lanes(rail)).blocked.at(-1), 'Run the payout migrations with a deliberately long session name');
     results.push({ theme, layout: 'split' });
     await page.close();
 
