@@ -778,7 +778,10 @@ kbd {
 .rail-row-lane {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-2);
 }
 
 .rail-swatch {

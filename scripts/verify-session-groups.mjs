@@ -174,8 +174,8 @@ try {
 
     // Screen readers hear which session a nested row is listed under,
     // and a nested row in another lane than its starter's names its own.
-    assert.deepEqual(await rowNamed(rail, 'Check the export job').locator('.sr-only').allTextContents(), [', listed under Bank cutover for the partner sandbox', ', in Parked']);
-    assert.equal(await rowNamed(rail, 'Check the export job').locator('.rail-row-lane').getAttribute('title'), 'In Parked');
+    assert.equal(await rowNamed(rail, 'Check the export job').locator('.sr-only').first().textContent(), ', listed under Bank cutover for the partner sandbox');
+    assert.equal(await rowNamed(rail, 'Check the export job').locator('.rail-row-lane').textContent(), ', in Parked');
     assert.equal(await rowNamed(rail, 'Fix the redirect URI').locator('.rail-row-lane').count(), 0, 'same lane as its starter');
     const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter(c => c.cmd === cmd).map(c => c.args), cmd);
 

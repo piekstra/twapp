@@ -214,9 +214,10 @@ export default function SessionRail({
             <span className="rail-name">{s.name}</span>
             {starter && <span className="sr-only">, listed under {starter.name}</span>}
             {ownLane && (
-              <span className="rail-row-lane" title={`In ${ownLane.label}`}>
+              <span className="rail-row-lane">
                 <span className={`lane-dot lane-dot-${ownLane.lane}`} aria-hidden="true" />
-                <span className="sr-only">, in {ownLane.label}</span>
+                <span className="sr-only">, in </span>
+                {ownLane.label}
               </span>
             )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
