@@ -79,9 +79,10 @@ export interface Drop {
  * Where dragging the session `dragKey` onto the row of `overKey` lands, or
  * null when that row is no target. Within the dragged session's own group it
  * goes next to a row of the same lane, after it when dragged down so the
- * group's end can be reached, and keeps its lane; nested rows follow lane
- * order, so a row of another lane is no target, nor is a starter's own group.
- * From outside, a drop on a group lands before its starter.
+ * group's end can be reached, or just after its starter when dropped on it,
+ * and keeps its lane; nested rows follow lane order, so a row of another lane
+ * is no target, nor is a starter's own group. From outside, a drop on a group
+ * lands before its starter.
  */
 export function dropTarget(rows: Map<Lane, ListRow[]>, sessions: SessionView[], dragKey: string, overKey: string): Drop | null {
   const groups = groupsOf(rows);
@@ -90,7 +91,7 @@ export function dropTarget(rows: Map<Lane, ListRow[]>, sessions: SessionView[], 
   if ((groups.get(dragKey) ?? dragKey) !== group) return { key: group, lane: laneOf(group), after: false };
   if (dragKey === group || dragKey === overKey || laneOf(overKey) !== laneOf(dragKey)) return null;
   const order = [...rows.values()].flat().map((r) => r.session.key);
-  return { key: overKey, lane: laneOf(dragKey), after: order.indexOf(dragKey) < order.indexOf(overKey) };
+  return { key: overKey, lane: laneOf(dragKey), after: overKey === group || order.indexOf(dragKey) < order.indexOf(overKey) };
 }
 
 /** Whether a drop takes a nested row out of its group: onto a lane's empty

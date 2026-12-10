@@ -110,6 +110,8 @@ describe("drops", () => {
   it("reorders within a group by lane, after the row when dragged down", () => {
     expect(dropTarget(rows, list, "/a", "/b")).toEqual({ key: "/b", lane: "priority", after: true });
     expect(dropTarget(rows, list, "/b", "/a")).toEqual({ key: "/a", lane: "priority", after: false });
+    // On its own starter it lands just after it, where it shows.
+    expect(dropTarget(rows, list, "/b", "/root")).toEqual({ key: "/root", lane: "priority", after: true });
     expect(dropTarget(rows, list, "/c", "/a")).toBeNull();
     expect(dropTarget(rows, list, "/root", "/b")).toBeNull();
     expect(dropTarget(rows, list, "/a", "/a")).toBeNull();
