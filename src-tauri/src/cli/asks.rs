@@ -91,12 +91,12 @@ pub struct Ask {
     /// `slack:<user id> <permalink of the reply>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// When a `wait` started waiting on it, so an answer given in Slack is
-    /// left to that wait for a moment before the window sends it.
+    /// The process id of a `wait` on it, so an answer given in Slack is left
+    /// to that wait for a moment while it runs before the window sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waited_at: Option<String>,
-    /// When a `wait` gave the session the outcome, so the window does not
-    /// send it again.
+    pub waiter: Option<u32>,
+    /// When a `wait` gave the session the outcome (printed it), so the window
+    /// does not send it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<String>,
 }
@@ -104,6 +104,13 @@ pub struct Ask {
 impl Ask {
     pub fn is_open(&self) -> bool {
         self.status == AskStatus::Open
+    }
+
+    /// Whether a `wait` on it still runs.
+    pub fn waited_on(&self) -> bool {
+        // SAFETY: kill(2) with signal 0 only checks that the process exists;
+        // it takes plain integers and touches no memory.
+        self.waiter.and_then(|pid| i32::try_from(pid).ok()).is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
     }
 
     pub fn close(&mut self, status: AskStatus, answer: Option<&str>, by: &str) {
@@ -170,6 +177,25 @@ pub fn load_for_update(dir: &Path) -> Result<Vec<Ask>, String> {
     }
 }
 
+/// Run `change` holding the lock every write of an asks file takes. The
+/// window, the Slack engine, the agent's commands and a `wait` all write a
+/// session's asks, so a read, change and save must not interleave with
+/// another, or one would save over the other's change.
+pub fn with_lock<T>(change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    use std::os::unix::io::AsRawFd;
+    let path = dirs::home_dir().unwrap_or_default().join(".local/state/twapp/asks.lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("opening {}: {}", path.display(), e))?;
+    // SAFETY: flock(2) takes the descriptor of a file held open here and a
+    // flag; the lock goes when `lock` is closed at the end of this function.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!("locking {}: {}", path.display(), std::io::Error::last_os_error()));
+    }
+    change()
+}
+
 pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(asks).map_err(|e| e.to_string())?;
     super::fsutil::write_atomic(&path_in(dir), json).map_err(|e| e.to_string())
@@ -196,6 +222,10 @@ fn clean(text: &str) -> String {
 /// agent repeating its list does not add the same item twice. Returns the
 /// ask and whether it is new.
 pub fn add(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(Ask, bool), String> {
+    with_lock(|| add_locked(dir, kind, title, fields))
+}
+
+fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(Ask, bool), String> {
     let title = clean(title);
     if title.is_empty() {
         return Err(format!("a {} needs a title", kind.noun()));
@@ -243,7 +273,7 @@ pub fn add(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(As
                 answer: None,
                 closed_by: None,
                 source: None,
-                waited_at: None,
+                waiter: None,
                 delivered_at: None,
             };
             asks.push(ask.clone());
@@ -256,6 +286,10 @@ pub fn add(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(As
 
 /// Change one ask by id or unique id prefix, re-reading the file first.
 pub fn update(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(), String>) -> Result<Ask, String> {
+    with_lock(|| update_locked(dir, id, change))
+}
+
+fn update_locked(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(), String>) -> Result<Ask, String> {
     let mut asks = load_for_update(dir)?;
     let matches: Vec<usize> = asks.iter().enumerate().filter(|(_, a)| a.id.starts_with(id)).map(|(i, _)| i).collect();
     let index = match matches.as_slice() {
@@ -273,38 +307,60 @@ pub fn update(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(), 
 const WAIT_POLL: Duration = Duration::from_secs(2);
 
 /// Block until the item is answered, done or dropped, wherever that
-/// happens (the window, Slack, the agent), and return the text the session
-/// would be sent. Marks it delivered, so the window does not send it again.
-pub fn wait(dir: &Path, id: &str, timeout: Option<Duration>) -> Result<String, String> {
-    wait_every(dir, id, timeout, WAIT_POLL)
+/// happens (the window, Slack, the agent), and hand the text the session
+/// would be sent to `give` (which prints it). Marks it delivered only once
+/// `give` succeeded, so the window does not send it again; a wait that
+/// cannot give it leaves the window to send it. Gives up after `timeout`.
+pub fn wait(dir: &Path, id: &str, timeout: Option<Duration>, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
+    wait_every(dir, id, timeout, WAIT_POLL, give)
 }
 
-fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration) -> Result<String, String> {
+fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
     let started = Instant::now();
+    let me = std::process::id();
     let ask = update(dir, id, |a| {
-        a.waited_at = Some(chrono::Utc::now().to_rfc3339());
+        a.waiter = Some(me);
         Ok(())
     })?;
-    loop {
-        let now = load_for_update(dir)?
-            .into_iter()
-            .find(|a| a.id == ask.id)
-            .ok_or_else(|| format!("{} {} was removed", ask.kind.noun(), ask.id))?;
+    // Whatever ends the wait, the item no longer counts on it.
+    let release = |dir: &Path| {
+        let _ = update(dir, &ask.id, |a| {
+            if a.waiter == Some(me) {
+                a.waiter = None;
+            }
+            Ok(())
+        });
+    };
+    let closed = loop {
+        let Some(now) = load_for_update(dir)?.into_iter().find(|a| a.id == ask.id) else {
+            return Err(format!("{} {} was removed", ask.kind.noun(), ask.id));
+        };
         if !now.is_open() {
-            update(dir, &now.id, |a| {
-                a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
-                Ok(())
-            })?;
-            return Ok(now.message());
+            break now;
         }
         if timeout.is_some_and(|t| started.elapsed() >= t) {
+            release(dir);
             return Err(format!("still open: {} {} \"{}\"", now.kind.noun(), now.id, now.title));
         }
         std::thread::sleep(every);
+    };
+    if let Err(e) = give(&closed.message()) {
+        release(dir);
+        return Err(format!("could not give the session the outcome ({}); the window sends it instead", e));
     }
+    update(dir, &closed.id, |a| {
+        a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+        a.waiter = None;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
+    with_lock(|| remove_locked(dir, id))
+}
+
+fn remove_locked(dir: &Path, id: &str) -> Result<(), String> {
     let mut asks = load_for_update(dir)?;
     let before = asks.len();
     asks.retain(|a| !a.id.starts_with(id));
@@ -488,9 +544,13 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             Ok(())
         }
         AskCommands::Wait { id, timeout, dir } => {
-            let text = wait(&resolve_dir(dir.as_deref()), &id, timeout.map(|m| Duration::from_secs(m * 60)))?;
-            println!("{}", text);
-            Ok(())
+            let timeout = timeout_of(timeout)?;
+            wait(&resolve_dir(dir.as_deref()), &id, timeout, |text| {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", text)?;
+                out.flush()
+            })
         }
     })();
     match result {
@@ -500,6 +560,12 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             1
         }
     }
+}
+
+/// `--timeout` in minutes as a duration; a number of minutes too large to
+/// count in seconds is refused rather than wrapped to a short wait.
+fn timeout_of(minutes: Option<u64>) -> Result<Option<Duration>, String> {
+    minutes.map(|m| m.checked_mul(60).map(Duration::from_secs).ok_or_else(|| "--timeout is too large".to_string())).transpose()
 }
 
 fn kind_command(kind: AskKind) -> &'static str {
@@ -571,14 +637,19 @@ mod tests {
             })
             .unwrap();
         });
-        let text = wait_every(&d, &ask.id[..4], Some(Duration::from_secs(10)), Duration::from_millis(20)).unwrap();
+        let mut text = String::new();
+        wait_every(&d, &ask.id[..4], Some(Duration::from_secs(10)), Duration::from_millis(20), |t| {
+            text = t.to_string();
+            Ok(())
+        })
+        .unwrap();
         answer.join().unwrap();
         assert_eq!(
             text,
             "Decision on: Move the tools to the new certificate?\nMy answer: Go now\n\n(From slack:U0OWNER001 https://example.slack.com/archives/C0TEST0001/p1; recorded with `twapp decision`; carry on with it.)"
         );
         let after = load(&d).into_iter().find(|a| a.id == ask.id).unwrap();
-        assert!(after.waited_at.is_some() && after.delivered_at.is_some());
+        assert!(after.waiter.is_none() && after.delivered_at.is_some());
 
         // Closed before the wait starts: it returns at once.
         let (done, _) = add(&d, AskKind::Action, "Install the build", Fields::default()).unwrap();
@@ -587,27 +658,84 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(wait_every(&d, &done.id, None, Duration::from_millis(20)).unwrap(), "Dropped the action: Install the build\nNote: not needed");
+        let mut text = String::new();
+        wait_every(&d, &done.id, None, Duration::from_millis(20), |t| {
+            text = t.to_string();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(text, "Dropped the action: Install the build\nNote: not needed");
+
+        // A wait that cannot print it (its reader is gone) leaves it to the
+        // window: not marked delivered, and no longer waited on.
+        let (lost, _) = add(&d, AskKind::Action, "Install the other build", Fields::default()).unwrap();
+        update(&d, &lost.id, |a| {
+            a.close(AskStatus::Done, None, "user");
+            Ok(())
+        })
+        .unwrap();
+        let err = wait_every(&d, &lost.id, None, Duration::from_millis(20), |_| Err(std::io::ErrorKind::BrokenPipe.into())).unwrap_err();
+        assert!(err.ends_with("the window sends it instead"), "{}", err);
+        let after = load(&d).into_iter().find(|a| a.id == lost.id).unwrap();
+        assert!(after.delivered_at.is_none() && after.waiter.is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wait_timeout_too_large_to_count_is_refused() {
+        assert_eq!(timeout_of(None), Ok(None));
+        assert_eq!(timeout_of(Some(90)), Ok(Some(Duration::from_secs(90 * 60))));
+        assert_eq!(timeout_of(Some(u64::MAX)), Err("--timeout is too large".to_string()));
+    }
+
+    #[test]
+    fn a_wait_counts_only_while_its_process_runs() {
+        let mut ask = Ask {
+            id: "a".into(),
+            kind: AskKind::Decision,
+            title: "t".into(),
+            context: None,
+            options: Vec::new(),
+            command: None,
+            after: None,
+            reference: None,
+            status: AskStatus::Open,
+            created_at: String::new(),
+            updated_at: None,
+            closed_at: None,
+            answer: None,
+            closed_by: None,
+            source: None,
+            waiter: Some(std::process::id()),
+            delivered_at: None,
+        };
+        assert!(ask.waited_on());
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        ask.waiter = Some(pid);
+        assert!(!ask.waited_on(), "a wait whose process ended");
+        ask.waiter = None;
+        assert!(!ask.waited_on());
     }
 
     #[test]
     fn wait_gives_up_after_its_timeout_or_when_the_item_goes() {
         let d = dir();
         let (ask, _) = add(&d, AskKind::Decision, "Which font?", Fields::default()).unwrap();
-        let err = wait_every(&d, &ask.id, Some(Duration::from_millis(50)), Duration::from_millis(10)).unwrap_err();
+        let err = wait_every(&d, &ask.id, Some(Duration::from_millis(50)), Duration::from_millis(10), |_| Ok(())).unwrap_err();
         assert!(err.starts_with("still open: decision"), "{}", err);
-        assert!(load(&d)[0].is_open() && load(&d)[0].delivered_at.is_none());
+        assert!(load(&d)[0].is_open() && load(&d)[0].delivered_at.is_none() && load(&d)[0].waiter.is_none());
 
         let (dir2, id) = (d.clone(), ask.id.clone());
         let gone = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             remove(&dir2, &id).unwrap();
         });
-        let err = wait_every(&d, &ask.id, Some(Duration::from_secs(10)), Duration::from_millis(20)).unwrap_err();
+        let err = wait_every(&d, &ask.id, Some(Duration::from_secs(10)), Duration::from_millis(20), |_| Ok(())).unwrap_err();
         gone.join().unwrap();
         assert!(err.ends_with("was removed"), "{}", err);
-        assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10)).unwrap_err(), "no item nothing");
+        assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10), |_| Ok(())).unwrap_err(), "no item nothing");
         let _ = std::fs::remove_dir_all(&d);
     }
 

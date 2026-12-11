@@ -313,8 +313,8 @@ pub fn permalinks(session: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// How long an answer is left to a session's `wait` before the window sends
-/// it: the wait may have ended without taking it.
+/// How long an answer is left to a session's running `wait` before the
+/// window sends it anyway.
 const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 
 fn waited_out(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -1433,9 +1433,11 @@ impl<S: Slack> Engine<S> {
                 state.posts[index].deliver = None;
                 self.save(state)?;
                 log_line(&self.state_path, &format!("{} {} in {}: the session's wait took the answer", post.kind.noun(), post.ask, post.session));
-            } else if current.as_ref().is_some_and(|a| a.waited_at.is_some() && !waited_out(a, now)) {
-                // A wait reads the file every two seconds: it gets the first
-                // chance, so the session is not told twice.
+            } else if current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
+                // A running wait reads the file every two seconds: it gets
+                // the first chance, so the session is not told twice. Past
+                // `WAIT_FIRST`, or once the wait has ended, the window sends
+                // it: told twice rather than not at all.
             } else if host.waits_for_input(&post.session) {
                 // Taken off the list first: an answer is better sent once
                 // than twice.

@@ -339,13 +339,28 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
-`twapp decision|action|followup wait <id>` marks the item `waited_at`, rereads
-the file every two seconds, and once the item is closed (answered, done or
-dropped, by anyone) marks it `delivered_at` and prints `Ask::message`. An
-agent runs it in the background, so its exit brings the outcome into a
-session that is still working; the window pastes only into a session whose
-turn has ended. The add command says so on stderr for a new decision or
-action.
+Every write of an asks file (`add`, `update`, `remove`) holds
+`~/.local/state/twapp/asks.lock` while it reads, changes and saves, since the
+window, the Slack engine, the agent's commands and a `wait` all write the same
+file.
+
+`twapp decision|action|followup wait <id>` records its process id in the item
+(`waiter`), rereads the file every two seconds, and once the item is closed
+(answered, done or dropped, by anyone) prints `Ask::message` and, only once
+that printed, marks it `delivered_at` and clears `waiter`. An agent runs it in
+the background, so its exit brings the outcome into a session that is still
+working; the window pastes only into a session whose turn has ended. Exit 0
+carries the outcome. It exits 1, leaving the item open, after `--timeout
+<minutes>`, and also when the item is removed, the id is unknown, or the
+outcome could not be printed (the window then sends it). The add command
+names it on stderr for a new decision or action.
+
+The handoff needs the window and the CLI on the same release. They are one
+binary (`~/.config/twapp/bin/twapp` points into the app), so they differ only
+between an install and the window's restart. Meanwhile a window from before
+`wait` ignores `delivered_at` and pastes the answer as well, and its own
+writes drop `waiter` and `delivered_at`, which turns the handoff off for that
+item: the session may be told twice, never not at all.
 
 - **Window.** The panel's For you line counts a session's open items and
   opens them in the session details dialog; the
@@ -428,10 +443,10 @@ in `config.yaml` sets at least one route.
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
   nothing is typed. The session in view and parked sessions count. An
-  answer the session's `wait` took (`delivered_at`) is not sent; one whose
-  item a `wait` started on (`waited_at`) is left to it for `WAIT_FIRST` (10
-  seconds) after it was recorded, then sent as usual, since the wait may
-  have ended. A post
+  answer the session's `wait` took (`delivered_at`) is not sent. One whose
+  `wait` still runs (its `waiter` process exists) is left to it for
+  `WAIT_FIRST` (10 seconds) after it was recorded, then sent as usual; one
+  whose wait has ended is sent at once. A post
   whose route was removed or changed is not read again.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
