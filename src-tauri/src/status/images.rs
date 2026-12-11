@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -21,7 +22,8 @@ use serde_json::Value;
 /// began before it makes the reading wider, up to `MOST_BYTES`.
 const FIRST_BYTES: u64 = 8 * 1024 * 1024;
 const MOST_BYTES: u64 = 512 * 1024 * 1024;
-/// The longest transcript line an image is read from.
+/// The longest transcript line images are listed and read from, far above
+/// what a harness's request can hold.
 const MAX_LINE: u64 = 64 * 1024 * 1024;
 /// Transcripts whose reading is remembered.
 const REMEMBERED: usize = 64;
@@ -166,7 +168,7 @@ fn read_lines(file: &mut File, from: u64, cut: bool, turns: &mut Turns) -> std::
         if line.last() != Some(&b'\n') {
             return Ok(at);
         }
-        if !std::mem::take(&mut skip) {
+        if !std::mem::take(&mut skip) && read as u64 <= MAX_LINE {
             turns.read(at, &line);
         }
         at += read as u64;
@@ -175,6 +177,8 @@ fn read_lines(file: &mut File, from: u64, cut: bool, turns: &mut Turns) -> std::
 
 /// A transcript's reading: the turns in it, up to byte `end`.
 struct Reading {
+    /// The file read, by its inode.
+    file: u64,
     end: u64,
     turns: Turns,
     /// Whether it began as far back as a reading goes.
@@ -191,7 +195,7 @@ impl Reading {
             let end = read_lines(file, start, start > 0, &mut turns)?;
             let widest = start == 0 || window >= MOST_BYTES;
             if widest || turns.whole() {
-                return Ok(Reading { end, turns, widest });
+                return Ok(Reading { file: file.metadata()?.ino(), end, turns, widest });
             }
             window *= 4;
         }
@@ -212,9 +216,11 @@ pub fn turn_images(path: &Path) -> Option<TurnImages> {
     };
     let mut slot = slot.lock();
     let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    // A transcript shorter than what was read of it is another one.
-    let mut reading = match slot.take().filter(|r| r.end <= len) {
+    let metadata = file.metadata().ok()?;
+    let len = metadata.len();
+    // Transcripts only grow: another file in its place, or one shorter than
+    // what was read of it, is read afresh.
+    let mut reading = match slot.take().filter(|r| r.file == metadata.ino() && r.end <= len) {
         Some(mut reading) => {
             reading.end = read_lines(&mut file, reading.end, false, &mut reading.turns).ok()?;
             reading
@@ -364,9 +370,14 @@ mod tests {
         let whole = Reading::first(&mut file, len, len).unwrap();
         assert_eq!(turn_images(&t.0), whole.turns.latest());
 
-        // A shorter file is another transcript.
+        // A shorter file is another transcript, and so is one put in its
+        // place, however long.
         std::fs::write(&t.0, lines[..3].join("\n") + "\n").unwrap();
         assert_eq!(turn_images(&t.0).unwrap().latest, "t0");
+        let other = t.0.with_extension("new");
+        std::fs::write(&other, lines[3..6].join("\n") + "\n" + &lines[..2].join("\n") + "\n").unwrap();
+        std::fs::rename(&other, &t.0).unwrap();
+        assert_eq!(turn_images(&t.0).unwrap().latest, "t1");
     }
 
     #[test]

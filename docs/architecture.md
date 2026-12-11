@@ -567,7 +567,8 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   own records, so not subagents' images, images the user pasted, or the
   copies of requests Claude Code writes to the transcript. The first reading
   takes the transcript's last 8 MiB, and more (up to 512 MiB) when the turn
-  began before them; later ones take only the lines written since. They run
+  began before them; later ones take only the lines written since, unless
+  another file took the transcript's place. They run
   off the main thread as the transcript grows, for the session on screen
   only, one at a time and at most every three seconds (`hub/imageReads.ts`).
   The reply lists the images without their bytes. A `Read` of an image file
