@@ -391,11 +391,42 @@ const STAGED_KEEP: chrono::TimeDelta = chrono::TimeDelta::days(30);
 /// Returns how many items' copies went.
 fn prune_staged(dir: &Path, asks: &[Ask], now: chrono::DateTime<chrono::Utc>) -> usize {
     let Ok(root) = staging_of(dir) else { return 0 };
-    prune_items(&root, |id| {
-        asks.iter().find(|a| a.id == id).is_some_and(|a| {
-            a.is_open() || a.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
-        })
-    })
+    prune_items(&root, |id| asks.iter().find(|a| a.id == id).is_some_and(|a| keeps_copies(a, now)))
+}
+
+/// Whether the item still keeps its copies: open, or closed less than
+/// `STAGED_KEEP` ago.
+fn keeps_copies(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
+    ask.is_open() || ask.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
+}
+
+/// The item directories that items in these sessions still keep, wherever
+/// the copies are, so a session moved since its files were attached keeps
+/// them while its items need them.
+fn kept_copies(sessions: &[PathBuf], now: chrono::DateTime<chrono::Utc>) -> std::collections::HashSet<PathBuf> {
+    let mut kept = std::collections::HashSet::new();
+    for dir in sessions {
+        for ask in load(dir).iter().filter(|a| keeps_copies(a, now)) {
+            kept.extend(ask.attachments.iter().filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)));
+        }
+    }
+    kept
+}
+
+/// Whether the file is a copy made for this item in a session directory
+/// that has since gone (moved or deleted): under another session's staging
+/// directory, in the item's own directory there, with that session's
+/// directory no longer present. Only such copies are taken over when the
+/// item is added again, so an asks file cannot pull in another live
+/// session's files.
+fn moved_copy(path: &str, id: &str) -> bool {
+    let Ok(root) = staging_root() else { return false };
+    let path = Path::new(path);
+    let Some(item) = path.parent() else { return false };
+    let Some(session) = item.parent() else { return false };
+    item.file_name().is_some_and(|n| n == id)
+        && session.parent() == Some(root.as_path())
+        && std::fs::read_to_string(session.join(STAGED_SESSION)).is_ok_and(|d| !Path::new(&d).is_dir())
 }
 
 /// Remove each item directory in a session's staging directory that `keep`
@@ -417,35 +448,51 @@ fn prune_items(root: &Path, keep: impl Fn(&str) -> bool) -> usize {
 
 /// Prune every session's copies, for the window to run at its start and
 /// daily, so copies go even from a session where nothing is added or
-/// removed again. A session whose asks file does not parse is left alone.
-/// One whose directory is gone (deleted, or renamed, which moves its asks
-/// but not its copies) keeps an item's copies for `STAGED_KEEP` after the
-/// item's directory last changed. Returns how many items' copies went.
-pub fn prune_all_staged(now: chrono::DateTime<chrono::Utc>) -> usize {
+/// removed again. `sessions` are the session directories the window knows:
+/// copies an item in any of them still keeps are kept, wherever they are,
+/// so a session moved since keeps its open items' files. A session whose
+/// asks file does not parse is left alone. Otherwise, copies in a session
+/// whose directory is gone (deleted, or moved, which takes its asks but not
+/// its copies) go `STAGED_KEEP` after their item's directory last changed.
+/// Returns how many items' copies went.
+pub fn prune_all_staged(sessions: &[PathBuf], now: chrono::DateTime<chrono::Utc>) -> usize {
     let Ok(root) = staging_root() else { return 0 };
-    let Ok(sessions) = std::fs::read_dir(&root) else { return 0 };
-    prune_sessions(sessions.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()), now)
+    let Ok(entries) = std::fs::read_dir(&root) else { return 0 };
+    let kept = kept_copies(sessions, now);
+    prune_sessions(entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()), &kept, now)
 }
 
-/// `prune_all_staged` over these sessions' staging directories.
-fn prune_sessions(sessions: impl Iterator<Item = PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
+/// `prune_all_staged` over these sessions' staging directories, keeping
+/// the item directories in `kept` whatever else holds. Each session is
+/// pruned under the asks lock, so copies `add` is still making for an item
+/// it has not saved yet are not taken for those of an item that is gone.
+fn prune_sessions(sessions: impl Iterator<Item = PathBuf>, kept: &std::collections::HashSet<PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
     let mut removed = 0;
     for staged in sessions {
+        removed += with_lock(|| Ok(prune_session(&staged, kept, now))).unwrap_or(0);
+    }
+    removed
+}
+
+fn prune_session(staged: &Path, kept: &std::collections::HashSet<PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
+    let removed = {
         let session = std::fs::read_to_string(staged.join(STAGED_SESSION)).ok().map(PathBuf::from).filter(|d| d.is_dir());
-        removed += match session {
+        match session {
             Some(dir) => match load_for_update(&dir) {
-                Ok(asks) if staging_of(&dir).is_ok_and(|s| s == staged) => prune_staged(&dir, &asks, now),
+                Ok(asks) if staging_of(&dir).is_ok_and(|s| s == staged) => {
+                    prune_items(staged, |id| kept.contains(&staged.join(id)) || asks.iter().find(|a| a.id == id).is_some_and(|a| keeps_copies(a, now)))
+                }
                 _ => 0,
             },
-            None => prune_items(&staged, |id| {
+            None => prune_items(staged, |id| {
                 let changed = std::fs::metadata(staged.join(id)).and_then(|m| m.modified()).ok().map(chrono::DateTime::<chrono::Utc>::from);
-                changed.is_some_and(|at| now - at < STAGED_KEEP)
+                kept.contains(&staged.join(id)) || changed.is_some_and(|at| now - at < STAGED_KEEP)
             }),
-        };
-        let left = std::fs::read_dir(&staged).map(|e| e.flatten().filter(|e| e.file_name() != STAGED_SESSION).count()).unwrap_or(1);
-        if left == 0 {
-            let _ = std::fs::remove_dir_all(&staged);
         }
+    };
+    let left = std::fs::read_dir(staged).map(|e| e.flatten().filter(|e| e.file_name() != STAGED_SESSION).count()).unwrap_or(1);
+    if left == 0 {
+        let _ = std::fs::remove_dir_all(staged);
     }
     removed
 }
@@ -525,6 +572,14 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 existing.attachments = Vec::new();
             } else if !fields.attachments.is_empty() {
                 existing.attachments = stage(dir, &existing.id, &fields.attachments)?;
+            } else if let Ok(own) = staging_dir(dir, &existing.id) {
+                // The session moved since its files were attached: its copies
+                // are where the old directory's were, which the engine does
+                // not upload from. Take them over.
+                let outside: Vec<&String> = existing.attachments.iter().filter(|p| !Path::new(p).starts_with(&own)).collect();
+                if !outside.is_empty() && outside.iter().all(|p| moved_copy(p, &existing.id)) {
+                    existing.attachments = stage(dir, &existing.id, &existing.attachments.clone())?;
+                }
             }
             existing.updated_at = Some(now);
             (existing.clone(), false)
@@ -1192,20 +1247,56 @@ mod tests {
         let gone_staged = staging_of(&gone).unwrap();
         std::fs::remove_dir_all(&gone).unwrap();
         let sessions = || [staging_of(&d).unwrap(), gone_staged.clone()].into_iter();
+        let none = std::collections::HashSet::new();
 
-        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(29)), 0);
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(29)), 0);
         assert!(gone_staged.join(&left.id).exists(), "kept for 30 days: the session may have been renamed");
-        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(31)), 2);
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(31)), 2);
         assert!(staging_of(&d).unwrap().join(&open.id).exists(), "an open item keeps its copies");
         assert!(!staging_of(&d).unwrap().join(&done.id).exists());
         assert!(!gone_staged.exists(), "a session's directory goes with its last copies");
 
         // A session whose asks file does not parse is left alone.
         std::fs::write(path_in(&d), "{ not json").unwrap();
-        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(400)), 0);
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(400)), 0);
         assert!(staging_of(&d).unwrap().join(&open.id).exists());
         let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
         let _ = std::fs::remove_dir_all(&d);
+
+        // A session moved by hand: its open item keeps its copies, and adding
+        // it again takes them over into the new place.
+        let before = dir();
+        let (item, _) = add(&before, AskKind::Decision, "Approve the flyer?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let old = staging_of(&before).unwrap();
+        let after = before.with_file_name(format!("{}-moved", before.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&before, &after).unwrap();
+        let both = || [old.clone(), staging_of(&after).unwrap()].into_iter();
+        let kept = kept_copies(std::slice::from_ref(&after), now + chrono::TimeDelta::days(31));
+        assert_eq!(prune_sessions(both(), &kept, now + chrono::TimeDelta::days(31)), 0, "an open item keeps its copies after a move");
+        assert!(old.join(&item.id).exists());
+        let (again, _) = add(&after, AskKind::Decision, "Approve the flyer?", Fields::default()).unwrap();
+        assert!(again.attachments[0].starts_with(&*staging_dir(&after, &item.id).unwrap().to_string_lossy()), "{:?}", again.attachments);
+        assert_eq!(std::fs::read(&again.attachments[0]).unwrap(), PNG);
+        let kept = kept_copies(std::slice::from_ref(&after), now + chrono::TimeDelta::days(31));
+        assert_eq!(prune_sessions(both(), &kept, now + chrono::TimeDelta::days(31)), 1, "the old copies go once nothing names them");
+        assert!(!old.exists() && Path::new(&again.attachments[0]).exists());
+
+        // Another live session's copies are never taken over.
+        let other = dir();
+        let (theirs, _) = add(&other, AskKind::Decision, "Approve the logo?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let mine = dir();
+        let (planted, _) = add(&mine, AskKind::Decision, "Approve the logo?", Fields::default()).unwrap();
+        update(&mine, &planted.id, |a| {
+            a.attachments = theirs.attachments.clone();
+            Ok(())
+        })
+        .unwrap();
+        let (same, _) = add(&mine, AskKind::Decision, "Approve the logo?", Fields::default()).unwrap();
+        assert_eq!(same.attachments, theirs.attachments, "left as written, for the engine to refuse");
+        for d in [after, other, mine] {
+            let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
+            let _ = std::fs::remove_dir_all(&d);
+        }
         let _ = std::fs::remove_file(&poster);
     }
 

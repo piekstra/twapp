@@ -2126,7 +2126,7 @@ pub enum SlackCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Start a stopped or failing route's calls again (every such route without --route)
+    /// Start a stopped or failing route's calls again, and send again the uploads that did not confirm (every such route without --route)
     Resume {
         #[arg(long)]
         route: Option<String>,

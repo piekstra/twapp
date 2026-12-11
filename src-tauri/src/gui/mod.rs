@@ -207,7 +207,10 @@ pub fn run(args: GuiArgs) {
             // Copies of attached files go with their items; this reaches the
             // sessions where nothing is added or removed again.
             std::thread::spawn(|| loop {
-                let removed = crate::cli::asks::prune_all_staged(chrono::Utc::now());
+                let sessions: Vec<std::path::PathBuf> = crate::cli::config::GlobalConfig::load()
+                    .map(|c| crate::cli::session::list_sessions(&c.work_directory).into_iter().map(|(_, dir)| dir).collect())
+                    .unwrap_or_default();
+                let removed = crate::cli::asks::prune_all_staged(&sessions, chrono::Utc::now());
                 if removed > 0 {
                     log::info!("removed the attached-file copies of {} closed or removed items", removed);
                 }

@@ -359,9 +359,17 @@ again with `--attach` replaces the list and the copies; without it, the list
 stays; `--no-attach` clears it. Copies go with their item: `add` and `remove`
 prune their session's, and the window prunes every session's at its start
 and daily (`prune_all_staged`), removing those of items gone or closed for
-30 days. A session whose asks file does not parse is left alone. One whose
-directory is gone keeps an item's copies until 30 days after its directory
-last changed, since a renamed session's asks still name them. The window shows the files under the item's
+30 days. It prunes each session under the asks lock, so the copies `add` is
+still making for an item it has not saved yet are left alone. A session
+whose asks file does not parse is left alone too. Copies an item still keeps
+in any session the window finds in its work directory are kept wherever
+they are, so a session moved by hand (twapp never moves one) keeps its open
+items' files. Otherwise copies in a session whose directory is gone go 30
+days after their item's directory last changed. The engine uploads only
+from the item's directory under its session's current place, so adding a
+moved session's item again, with or without `--attach`, takes over copies
+left under the old place (`moved_copy`: the old session directory must be
+gone, so an asks file cannot pull in a live session's files). The window shows the files under the item's
 context, a picture as a thumbnail (read with `read_file_base64`, pixel art
 drawn sharp) and a video by its type, and a click opens one in the file
 preview.
