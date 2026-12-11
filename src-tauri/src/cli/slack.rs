@@ -156,13 +156,35 @@ pub struct Post {
     /// The item's title, for its card once the item is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The session's name and effort when it was posted, which its card
+    /// keeps: the window's view of a session changes (it closes, its effort
+    /// moves) without the item changing. None for a post from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PostedFrom>,
     /// Since when it cannot be followed: its session's asks do not parse,
     /// or its route was removed or changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_since: Option<String>,
 }
 
+/// The session a post came from, as its card names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostedFrom {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 impl Post {
+    /// The session its card names: as posted, or the window's view for a
+    /// post from before twapp kept it.
+    fn origin<'a>(&'a self, now: Origin<'a>) -> Origin<'a> {
+        match &self.from {
+            Some(from) => Origin { session: &from.session, effort: from.effort.as_deref() },
+            None => now,
+        }
+    }
+
     fn finished(&self) -> bool {
         self.closed && !self.acknowledge && self.deliver.is_none()
     }
@@ -449,6 +471,48 @@ impl Card {
     fn digest(&self) -> String {
         digest(&serde_json::to_string(self).unwrap_or_default())
     }
+
+    /// The card as one section of its text, for when Slack refuses its
+    /// blocks. An edit sends it as a block too: one sent without blocks
+    /// would keep the old card's.
+    pub fn plain(&self) -> Card {
+        Card { text: self.text.clone(), blocks: vec![section(crate::summary::truncate_chars(&self.text, SECTION_CHARS - 3))] }
+    }
+
+    /// The first of Block Kit's limits the card breaks, if any.
+    pub fn over_limits(&self) -> Option<String> {
+        let chars = |v: &serde_json::Value| v.as_str().map_or(0, |t| t.chars().count());
+        if self.blocks.len() > BLOCKS {
+            return Some(format!("{} blocks", self.blocks.len()));
+        }
+        for block in &self.blocks {
+            let kind = block["type"].as_str().unwrap_or_default();
+            let text = chars(&block["text"]["text"]);
+            let limit = if kind == "header" { HEADER_CHARS } else { SECTION_CHARS };
+            if text > limit {
+                return Some(format!("a {} of {} characters", kind, text));
+            }
+            if let Some(fields) = block["fields"].as_array() {
+                if fields.len() > FIELDS_PER_SECTION {
+                    return Some(format!("a section of {} fields", fields.len()));
+                }
+                if let Some(n) = fields.iter().map(|f| chars(&f["text"])).find(|n| *n > FIELD_CHARS) {
+                    return Some(format!("a field of {} characters", n));
+                }
+            }
+            if let Some(n) = block["elements"].as_array().into_iter().flatten().map(|e| chars(&e["text"])).find(|n| *n > SECTION_CHARS) {
+                return Some(format!("a context of {} characters", n));
+            }
+        }
+        None
+    }
+}
+
+/// Whether Slack refused a message for its blocks or its length: a fault in
+/// that one card, which posting it as text gets past.
+fn refuses_card(error: &CallError) -> bool {
+    let lower = error.message().to_lowercase();
+    matches!(error, CallError::Failed(_)) && ["invalid_blocks", "invalid_arguments", "msg_too_long", "too_many_blocks"].iter().any(|w| lower.contains(w))
 }
 
 /// The session an item comes from, as its card names it.
@@ -463,6 +527,7 @@ const HEADER_CHARS: usize = 150;
 const SECTION_CHARS: usize = 3000;
 const FIELD_CHARS: usize = 2000;
 const FIELDS_PER_SECTION: usize = 10;
+const BLOCKS: usize = 50;
 /// Sections of options at most, so a card stays far below 50 blocks.
 const OPTION_SECTIONS: usize = 3;
 
@@ -519,20 +584,21 @@ fn body(ask: &Ask, chosen: Option<&str>) -> Vec<serde_json::Value> {
         blocks.push(section(mrkdwn(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
     }
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
-    let mut options: Vec<String> = ask
+    let count = ask.options.len().min(shown);
+    let options: Vec<String> = ask
         .options
         .iter()
         .take(shown)
         .enumerate()
         .map(|(i, option)| {
             let mark = if chosen == Some(option.as_str()) { ":white_check_mark: " } else { "" };
-            format!("{}*{}.* {}", mark, i + 1, mrkdwn(option, FIELD_CHARS - 20))
+            let prefix = format!("{}*{}.* ", mark, i + 1);
+            let suffix = if i + 1 == count && ask.options.len() > shown { format!("\n_and {} more_", ask.options.len() - shown) } else { String::new() };
+            // Each field within Block Kit's limit, whatever surrounds the option.
+            let room = FIELD_CHARS - prefix.chars().count() - suffix.chars().count();
+            format!("{}{}{}", prefix, mrkdwn(option, room), suffix)
         })
         .collect();
-    if ask.options.len() > shown {
-        let last = options.len() - 1;
-        options[last] = format!("{}\n_and {} more_", options[last], ask.options.len() - shown);
-    }
     blocks.extend(fields(&options));
     if let Some(command) = &ask.command {
         blocks.push(section(format!("```{}```", mrkdwn(&command.replace("```", "'''"), SECTION_CHARS - 6))));
@@ -1098,7 +1164,15 @@ impl<S: Slack> Engine<S> {
                 continue;
             }
             let card = open_card(ask, from, &route.owner);
-            let result = self.slack.post(&Target::from(route), &card);
+            let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
+            let sent = self.sendable(&card, &what);
+            let result = match self.slack.post(&Target::from(route), &sent) {
+                Err(e) if refuses_card(&e) => {
+                    log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
+                    self.slack.post(&Target::from(route), &sent.plain())
+                }
+                other => other,
+            };
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
             if !unsure {
                 state.sending.retain(|s| !(s.session == session && s.ask == ask.id));
@@ -1126,6 +1200,7 @@ impl<S: Slack> Engine<S> {
                         deliver: None,
                         error: None,
                         title: Some(ask.title.clone()),
+                        from: Some(PostedFrom { session: from.session.to_string(), effort: from.effort.map(str::to_string) }),
                         stuck_since: None,
                     });
                     if let Err(e) = self.save(state) {
@@ -1166,6 +1241,7 @@ impl<S: Slack> Engine<S> {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, CallError> {
         let post = state.posts[index].clone();
+        let from = post.origin(from);
         let mut called = false;
         if route.is_some() {
             let to = post.target();
@@ -1187,7 +1263,17 @@ impl<S: Slack> Engine<S> {
             };
             if card.digest() != state.posts[index].shown && !post.closed {
                 called = true;
-                self.slack.update(&to, &post.ts, &card)?;
+                let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
+                let sent = self.sendable(&card, &what);
+                match self.slack.update(&to, &post.ts, &sent) {
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));
+                        self.slack.update(&to, &post.ts, &sent.plain())?;
+                    }
+                    other => other?,
+                }
+                // The card meant, so a card shown as text is not sent again
+                // on every pass.
                 state.posts[index].shown = card.digest();
                 self.save(state)?;
             }
@@ -1217,6 +1303,18 @@ impl<S: Slack> Engine<S> {
             }
         }
         Ok(called)
+    }
+
+    /// The card to send: the card, or its text when it breaks one of Block
+    /// Kit's limits, which Slack would refuse.
+    fn sendable(&self, card: &Card, what: &str) -> Card {
+        match card.over_limits() {
+            Some(why) => {
+                log_line(&self.state_path, &format!("the card for {} has {}, past Block Kit's limits; sending it as text", what, why));
+                card.plain()
+            }
+            None => card.clone(),
+        }
     }
 
     fn due(&mut self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {

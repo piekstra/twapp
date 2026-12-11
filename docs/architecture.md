@@ -395,7 +395,17 @@ in `config.yaml` sets at least one route.
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
   (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
-  field is cut to Block Kit's limits after escaping, never inside an escape.
+  field is cut to Block Kit's limits after escaping, never inside an escape;
+  an option's room leaves out its number, its answer mark and the "and N
+  more" after the thirtieth. `Card::over_limits` checks the assembled card
+  against those limits before each send. A card that breaks one, or that
+  Slack refuses (`invalid_blocks`, `invalid_arguments`, `msg_too_long`), is
+  sent as its text in one section instead, and `slack.log` says so. That
+  is a fault of that one card, so its route carries on. The post keeps the
+  digest of the card meant, so the next pass does not send it again. The
+  session's name and effort are kept on the post when it is posted
+  (`from`), and every later edit names them, so closing a session or moving
+  its effort does not edit its cards.
   `slck messages send --blocks-stdin` takes the blocks, with the text after
   `--`. `messages update` takes them as `--blocks` on the command line,
   since slck 3.2.93 reads an edit's blocks no other way.
@@ -419,6 +429,13 @@ in `config.yaml` sets at least one route.
   answer follows, with who gave it and where: the owner's mention and a link
   to the reply in Slack, the owner in twapp, or the session. A removed item's
   card keeps its title.
+- **Upgrading to cards.** A post from v0.6.226 holds the digest of its
+  message text, never a card's, so the first pass after the upgrade edits
+  each open post once, into a card. Those posts have no stored title or
+  origin. A removed one's header names its kind, and their cards name the
+  session as the window shows it. Going back to v0.6.226 edits each open
+  post's text and leaves its blocks: Slack keeps a message's blocks when an
+  edit sends none, so those cards keep their last state.
 - **Reading slck.** `slck` has no JSON output, so `thread` and
   `reactions` are read with `-o table`. slck removes control characters
   from every cell and writes a newline as a space and `|` as `¦`, so a

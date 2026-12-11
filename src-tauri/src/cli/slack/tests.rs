@@ -146,6 +146,94 @@ fn a_card_keeps_within_block_kits_limits() {
     let context = card.blocks[2]["text"]["text"].as_str().unwrap();
     assert!(context.chars().count() <= SECTION_CHARS && context.ends_with("&amp;..."), "an escape is never cut in half: {}", &context[context.len() - 12..]);
     assert!(card.blocks.len() < 50);
+    assert_eq!(card.over_limits(), None);
+}
+
+#[test]
+fn an_answered_option_at_the_length_limit_stays_within_it() {
+    // An option just short of a field's length, then marked as the answer
+    // and numbered: the mark and number come out of its own room.
+    let near = "x".repeat(FIELD_CHARS - 8);
+    let last = "z".repeat(FIELD_CHARS - 8);
+    let options: Vec<String> = (1..=130)
+        .map(|i| match i {
+            12 => near.clone(),
+            30 => last.clone(),
+            _ => format!("option {}", i),
+        })
+        .collect();
+    let mut ask = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(open_card(&ask, from("s"), OWNER).over_limits(), None);
+    ask.close(AskStatus::Done, Some(&near), "slack");
+    let card = closed_card(Some(&ask), ask.kind, None, from("s"), OWNER);
+    assert_eq!(card.over_limits(), None);
+    let fields: Vec<&str> = card.blocks.iter().filter_map(|b| b["fields"].as_array()).flatten().map(|f| f["text"].as_str().unwrap()).collect();
+    assert!(fields[11].starts_with(":white_check_mark: *12.* xxx"));
+    assert!(fields[29].starts_with("*30.* zzz") && fields[29].ends_with("\n_and 100 more_"), "{}", &fields[29][fields[29].len() - 20..]);
+
+    let over = Card { text: "t".into(), blocks: vec![serde_json::json!({"type": "section", "fields": [{"type": "mrkdwn", "text": "y".repeat(FIELD_CHARS + 1)}]})] };
+    assert_eq!(over.over_limits().as_deref(), Some("a field of 2001 characters"));
+    let plain = over.plain();
+    assert_eq!(plain.blocks.len(), 1);
+    assert_eq!(plain.blocks[0]["text"]["text"], "t");
+    assert_eq!(plain.over_limits(), None);
+}
+
+#[test]
+fn a_card_slack_refuses_is_shown_as_text_and_its_route_carries_on() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    slack.refuse_cards.set(true);
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert_eq!(state.posts.len(), 1, "posted as text");
+    assert!(state.routes["studio"].error.is_none(), "a refused card is not the route's failure");
+    let ts = state.posts[0].ts.clone();
+    let shown = slack.cards.borrow()[&ts].clone();
+    assert_eq!(shown.blocks.len(), 1);
+    assert!(shown.text.starts_with("Decision from clock work: Which font?"), "{}", shown.text);
+    assert_eq!(shown.blocks[0]["text"]["text"].as_str(), Some(shown.text.as_str()));
+
+    // The card meant is kept as shown: no edit on the next pass.
+    let calls = slack.calls.borrow().len();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!slack.calls.borrow()[calls..].iter().any(|c| c.starts_with("update")));
+
+    // Closed in the window: the closed card is refused too, and shown as text.
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Large"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert!(state.posts[0].closed);
+    assert!(state.routes["studio"].error.is_none());
+    assert!(slack.cards.borrow()[&ts].text.contains("Answer: Large"), "{}", slack.cards.borrow()[&ts].text);
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains(&format!("Slack refused the card for decision {} from", ask.id)), "{}", log);
+    assert!(log.contains("invalid_blocks; posting it as text") && log.contains("invalid_blocks; showing it as text"), "{}", log);
+}
+
+#[test]
+fn a_card_keeps_the_session_and_effort_it_was_posted_with() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.from, Some(PostedFrom { session: "clock work".into(), effort: Some("Clock work".into()) }));
+
+    *world.host.effort.borrow_mut() = Some("Clock tower".into());
+    let calls = slack.calls.borrow().len();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!slack.calls.borrow()[calls..].iter().any(|c| c.starts_with("update")), "a changed effort does not edit the card");
+    assert!(slack.text(&post.ts).contains("_Clock work_"));
 }
 
 #[test]
@@ -187,6 +275,9 @@ struct FakeSlack {
     fail: RefCell<Option<CallError>>,
     /// Fail only calls starting with this ("reply", "post"...).
     fail_on: RefCell<Option<String>>,
+    /// Refuse every card of more than one block, as Slack refuses blocks it
+    /// cannot take.
+    refuse_cards: Cell<bool>,
 }
 
 impl FakeSlack {
@@ -207,6 +298,9 @@ impl FakeSlack {
 impl Slack for &FakeSlack {
     fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError> {
         self.call(format!("post {}", to.channel))?;
+        if self.refuse_cards.get() && card.blocks.len() > 1 {
+            return Err(CallError::Failed("slck messages send exited with 1: Error: invalid_blocks".into()));
+        }
         self.posted.set(self.posted.get() + 1);
         let ts = format!("1790000000.{:06}", self.posted.get());
         self.cards.borrow_mut().insert(ts.clone(), card.clone());
@@ -214,6 +308,9 @@ impl Slack for &FakeSlack {
     }
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
         self.call(format!("update {} {}", to.channel, ts))?;
+        if self.refuse_cards.get() && card.blocks.len() > 1 {
+            return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks".into()));
+        }
         self.cards.borrow_mut().insert(ts.to_string(), card.clone());
         Ok(())
     }
@@ -675,6 +772,7 @@ fn a_reply_link_is_made_from_its_threads() {
         deliver: None,
         error: None,
         title: None,
+        from: None,
         stuck_since: None,
     };
     assert_eq!(
