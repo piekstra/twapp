@@ -17,6 +17,7 @@ fn decision(options: &[&str]) -> Ask {
         command: None,
         after: None,
         reference: None,
+        attachments: Vec::new(),
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,
@@ -505,6 +506,10 @@ impl Slack for &FakeSlack {
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         self.call(format!("reply {} {} {}", to.channel, ts, text))
     }
+    fn attach(&self, to: &Target, ts: &str, files: &[String], comment: &str) -> Result<(), CallError> {
+        let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+        self.call(format!("attach {} {} [{}] {}", to.channel, ts, names.join(" "), comment))
+    }
     fn clicks(&self, _to: &Target, since: &str) -> Result<Vec<Click>, CallError> {
         // A local read: not one of the calls the tests count.
         match &*self.clicks.borrow() {
@@ -590,6 +595,22 @@ impl World {
     }
     fn ask(&self, id: &str) -> Ask {
         asks::load(Path::new(&self.session)).into_iter().find(|a| a.id == id).unwrap()
+    }
+    /// A file beside the session, with these contents.
+    fn file(&self, name: &str, contents: &str) -> String {
+        let path = self.dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path.to_string_lossy().to_string()
+    }
+    fn attach(&self, id: &str, files: &[&String]) {
+        asks::update(Path::new(&self.session), id, |a| {
+            a.attachments = files.iter().map(|f| f.to_string()).collect();
+            Ok(())
+        })
+        .unwrap();
+    }
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("state/slack.log")).unwrap_or_default()
     }
 }
 
@@ -726,6 +747,84 @@ fn an_answer_the_sessions_wait_takes_is_not_sent_again() {
     assert!(world.state().posts.iter().all(|p| p.deliver.is_none()));
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains(&format!("decision {} in {}: the session's wait took the answer", taken.id, world.session)), "{}", log);
+}
+
+#[test]
+fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("mardi-gras.gif", "GIF89a frame one");
+    let alt = world.file("alt.png", "png");
+    let ask = world.add(AskKind::Decision, "Approve the Mardi Gras art?", &["Yes", "Redo it"]);
+    world.attach(&ask.id, &[&art, &alt]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    assert!(slack.text(&ts).contains(":paperclip: Files in the thread: mardi-gras.gif, alt.png"), "{}", slack.text(&ts));
+    let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).cloned().collect::<Vec<_>>();
+    assert_eq!(attaches(), vec![format!("attach C0TEST0001 {} [mardi-gras.gif alt.png] Files for this decision: mardi-gras.gif, alt.png", ts)]);
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches().len(), 1, "uploaded once");
+
+    // The session changes the art: only that file goes up again. A file
+    // gone before its upload is noted once.
+    world.file("mardi-gras.gif", "GIF89a frame one, then two");
+    let gone = world.file("gone.png", "png");
+    std::fs::remove_file(&gone).unwrap();
+    world.attach(&ask.id, &[&art, &alt, &gone]);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches()[1], format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts));
+    assert_eq!(attaches().len(), 2);
+    assert_eq!(world.log().matches("the file is gone").count(), 1, "{}", world.log());
+    assert!(world.log().contains(&format!("attached mardi-gras.gif, alt.png to decision {} from {}", ask.id, world.session)));
+
+    // Answered: nothing more is uploaded.
+    world.file("alt.png", "png, redrawn");
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "1".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.ask(&ask.id).is_open());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches().len(), 2);
+}
+
+#[test]
+fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let shot = world.file("screenshot.png", "png");
+    let ask = world.add(AskKind::Action, "Check the new layout", &[]);
+    world.attach(&ask.id, &[&shot]);
+    *slack.fail_on.borrow_mut() = Some("attach".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: get upload URL: missing_scope".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert_eq!(state.posts.len(), 1, "the card is posted all the same");
+    assert_eq!(
+        state.posts[0].attach_error.as_deref(),
+        Some("uploading screenshot.png: slck messages send exited with 1: Error: get upload URL: missing_scope")
+    );
+    assert!(state.posts[0].attached.is_empty());
+    assert!(state.routes["studio"].error.is_none(), "an upload never fails the route");
+    assert!(world.log().contains("trying again in 10 minutes"), "{}", world.log());
+
+    // Another item on the route is still posted, and the upload waits.
+    world.add(AskKind::Decision, "Ship it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().posts.len(), 2);
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 1);
+
+    *slack.fail.borrow_mut() = None;
+    engine.attach_failed.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 2);
+    assert_eq!((post.attach_error, post.attached.len()), (None, 1));
 }
 
 #[test]
@@ -1019,6 +1118,8 @@ fn a_reply_link_is_made_from_its_threads() {
         title: None,
         from: None,
         stuck_since: None,
+        attached: Vec::new(),
+        attach_error: None,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -1217,6 +1318,7 @@ fn slck_round_trip() {
         command: None,
         after: None,
         reference: None,
+        attachments: Vec::new(),
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,

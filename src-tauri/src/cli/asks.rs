@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = ".twapp-asks.json";
 const TITLE_CHARS: usize = 300;
+/// Files attached to one item, and each one's size, at most: enough for
+/// previews (a GIF, PNGs, a short clip) and quick to upload to Slack.
+pub const ATTACH_MOST: usize = 10;
+pub const ATTACH_BYTES: u64 = 20 * 1024 * 1024;
 /// A follow-up's title names the session started for it.
 pub const FOLLOWUP_TITLE_CHARS: usize = crate::summary::SUGGESTED_NAME_MAX_CHARS;
 
@@ -73,6 +77,11 @@ pub struct Ask {
     /// A ticket, PR or URL it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// Files the user needs to see to decide or act (a design, a screenshot,
+    /// a preview), as absolute paths: shown in the window and uploaded into
+    /// the item's Slack thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     #[serde(default)]
     pub status: AskStatus,
     pub created_at: String,
@@ -212,6 +221,38 @@ pub struct Fields {
     pub command: Option<String>,
     pub after: Option<String>,
     pub reference: Option<String>,
+    /// Paths as given; `add` checks them and makes them absolute.
+    pub attachments: Vec<String>,
+}
+
+/// The files to attach, each an existing file within `ATTACH_BYTES`, as
+/// absolute paths (a relative one from `base`), each once.
+pub fn attachment_paths(paths: &[String], base: &Path) -> Result<Vec<String>, String> {
+    let mut found: Vec<String> = Vec::new();
+    for given in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        let path = base.join(given);
+        let real = path.canonicalize().map_err(|e| format!("cannot attach {}: {}", given, e))?;
+        let meta = std::fs::metadata(&real).map_err(|e| format!("cannot attach {}: {}", given, e))?;
+        if !meta.is_file() {
+            return Err(format!("cannot attach {}: not a file", given));
+        }
+        if meta.len() > ATTACH_BYTES {
+            return Err(format!(
+                "cannot attach {}: {} MB, past the {} MB limit; attach a preview (a GIF or PNG) and put a link to the full file in --context",
+                given,
+                meta.len().div_ceil(1024 * 1024),
+                ATTACH_BYTES / (1024 * 1024)
+            ));
+        }
+        let real = real.to_string_lossy().to_string();
+        if !found.contains(&real) {
+            found.push(real);
+        }
+    }
+    if found.len() > ATTACH_MOST {
+        return Err(format!("at most {} files can be attached to one item ({} given)", ATTACH_MOST, found.len()));
+    }
+    Ok(found)
 }
 
 fn clean(text: &str) -> String {
@@ -253,6 +294,9 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options;
             }
+            if !fields.attachments.is_empty() {
+                existing.attachments = fields.attachments;
+            }
             existing.updated_at = Some(now);
             (existing.clone(), false)
         }
@@ -266,6 +310,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
                 reference: fields.reference.filter(|r| !r.trim().is_empty()),
+                attachments: fields.attachments,
                 status: AskStatus::Open,
                 created_at: now,
                 updated_at: None,
@@ -394,6 +439,11 @@ pub enum AskCommands {
         /// Ticket, PR or URL it is about
         #[arg(long = "ref")]
         reference: Option<String>,
+        /// A file the user needs to see: a design, a screenshot, a preview
+        /// (decisions and actions; repeat for each, at most 10 of 20 MB).
+        /// Shown in the window and uploaded into the item's Slack thread.
+        #[arg(long = "attach")]
+        attachments: Vec<String>,
         #[arg(long)]
         dir: Option<String>,
     },
@@ -471,6 +521,9 @@ fn print_ask(a: &Ask) {
     if let Some(after) = &a.after {
         println!("          after: {}", after);
     }
+    for file in &a.attachments {
+        println!("          file: {}", file);
+    }
     if let Some(answer) = &a.answer {
         println!("          {}: {}", if a.kind == AskKind::Decision { "answer" } else { "note" }, answer);
     }
@@ -481,15 +534,19 @@ fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, dir } => {
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
             if kind != AskKind::Action && (command.is_some() || after.is_some()) {
                 return Err("--command and --after are for actions".into());
             }
+            if kind == AskKind::Followup && !attachments.is_empty() {
+                return Err("--attach is for decisions and actions".into());
+            }
+            let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments })?;
             super::hub_link::notify_changed();
             println!("{}", ask.id);
             if !new {
@@ -699,6 +756,7 @@ mod tests {
             command: None,
             after: None,
             reference: None,
+            attachments: Vec::new(),
             status: AskStatus::Open,
             created_at: String::new(),
             updated_at: None,
@@ -736,6 +794,40 @@ mod tests {
         gone.join().unwrap();
         assert!(err.ends_with("was removed"), "{}", err);
         assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10), |_| Ok(())).unwrap_err(), "no item nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn attachments_are_existing_files_within_the_limits_kept_by_absolute_path() {
+        let d = dir();
+        std::fs::write(d.join("mardi-gras.gif"), b"GIF89a").unwrap();
+        std::fs::write(d.join("alt.png"), b"png").unwrap();
+        std::fs::create_dir(d.join("folder")).unwrap();
+        let real = d.canonicalize().unwrap();
+        let given = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let found = attachment_paths(&given(&["mardi-gras.gif", " ", &real.join("alt.png").to_string_lossy(), "./mardi-gras.gif"]), &d).unwrap();
+        assert_eq!(found, vec![real.join("mardi-gras.gif").to_string_lossy().to_string(), real.join("alt.png").to_string_lossy().to_string()], "relative to the base, each once");
+        assert!(attachment_paths(&given(&["gone.png"]), &d).unwrap_err().starts_with("cannot attach gone.png: "));
+        assert_eq!(attachment_paths(&given(&["folder"]), &d).unwrap_err(), "cannot attach folder: not a file");
+        let big = std::fs::File::create(d.join("big.mov")).unwrap();
+        big.set_len(ATTACH_BYTES + 1).unwrap();
+        assert!(attachment_paths(&given(&["big.mov"]), &d).unwrap_err().contains("21 MB, past the 20 MB limit; attach a preview"));
+        let many: Vec<String> = (0..=ATTACH_MOST).map(|i| {
+            let name = format!("f{}.png", i);
+            std::fs::write(d.join(&name), b"png").unwrap();
+            name
+        }).collect();
+        assert_eq!(attachment_paths(&many, &d).unwrap_err(), "at most 10 files can be attached to one item (11 given)");
+
+        // Added again with the same title: new files replace the list, none keeps it.
+        let first = Fields { attachments: found.clone(), ..Default::default() };
+        let (ask, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", first).unwrap();
+        assert_eq!(ask.attachments.len(), 2);
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", Fields::default()).unwrap();
+        assert_eq!(again.attachments, found);
+        let one = Fields { attachments: found[..1].to_vec(), ..Default::default() };
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", one).unwrap();
+        assert_eq!(again.attachments, found[..1].to_vec());
         let _ = std::fs::remove_dir_all(&d);
     }
 

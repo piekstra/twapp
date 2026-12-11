@@ -1,6 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { isImageFile } from "../utils/file";
 import Linkify, { ExternalLink } from "./Linkify";
 import { RUN_IN_SHELL_EVENT, copyText, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { readImageFile } from "./pictures";
+
+/** Opens a file in the preview overlay, from the session's directory. */
+type Preview = (path: string, session: string) => void;
 
 interface Item {
   ask: Ask;
@@ -18,7 +23,44 @@ function focusTerminal(onSelect: ((key: string) => void) | undefined, key: strin
   window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
 }
 
-function Row({ ask, session, now, showSession, onSelect }: Item & { now: number; showSession?: boolean; onSelect?: (key: string) => void }) {
+/** One attached file: a picture's thumbnail, or the file's type, and its name. */
+function AttachedFile({ path, session, onPreview }: { path: string; session: string; onPreview?: Preview }) {
+  const image = isImageFile(path);
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [small, setSmall] = useState(false);
+  useEffect(() => {
+    if (!image) return;
+    let live = true;
+    readImageFile(path, session).then(
+      (s) => { if (live) { setSrc(s); setFailed(null); } },
+      (e) => { if (live) { setSrc(null); setFailed(String(e instanceof Error ? e.message : e)); } },
+    );
+    return () => { live = false; };
+  }, [path, session, image]);
+  const name = path.split("/").pop() || path;
+  const type = name.includes(".") ? name.split(".").pop()!.toUpperCase() : "FILE";
+  return (
+    <button className="image-tile" onClick={() => onPreview?.(path, session)} disabled={!onPreview} title={[path, failed].filter(Boolean).join("\n")}>
+      <span className="image-tile-pic">
+        {src && (
+          <img
+            src={src}
+            alt=""
+            draggable={false}
+            className={small ? "pixel" : undefined}
+            onLoad={(e) => setSmall(e.currentTarget.naturalWidth > 0 && e.currentTarget.naturalWidth <= 128)}
+          />
+        )}
+        {failed && <span className="image-tile-missing">{failed.startsWith("File not found") ? "Not found" : "No preview"}</span>}
+        {!image && <span className="image-tile-missing">{type}</span>}
+      </span>
+      <span className="image-tile-name">{name}</span>
+    </button>
+  );
+}
+
+function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { now: number; showSession?: boolean; onSelect?: (key: string) => void; onPreview?: Preview }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
@@ -48,6 +90,11 @@ function Row({ ask, session, now, showSession, onSelect }: Item & { now: number;
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
       </div>
       {ask.context && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {(ask.attachments?.length ?? 0) > 0 && (
+        <div className="ask-files">
+          {ask.attachments!.map((path) => <AttachedFile key={path} path={path} session={session.key} onPreview={onPreview} />)}
+        </div>
+      )}
       {(ask.after || ask.reference || showSession) && (
         <div className="ask-meta">
           {ask.after && <span className="ask-after">After: <Linkify text={ask.after} /></span>}
@@ -137,11 +184,13 @@ function Row({ ask, session, now, showSession, onSelect }: Item & { now: number;
 }
 
 /** Open asks grouped by kind, decisions first, oldest first within a kind. */
-export default function AskList({ items, now, showSession, onSelect, folded = [] }: {
+export default function AskList({ items, now, showSession, onSelect, onPreview, folded = [] }: {
   items: Item[];
   now: number;
   showSession?: boolean;
   onSelect?: (key: string) => void;
+  /** Opens an attached file. */
+  onPreview?: Preview;
   /** Kinds whose group starts folded. */
   folded?: AskKind[];
 }) {
@@ -159,7 +208,7 @@ export default function AskList({ items, now, showSession, onSelect, folded = []
               {g.label}<span className="count">{rows.length}</span>
             </button>
             {isOpen && rows.map(({ ask, session }) => (
-              <Row key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} />
+              <Row key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} onPreview={onPreview} />
             ))}
           </div>
         );

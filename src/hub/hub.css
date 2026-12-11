@@ -3389,6 +3389,12 @@ kbd {
   color: var(--text-3);
 }
 
+.ask-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .ask-command {
   display: flex;
   flex-wrap: wrap;

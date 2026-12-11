@@ -232,6 +232,8 @@ export interface Ask {
   command?: string | null;
   after?: string | null;
   reference?: string | null;
+  /** Files the user needs to see, as absolute paths. */
+  attachments?: string[];
   status: "open" | "done" | "dropped";
   created_at: string;
   updated_at?: string | null;
