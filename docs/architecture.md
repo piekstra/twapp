@@ -421,6 +421,26 @@ in `config.yaml` sets at least one route.
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
   nothing is typed. The session in view and parked sessions count. A post
   whose route was removed or changed is not read again.
+- **Buttons.** Each pass reads every route in use's button clicks with
+  `slck --profile <profile> watch clicks --channel <channel> --since <ts>
+  -o table`. That command reads the file the profile's `slck watch listen`
+  keeps, so it costs no call to Slack and runs without the pause between
+  calls. While it succeeds, the route's cards carry buttons: one per option
+  of a decision (`twapp_pick_<n>`, its value a digest of the option's text,
+  in actions blocks of 25), or Done
+  (`twapp_done`) for an action, and the footer says to pick one. A decision
+  without options has none. When it fails (no listener runs for the
+  profile, or slck predates clicks), the cards carry none, and the next
+  pass edits them to match; `slack.log` records each change, and `twapp
+  slack status` shows each route's state. The owner's first click that
+  answers the item is recorded like a reply, with the card's permalink as
+  its source. A pick counts only while option `n` is still the option the
+  button showed (its value), so a click on a card not yet edited to the
+  item's new options answers nothing. Other people's clicks and clicks that
+  answer nothing are logged and passed over. Each post keeps the newest click handled
+  (`clicks_seen`), which moves past a click only once it is handled, as for
+  replies. Slack needs nothing back for a click beyond the listener's
+  acknowledgement; the card is edited on the next pass.
 - **Closing.** Each pass compares the card a post should show with the
   SHA-256 of what it shows: an item changed by a repeated `add` updates the
   card, and one answered, done, dropped or removed in the window or the
