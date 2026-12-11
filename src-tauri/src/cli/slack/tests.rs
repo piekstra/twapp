@@ -107,7 +107,7 @@ fn from(session: &str) -> Origin<'_> {
 fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     let mut ask = decision(&["Small", "<!channel> Large"]);
     ask.context = Some("Fonts & sizes".into());
-    let card = open_card(&ask, from("clock <work>"), OWNER);
+    let card = open_card(&ask, from("clock <work>"), OWNER, false);
     assert_eq!(card.blocks[0], serde_json::json!({"type": "header", "text": {"type": "plain_text", "text": "Which font?", "emoji": true}}));
     let text = shown(&card);
     assert!(text.starts_with("Which font?\n*Decision*  ·  clock &lt;work&gt;  ·  _Clock &amp; more_  ·  raised <!date^"), "{}", text);
@@ -120,9 +120,160 @@ fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     action.kind = AskKind::Action;
     action.command = Some("twapp install-gui ```x```".into());
     action.after = Some("the build".into());
-    let text = shown(&open_card(&action, from("s"), OWNER));
+    let text = shown(&open_card(&action, from("s"), OWNER, false));
     assert!(text.contains("\n```twapp install-gui '''x'''```\n*After*\nthe build\n"), "{}", text);
     assert!(text.ends_with("react with :white_check_mark: or reply \"done\" once it is done."));
+}
+
+fn actions(card: &Card) -> Vec<(String, String)> {
+    card.blocks
+        .iter()
+        .filter(|b| b["type"] == "actions")
+        .flat_map(|b| b["elements"].as_array().unwrap().iter())
+        .map(|e| (e["action_id"].as_str().unwrap().to_string(), e["text"]["text"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+#[test]
+fn a_card_carries_buttons_that_answer_it_while_the_listener_takes_clicks() {
+    let ask = decision(&["Small", "Large"]);
+    let card = open_card(&ask, from("s"), OWNER, true);
+    assert_eq!(actions(&card), vec![("twapp_pick_1".to_string(), "1. Small".to_string()), ("twapp_pick_2".to_string(), "2. Large".to_string())]);
+    assert!(shown(&card).ends_with("pick an option, or reply in this thread (a number picks that option). The first answer counts."));
+    assert!(actions(&open_card(&ask, from("s"), OWNER, false)).is_empty());
+    assert!(actions(&open_card(&decision(&[]), from("s"), OWNER, true)).is_empty(), "a decision without options is answered in the thread");
+
+    let mut action = decision(&[]);
+    action.kind = AskKind::Action;
+    let card = open_card(&action, from("s"), OWNER, true);
+    assert_eq!(actions(&card), vec![("twapp_done".to_string(), "Done".to_string())]);
+    assert!(shown(&card).ends_with("press Done, react with :white_check_mark: or reply \"done\" once it is done."));
+
+    let options: Vec<String> = (1..=35).map(|i| format!("option {}", i)).collect();
+    let many = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    let card = open_card(&many, from("s"), OWNER, true);
+    let blocks: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["type"] == "actions").collect();
+    assert_eq!(blocks.iter().map(|b| b["elements"].as_array().unwrap().len()).collect::<Vec<_>>(), vec![25, 5]);
+    assert_eq!(card.over_limits(), None);
+    let mut long = decision(&["x"]);
+    long.options[0] = "y".repeat(500);
+    let card = open_card(&long, from("s"), OWNER, true);
+    assert_eq!(actions(&card)[0].1.chars().count(), 75, "a button's label is cut to Block Kit's 75");
+    assert_eq!(card.over_limits(), None);
+    assert_ne!(blocks[0]["block_id"], blocks[1]["block_id"]);
+
+    assert_eq!(clicked(&ask, "twapp_pick_2").as_deref(), Some("Large"));
+    for nothing in ["twapp_pick_0", "twapp_pick_3", "twapp_pick_x", "twapp_done", "other"] {
+        assert_eq!(clicked(&ask, nothing), None, "{}", nothing);
+    }
+    assert_eq!(clicked(&action, "twapp_done").as_deref(), Some(""));
+    assert_eq!(clicked(&action, "twapp_pick_1"), None);
+}
+
+#[test]
+fn reads_the_clicks_slck_lists_and_refuses_any_other_line() {
+    let clicks = parse_clicks(&fixture("clicks.txt")).unwrap();
+    assert_eq!(clicks.len(), 4);
+    assert_eq!(
+        clicks[1],
+        Click { at: "1790000510.000700".into(), channel: "C0TEST0001".into(), message: "1790000000.000001".into(), user: OWNER.into(), action: "twapp_pick_2".into(), value: "2".into() }
+    );
+    assert_eq!(clicks[2].value, "done ¦ now");
+    assert_eq!(clicks[3].value, "");
+    assert!(parse_clicks("").unwrap().is_empty());
+    // As slck 3.2.94 prints it, an empty value leaving a trailing space.
+    let real = parse_clicks(&fixture("clicks-real.txt")).unwrap();
+    assert_eq!(real.iter().map(|c| (c.action.as_str(), c.value.as_str())).collect::<Vec<_>>(), vec![("twapp_pick_2", "2"), ("twapp_done", "done ¦ now"), ("other", "")]);
+    let header = "ACTION_TS | CHANNEL | MESSAGE_TS | USER_ID | ACTION_ID | VALUE\n";
+    for bad in ["1 | C0TEST0001 | 1.1 | U0OWNER001 | a | b", "1.1 | x | 1.1 | U0OWNER001 | a | b", "1.1 | C0TEST0001 | 1.1 | - | a | b", "1.1 | C0TEST0001 | 1.1 | U0OWNER001 | a b | c", "1.1 | C0TEST0001"] {
+        assert!(parse_clicks(&format!("{}{}\n", header, bad)).is_err(), "{}", bad);
+    }
+    assert!(parse_clicks("Error: unknown command \"clicks\"\n").is_err());
+}
+
+#[test]
+fn a_failed_call_says_what_slck_said_without_its_usage() {
+    let printed = "Error: the listener is not running; start it with `slck watch listen`\nUsage:\n  slck watch clicks [flags]\n\nFlags:\n      --channel string   Only clicks in this channel id\n";
+    assert_eq!(failure(printed), "Error: the listener is not running; start it with `slck watch listen`");
+    assert_eq!(failure("  something else\nbroke  "), "something else\nbroke");
+}
+
+#[test]
+fn the_owners_click_answers_and_anyone_elses_is_passed_over() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(actions(&slack.cards.borrow()[&post.ts]).len(), 2, "posted with buttons");
+
+    let click = |at: &str, user: &str, action: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: action.into(), value: String::new() };
+    *slack.clicks.borrow_mut() = Some(vec![
+        click("1790000100.000001", "U0OTHER001", "twapp_pick_1"),
+        click("1790000200.000001", OWNER, "twapp_pick_2"),
+        click("1790000300.000001", OWNER, "twapp_pick_1"),
+    ]);
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("Large"), "the owner's first click counts");
+    assert_eq!(answered.source.as_deref(), Some(format!("slack:{} {}", OWNER, post.permalink.clone().unwrap()).as_str()));
+    let state = world.state();
+    assert_eq!(state.posts[0].clicks_seen.as_deref(), Some("1790000200.000001"));
+    let card = &slack.cards.borrow()[&post.ts];
+    assert!(actions(card).is_empty(), "the closed card has no buttons");
+    assert!(shown(card).contains(":white_check_mark: *2.* Large"));
+    assert!(slack.calls.borrow().iter().any(|c| c.contains("Recorded for clock work.")));
+    assert_eq!(world.host.sent.borrow().len(), 1);
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains("ignored a click on twapp_pick_1 by U0OTHER001"), "{}", log);
+    assert!(log.contains("route studio: buttons on"), "{}", log);
+}
+
+#[test]
+fn without_a_listener_cards_have_no_buttons_and_threads_still_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Action, "Install the build", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+    assert!(world.state().routes["studio"].error.is_none(), "no listener is not a failing route");
+
+    // The listener starts: the card gains its Done button.
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(actions(&slack.cards.borrow()[&post.ts]), vec![("twapp_done".to_string(), "Done".to_string())]);
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains("route studio: buttons off: slck watch clicks exited with 1: the listener is not running"), "{}", log);
+}
+
+#[test]
+fn a_click_that_cannot_be_recorded_is_taken_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Action, "Install the build", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    *slack.clicks.borrow_mut() = Some(vec![Click { at: "1790000200.000001".into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: OWNER.into(), action: "twapp_done".into(), value: "done".into() }]);
+    let session = Path::new(&world.session);
+    std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o500)).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(world.state().posts[0].clicks_seen, None);
+    assert!(world.state().posts[0].error.is_some());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.ask(&ask.id).is_open());
+    assert_eq!(world.state().posts[0].clicks_seen.as_deref(), Some("1790000200.000001"));
 }
 
 #[test]
@@ -133,7 +284,7 @@ fn a_card_keeps_within_block_kits_limits() {
     ask.title = "t".repeat(400);
     ask.context = Some(long.clone());
     ask.options[0] = long.clone();
-    let card = open_card(&ask, from("s"), OWNER);
+    let card = open_card(&ask, from("s"), OWNER, false);
     assert_eq!(card.blocks[0]["text"]["text"].as_str().unwrap().chars().count(), HEADER_CHARS);
     let sections: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["fields"].is_array()).collect();
     assert_eq!(sections.len(), OPTION_SECTIONS);
@@ -163,7 +314,7 @@ fn an_answered_option_at_the_length_limit_stays_within_it() {
         })
         .collect();
     let mut ask = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
-    assert_eq!(open_card(&ask, from("s"), OWNER).over_limits(), None);
+    assert_eq!(open_card(&ask, from("s"), OWNER, false).over_limits(), None);
     ask.close(AskStatus::Done, Some(&near), "slack");
     let card = closed_card(Some(&ask), ask.kind, None, from("s"), OWNER);
     assert_eq!(card.over_limits(), None);
@@ -278,6 +429,8 @@ struct FakeSlack {
     /// Refuse every card of more than one block, as Slack refuses blocks it
     /// cannot take.
     refuse_cards: Cell<bool>,
+    /// What the listener holds; none means no listener runs.
+    clicks: RefCell<Option<Vec<Click>>>,
 }
 
 impl FakeSlack {
@@ -316,6 +469,13 @@ impl Slack for &FakeSlack {
     }
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         self.call(format!("reply {} {} {}", to.channel, ts, text))
+    }
+    fn clicks(&self, _to: &Target, since: &str) -> Result<Vec<Click>, CallError> {
+        // A local read: not one of the calls the tests count.
+        match &*self.clicks.borrow() {
+            Some(clicks) => Ok(clicks.iter().filter(|c| newer(&c.at, since)).cloned().collect()),
+            None => Err(CallError::Failed("slck watch clicks exited with 1: the listener is not running".into())),
+        }
     }
     fn replies(&self, to: &Target, ts: &str, since: Option<&str>) -> Result<Vec<Reply>, CallError> {
         self.call(format!("replies {} {}", to.channel, ts))?;
@@ -770,6 +930,7 @@ fn a_reply_link_is_made_from_its_threads() {
         closed_at: None,
         acknowledge: false,
         deliver: None,
+        clicks_seen: None,
         error: None,
         title: None,
         from: None,
@@ -982,7 +1143,7 @@ fn slck_round_trip() {
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
-    let posted = Slck.post(&to, &open_card(&ask, from, &owner)).unwrap();
+    let posted = Slck.post(&to, &open_card(&ask, from, &owner, false)).unwrap();
     println!("posted {:?}", posted);
     assert!(posted.permalink.as_deref().is_some_and(|l| l.starts_with("https://")));
     let thread = Slck.replies(&to, &posted.ts, None).unwrap();
