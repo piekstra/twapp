@@ -204,6 +204,15 @@ pub fn run(args: GuiArgs) {
                     log::info!("removed {} legacy session app bundles", removed);
                 }
             });
+            // Copies of attached files go with their items; this reaches the
+            // sessions where nothing is added or removed again.
+            std::thread::spawn(|| loop {
+                let removed = crate::cli::asks::prune_all_staged(chrono::Utc::now());
+                if removed > 0 {
+                    log::info!("removed the attached-file copies of {} closed or removed items", removed);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
+            });
 
             // Build macOS menu with View > Appearance theme toggle
             let current_theme = crate::cli::config::get_theme_preference();

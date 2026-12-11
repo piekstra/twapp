@@ -596,18 +596,27 @@ impl World {
     fn ask(&self, id: &str) -> Ask {
         asks::load(Path::new(&self.session)).into_iter().find(|a| a.id == id).unwrap()
     }
-    /// A copy of an attached file, where `add --attach` keeps them, with
-    /// these contents.
+    /// A file the session made, with these contents.
     fn file(&self, name: &str, contents: &[u8]) -> String {
-        let into = asks::staging_root().unwrap().join(self.dir.file_name().unwrap());
+        let into = self.dir.join("made");
         std::fs::create_dir_all(&into).unwrap();
-        let path = into.canonicalize().unwrap().join(name);
+        let path = into.join(name);
         std::fs::write(&path, contents).unwrap();
         path.to_string_lossy().to_string()
     }
-    fn attach(&self, id: &str, files: &[&String]) {
+    /// Attach the files as `add --attach` does: twapp's copies, which it
+    /// returns.
+    fn attach(&self, id: &str, files: &[&String]) -> Vec<String> {
+        let sources: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let staged = asks::stage(Path::new(&self.session), id, &sources).unwrap();
+        self.list(id, &staged);
+        staged
+    }
+    /// Write the item's list of files as is, as anything in the session
+    /// directory can.
+    fn list(&self, id: &str, files: &[String]) {
         asks::update(Path::new(&self.session), id, |a| {
-            a.attachments = files.iter().map(|f| f.to_string()).collect();
+            a.attachments = files.to_vec();
             Ok(())
         })
         .unwrap();
@@ -767,35 +776,49 @@ fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
     world.attach(&ask.id, &[&art, &alt]);
     engine.tick(&world.host, chrono::Utc::now());
     let ts = world.state().posts[0].ts.clone();
+    let text = slack.text(&ts);
+    assert!(text.contains(":paperclip: In the thread: mardi-gras.gif") && text.contains(":hourglass_flowing_sand: Being uploaded into the thread: alt.png"), "one file per pass: {}", text);
+    engine.tick(&world.host, chrono::Utc::now());
     assert!(slack.text(&ts).contains(":paperclip: In the thread: mardi-gras.gif, alt.png"), "the card says so once they are: {}", slack.text(&ts));
     let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).cloned().collect::<Vec<_>>();
-    assert_eq!(attaches(), vec![format!("attach C0TEST0001 {} [mardi-gras.gif alt.png] Files for this decision: mardi-gras.gif, alt.png", ts)]);
+    assert_eq!(
+        attaches(),
+        vec![
+            format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts),
+            format!("attach C0TEST0001 {} [alt.png] File for this decision: alt.png", ts)
+        ]
+    );
     engine.polled.clear();
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches().len(), 1, "uploaded once");
+    assert_eq!(attaches().len(), 2, "uploaded once");
 
-    // The session changes the art: only that file goes up again. A file
-    // gone before its upload, one outside twapp's copies (a planted asks
-    // file naming a key) and one that is no picture are each noted once and
-    // never uploaded.
+    // The session changes the art and attaches it again: only that file
+    // goes up again. A copy gone before its upload, and a file that is no
+    // picture, are each noted once and never uploaded. So are two paths
+    // written into the list by hand: a key outside twapp's copies, and a
+    // copy made for another item.
     world.file("mardi-gras.gif", b"GIF89a frame one, then two");
     let gone = world.file("gone.png", PNG);
-    std::fs::remove_file(&gone).unwrap();
+    let notes = world.file("notes.txt", b"plain text");
+    let mut list = world.attach(&ask.id, &[&art, &alt, &gone, &notes]);
+    std::fs::remove_file(&list[2]).unwrap();
     let key = world.dir.join("id_ed25519");
     std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
-    let key = key.to_string_lossy().to_string();
-    let notes = world.file("notes.txt", b"plain text");
-    world.attach(&ask.id, &[&art, &alt, &gone, &key, &notes]);
+    list.push(key.to_string_lossy().to_string());
+    let poster = world.file("poster.png", PNG);
+    list.extend(asks::stage(Path::new(&world.session), "0ther1d", &[poster]).unwrap());
+    world.list(&ask.id, &list);
     engine.tick(&world.host, chrono::Utc::now());
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches()[1], format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts));
-    assert_eq!(attaches().len(), 2);
+    assert_eq!(attaches()[2], format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts));
+    assert_eq!(attaches().len(), 3);
     let log = world.log();
     assert_eq!(log.matches("the file is gone").count(), 1, "{}", log);
-    assert_eq!(log.matches(&format!("cannot attach {} to decision {} from {}: not a copy twapp made", key, ask.id, world.session)).count(), 1, "{}", log);
+    assert_eq!(log.matches("not a copy twapp made when this item was added").count(), 2, "{}", log);
+    assert!(log.contains(&format!("cannot attach {} to decision {} from {}: not a copy", key.display(), ask.id, world.session)), "{}", log);
     assert_eq!(log.matches("notes.txt to decision").count(), 1, "{}", log);
     assert!(log.contains("not a picture (PNG, JPEG, GIF, WebP) or a video"), "{}", log);
-    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: gone.png, id_ed25519, notes.txt"), "{}", slack.text(&ts));
+    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: gone.png, notes.txt, id_ed25519, poster.png"), "{}", slack.text(&ts));
 
     // Answered: nothing more is uploaded.
     world.file("alt.png", &[PNG, b"redrawn"].concat());
@@ -803,8 +826,9 @@ fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
     engine.polled.clear();
     engine.tick(&world.host, chrono::Utc::now());
     assert!(!world.ask(&ask.id).is_open());
+    world.attach(&ask.id, &[&art, &alt]);
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches().len(), 2);
+    assert_eq!(attaches().len(), 3);
 }
 
 #[test]
@@ -847,11 +871,11 @@ fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
 
     // A failure whose files are then gone leaves no error behind.
     let flow = world.file("flow.png", PNG);
-    world.attach(&other.id, &[&flow]);
+    let copies = world.attach(&other.id, &[&flow]);
     *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: ratelimited".into()));
     engine.tick(&world.host, chrono::Utc::now());
     assert!(world.state().posts[1].attach_error.is_some());
-    std::fs::remove_file(&flow).unwrap();
+    std::fs::remove_file(&copies[0]).unwrap();
     engine.tick(&world.host, chrono::Utc::now());
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.state().posts[1].attach_error, None, "nothing is left to upload");
@@ -859,7 +883,7 @@ fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
 }
 
 #[test]
-fn an_upload_that_may_have_finished_is_not_made_again() {
+fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
@@ -868,11 +892,15 @@ fn an_upload_that_may_have_finished_is_not_made_again() {
     let ask = world.add(AskKind::Action, "Check the new layout", &[]);
     world.attach(&ask.id, &[&shot]);
     *slack.fail_on.borrow_mut() = Some("attach".into());
-    *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not finish within 180s".into()));
+    *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not finish within 61s".into()));
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
     assert_eq!((post.attaching.len(), post.attached.len(), post.attach_error), (1, 0, None));
-    assert!(slack.text(&post.ts).contains(":grey_question: May be in the thread (the upload did not confirm): layout.png"), "{}", slack.text(&post.ts));
+    assert!(
+        slack.text(&post.ts).contains(":grey_question: May be in the thread (the upload did not confirm; `twapp slack resume` sends it again): layout.png"),
+        "{}",
+        slack.text(&post.ts)
+    );
     *slack.fail.borrow_mut() = None;
     engine.tick(&world.host, chrono::Utc::now());
     let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count();
@@ -881,14 +909,23 @@ fn an_upload_that_may_have_finished_is_not_made_again() {
     // The window quit during an upload: the record made before the call
     // keeps it from being made again.
     let second = world.file("second.png", &[PNG, b"two"].concat());
-    world.attach(&ask.id, &[&shot, &second]);
+    let copies = world.attach(&ask.id, &[&shot, &second]);
     let mut state = world.state();
-    state.posts[0].attaching.push(attachment_key(&second).unwrap());
+    state.posts[0].attaching.push(attachment_key(&copies[1]).unwrap());
     save_state(&world.dir.join("state/state.json"), &state).unwrap();
     let mut restarted = world.engine(&slack);
     restarted.tick(&world.host, chrono::Utc::now());
     assert_eq!(attaches(), 1);
-    assert!(slack.text(&post.ts).contains("May be in the thread (the upload did not confirm): layout.png, second.png"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("sends it again): layout.png, second.png"), "{}", slack.text(&post.ts));
+
+    // `twapp slack resume` sends both again, one per pass.
+    world.resume("studio");
+    restarted.tick(&world.host, chrono::Utc::now());
+    restarted.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches(), 3);
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.attaching.len(), post.attached.len()), (0, 2));
+    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: layout.png, second.png"), "{}", slack.text(&post.ts));
 }
 
 #[test]

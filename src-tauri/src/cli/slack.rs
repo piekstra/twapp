@@ -12,8 +12,9 @@
 //! it as an answer given in the window is, sends it to the session, and
 //! keeps the message current when the item is answered, done or dropped
 //! anywhere else. The item's attached files are uploaded into the card's
-//! thread while it is open; a failed upload is retried on its own and never
-//! stops the route.
+//! thread while it is open, one file per pass, and only from the copies
+//! `add --attach` made for that item; a failed upload is retried on its own
+//! and never stops the route.
 //!
 //! An answer counts only on the route the item was posted on: a reply or a
 //! click by that route's owner, on the message twapp posted, read with that
@@ -48,9 +49,11 @@ use super::config::SlackRoute;
 
 /// How long one `slck` call may take before it counts as hung.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// An upload of an item's files (at most `asks::ATTACH_MOST` of
-/// `asks::ATTACH_BYTES`) may take longer than other calls.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long the upload of one file may take: a minute, and a second for
+/// each 128 KiB (1 Mbit/s), so 20 MB gets about three and a half minutes.
+fn upload_timeout(bytes: u64) -> Duration {
+    Duration::from_secs(60 + bytes / (128 * 1024))
+}
 /// How long a failed upload waits before it is tried again.
 const ATTACH_RETRY: Duration = Duration::from_secs(10 * 60);
 /// How often a posted item's thread is read: each minute for a day, then
@@ -364,12 +367,14 @@ enum Upload {
     Refused(String),
 }
 
+/// Where the file stands; before the item is posted, every file there is
+/// due.
 fn upload_of(path: &str, post: Option<&Post>) -> Upload {
     let (attached, attaching): (&[String], &[String]) = post.map_or((&[], &[]), |p| (&p.attached, &p.attaching));
     match attachment_key(path) {
         Some(key) if attached.contains(&key) => Upload::Done,
         Some(key) if attaching.contains(&key) => Upload::Unsure,
-        Some(key) => match uploadable(path) {
+        Some(key) => match post.map_or(Ok(()), |p| uploadable(path, &p.session, &p.ask)) {
             Ok(()) => Upload::Due(key),
             Err(why) => Upload::Refused(why),
         },
@@ -387,16 +392,17 @@ fn upload_of(path: &str, post: Option<&Post>) -> Upload {
     }
 }
 
-/// Whether the engine may upload this file: one of the copies `twapp ...
-/// add --attach` made (`asks::staging_root`), still a picture or video
-/// within the size limit. Checked at upload time, since the asks file can
-/// be written by anything in the session directory, not only `add`.
-fn uploadable(path: &str) -> Result<(), String> {
-    let root = asks::staging_root()?;
+/// Whether the engine may upload this file into the item's thread: one of
+/// the copies `twapp ... add --attach` made for this item of this session
+/// (`asks::staging_dir`), still a picture or video within the size limit.
+/// Checked at upload time, since the asks file can be written by anything
+/// in the session directory, not only `add`.
+fn uploadable(path: &str, session: &str, ask: &str) -> Result<(), String> {
+    let root = asks::staging_dir(Path::new(session), ask)?;
     let root = root.canonicalize().unwrap_or(root);
     let real = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
     if !real.starts_with(&root) {
-        return Err(format!("not a copy twapp made when the item was added (those are in {})", root.display()));
+        return Err(format!("not a copy twapp made when this item was added (those are in {})", root.display()));
     }
     let meta = std::fs::metadata(&real).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > asks::ATTACH_BYTES {
@@ -435,7 +441,7 @@ fn files_line(ask: &Ask, post: Option<&Post>) -> Option<serde_json::Value> {
         parts.push(format!(":hourglass_flowing_sand: Being uploaded into the thread: {}", names(&due)));
     }
     if !unsure.is_empty() {
-        parts.push(format!(":grey_question: May be in the thread (the upload did not confirm): {}", names(&unsure)));
+        parts.push(format!(":grey_question: May be in the thread (the upload did not confirm; `twapp slack resume` sends it again): {}", names(&unsure)));
     }
     if !not.is_empty() {
         parts.push(format!(":warning: Not in the thread, see them in the twapp window: {}", names(&not)));
@@ -1105,6 +1111,9 @@ pub struct Engine<S: Slack> {
     clicks: HashMap<String, Result<Vec<Click>, String>>,
     /// When each post's upload last failed.
     attach_failed: HashMap<(String, String), Instant>,
+    /// Whether this pass made its upload: one file per pass, so a slow
+    /// upload holds up the reading of replies and clicks for one file only.
+    uploaded: bool,
 }
 
 /// What one pass did with each route's calls.
@@ -1116,7 +1125,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), attach_failed: HashMap::new() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), attach_failed: HashMap::new(), uploaded: false }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1129,12 +1138,16 @@ impl<S: Slack> Engine<S> {
     pub fn tick(&mut self, host: &dyn Host, now: chrono::DateTime<chrono::Utc>) {
         let mut state = load_state(&self.state_path);
         let mut changed = false;
+        self.uploaded = false;
         for name in take_resume(&self.state_path) {
             if let Some(entry) = state.routes.get_mut(&name) {
                 entry.error = None;
             }
-            // Sends it left unconfirmed are made again.
+            // Sends and uploads it left unconfirmed are made again.
             state.sending.retain(|s| s.route != name);
+            for post in state.posts.iter_mut().filter(|p| p.route == name) {
+                post.attaching.clear();
+            }
             self.retry_at.remove(&name);
             log_line(&self.state_path, &format!("route {} resumed", name));
             changed = true;
@@ -1650,13 +1663,14 @@ impl<S: Slack> Engine<S> {
         outcome
     }
 
-    /// Upload the item's files its thread does not have yet, in one reply.
+    /// Upload a file the item's thread does not have yet, as its own reply:
+    /// one per pass across every post, so the others follow on later passes.
     /// A file gone, or one twapp does not upload (`uploadable`), is noted
-    /// once. The files are recorded in `attaching` before the call, so one
-    /// that may have gone up is never sent again. A failed upload is kept on
-    /// the post and tried again after `ATTACH_RETRY`; it never fails the
-    /// route, so a profile that cannot upload still posts and reads. Returns
-    /// whether a call was made.
+    /// once. The file is recorded in `attaching` before the call, so one
+    /// that may have gone up is not sent again until `twapp slack resume`.
+    /// A failed upload is kept on the post and tried again after
+    /// `ATTACH_RETRY`; it never fails the route, so a profile that cannot
+    /// upload still posts and reads. Returns whether a call was made.
     fn attach(&mut self, state: &mut State, index: usize, ask: &Ask, to: &Target) -> Result<bool, CallError> {
         let post = state.posts[index].clone();
         let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
@@ -1690,13 +1704,17 @@ impl<S: Slack> Engine<S> {
             }
             self.save(state)?;
         }
-        if files.is_empty() || self.attach_failed.get(&failed).is_some_and(|at| at.elapsed() < ATTACH_RETRY) {
+        if files.is_empty() || self.uploaded || self.attach_failed.get(&failed).is_some_and(|at| at.elapsed() < ATTACH_RETRY) {
             return Ok(false);
         }
+        // One file per call and per pass: a slow one holds up neither the
+        // others nor the reading of the route for longer than its own upload.
+        self.uploaded = true;
+        let (files, keys) = (vec![files.swap_remove(0)], vec![keys.swap_remove(0)]);
         state.posts[index].attaching.extend(keys.iter().cloned());
         self.save(state)?;
         let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
-        let comment = format!("{} for this {}: {}", if files.len() == 1 { "File" } else { "Files" }, ask.kind.noun(), names.join(", "));
+        let comment = format!("File for this {}: {}", ask.kind.noun(), names.join(", "));
         let result = self.slack.attach(to, &post.ts, &files, &comment);
         let entry = &mut state.posts[index];
         match result {
@@ -1951,7 +1969,8 @@ impl Slack for Slck {
             args.extend(["--file", file.as_str()]);
         }
         args.extend(["--", &to.channel, comment]);
-        self.run_paced(to, &args, None, true, UPLOAD_TIMEOUT).map(|_| ())
+        let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+        self.run_paced(to, &args, None, true, upload_timeout(bytes)).map(|_| ())
     }
 
     fn replies(&self, to: &Target, ts: &str, since: Option<&str>) -> Result<Vec<Reply>, CallError> {
@@ -2274,7 +2293,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                 }
                 if !post.attaching.is_empty() {
                     let names: Vec<String> = post.attaching.iter().map(|k| file_name(k.split('|').next().unwrap_or(k))).collect();
-                    println!("    files whose upload did not confirm (not made again): {}", names.join(", "));
+                    println!("    files whose upload did not confirm (twapp slack resume --route {} sends them again): {}", post.route, names.join(", "));
                 }
             }
             0
@@ -2287,12 +2306,14 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     return 1;
                 }
             }
-            let held = |name: &str| state.routes.get(name).is_some_and(|e| e.error.is_some()) || state.sending.iter().any(|s| s.route == name);
+            let held = |name: &str| {
+                state.routes.get(name).is_some_and(|e| e.error.is_some()) || state.sending.iter().any(|s| s.route == name) || state.posts.iter().any(|p| p.route == name && !p.attaching.is_empty())
+            };
             let wanted: Vec<String> = routes.iter().map(|r| r.name.clone()).filter(|n| route.as_ref().is_none_or(|r| r == n)).filter(|n| held(n)).collect();
             if wanted.is_empty() {
                 match route {
-                    Some(name) => println!("{} is not stopped or failing.", name),
-                    None => println!("No route is stopped or failing."),
+                    Some(name) => println!("{} is not stopped or failing, and has no uploads that did not confirm.", name),
+                    None => println!("No route is stopped or failing, or has uploads that did not confirm."),
                 }
                 return 0;
             }

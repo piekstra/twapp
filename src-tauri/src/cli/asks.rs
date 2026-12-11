@@ -312,13 +312,46 @@ fn staging_of(dir: &Path) -> Result<PathBuf, String> {
     Ok(staging_root()?.join(digest))
 }
 
+/// The file in a session's staging directory naming the session, so the
+/// copies can be pruned when nothing else runs there (`prune_all_staged`).
+const STAGED_SESSION: &str = ".session";
+
+/// An item's staging directory. The id comes from the asks file, which
+/// anything in the session directory can write, so only a plain id (letters,
+/// digits and dashes) names one: never a path.
+pub fn staging_dir(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let plain = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !plain {
+        return Err(format!("item id {:?} is not a plain id", crate::summary::truncate_chars(id, 80)));
+    }
+    Ok(staging_of(dir)?.join(id))
+}
+
+/// Make the directory and those between it and the staging root
+/// owner-only: the copies are the user's pictures.
+fn private_dirs(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let root = staging_root()?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(|e| format!("creating {}: {}", path.display(), e))?;
+    for dir in path.ancestors().take_while(|d| d.starts_with(&root)) {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("making {} private: {}", dir.display(), e))?;
+    }
+    Ok(())
+}
+
 /// Copy the files into the item's staging directory, each under its own
 /// name (another of the same name gets a number), leaving a copy alone when
 /// its bytes are the same so it is not uploaded again, and removing copies
-/// no longer attached. Returns the copies' paths.
-fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String> {
-    let into = staging_of(dir)?.join(id);
-    std::fs::create_dir_all(&into).map_err(|e| format!("creating {}: {}", into.display(), e))?;
+/// no longer attached. Returns the copies' paths. The copies and their
+/// directories are owner-only, and a source is read only as a regular file.
+pub(crate) fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String> {
+    let into = staging_dir(dir, id)?;
+    private_dirs(&into)?;
+    let marker = staging_of(dir)?.join(STAGED_SESSION);
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(&*key.to_string_lossy()) {
+        super::fsutil::write_atomic_private(&marker, key.to_string_lossy().as_bytes()).map_err(|e| format!("writing {}: {}", marker.display(), e))?;
+    }
     let mut staged: Vec<String> = Vec::new();
     for source in sources {
         let name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
@@ -332,9 +365,9 @@ fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String
             target = into.join(format!("{}-{}{}", stem, n, ext));
             n += 1;
         }
-        let bytes = std::fs::read(source).map_err(|e| format!("cannot attach {}: {}", source, e))?;
-        if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
-            super::fsutil::write_atomic(&target, &bytes).map_err(|e| format!("copying {}: {}", source, e))?;
+        let bytes = super::fsutil::read_regular_file(Path::new(source)).map_err(|e| format!("cannot attach {}: {}", source, e))?;
+        if super::fsutil::read_regular_file(&target).ok().as_deref() != Some(bytes.as_slice()) {
+            super::fsutil::write_atomic_private(&target, &bytes).map_err(|e| format!("copying {}: {}", source, e))?;
         }
         staged.push(target.to_string_lossy().to_string());
     }
@@ -355,18 +388,66 @@ fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String
 const STAGED_KEEP: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
 /// Remove the copies of items that are gone or closed for `STAGED_KEEP`.
-fn prune_staged(dir: &Path, asks: &[Ask], now: chrono::DateTime<chrono::Utc>) {
-    let Ok(root) = staging_of(dir) else { return };
-    let Ok(entries) = std::fs::read_dir(&root) else { return };
+/// Returns how many items' copies went.
+fn prune_staged(dir: &Path, asks: &[Ask], now: chrono::DateTime<chrono::Utc>) -> usize {
+    let Ok(root) = staging_of(dir) else { return 0 };
+    prune_items(&root, |id| {
+        asks.iter().find(|a| a.id == id).is_some_and(|a| {
+            a.is_open() || a.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
+        })
+    })
+}
+
+/// Remove each item directory in a session's staging directory that `keep`
+/// does not keep.
+fn prune_items(root: &Path, keep: impl Fn(&str) -> bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut removed = 0;
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().to_string();
-        let keep = asks.iter().find(|a| a.id == id).is_some_and(|a| {
-            a.is_open() || a.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
-        });
-        if !keep {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || keep(&id) {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
         }
     }
+    removed
+}
+
+/// Prune every session's copies, for the window to run at its start and
+/// daily, so copies go even from a session where nothing is added or
+/// removed again. A session whose asks file does not parse is left alone.
+/// One whose directory is gone (deleted, or renamed, which moves its asks
+/// but not its copies) keeps an item's copies for `STAGED_KEEP` after the
+/// item's directory last changed. Returns how many items' copies went.
+pub fn prune_all_staged(now: chrono::DateTime<chrono::Utc>) -> usize {
+    let Ok(root) = staging_root() else { return 0 };
+    let Ok(sessions) = std::fs::read_dir(&root) else { return 0 };
+    prune_sessions(sessions.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()), now)
+}
+
+/// `prune_all_staged` over these sessions' staging directories.
+fn prune_sessions(sessions: impl Iterator<Item = PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
+    let mut removed = 0;
+    for staged in sessions {
+        let session = std::fs::read_to_string(staged.join(STAGED_SESSION)).ok().map(PathBuf::from).filter(|d| d.is_dir());
+        removed += match session {
+            Some(dir) => match load_for_update(&dir) {
+                Ok(asks) if staging_of(&dir).is_ok_and(|s| s == staged) => prune_staged(&dir, &asks, now),
+                _ => 0,
+            },
+            None => prune_items(&staged, |id| {
+                let changed = std::fs::metadata(staged.join(id)).and_then(|m| m.modified()).ok().map(chrono::DateTime::<chrono::Utc>::from);
+                changed.is_some_and(|at| now - at < STAGED_KEEP)
+            }),
+        };
+        let left = std::fs::read_dir(&staged).map(|e| e.flatten().filter(|e| e.file_name() != STAGED_SESSION).count()).unwrap_or(1);
+        if left == 0 {
+            let _ = std::fs::remove_dir_all(&staged);
+        }
+    }
+    removed
 }
 
 /// The files to attach, each an existing picture or video within
@@ -1051,6 +1132,25 @@ mod tests {
         let names: Vec<String> = two.attachments.iter().map(|p| Path::new(p).file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, vec!["alt.png", "alt-2.png"]);
 
+        // The copies are owner-only, and a source is read only as a regular
+        // file, never through a link swapped in after the check.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let copy = Path::new(&two.attachments[0]);
+            assert_eq!(mode(copy), 0o600);
+            for dir in [copy.parent().unwrap(), &staging_of(&d).unwrap(), &staging_root().unwrap()] {
+                assert_eq!(mode(dir), 0o700, "{}", dir.display());
+            }
+            std::os::unix::fs::symlink(d.join("alt.png"), d.join("link.png")).unwrap();
+            let err = stage(&d, &two.id, &[d.join("link.png").to_string_lossy().to_string()]).unwrap_err();
+            assert!(err.contains("regular file"), "{}", err);
+        }
+        // An id from the asks file never names a path.
+        for id in ["../elsewhere", "a/b", "", ".."] {
+            assert!(stage(&d, id, &[]).unwrap_err().contains("is not a plain id"), "{:?}", id);
+        }
+
         // Copies go with the item: at once when it is removed, 30 days
         // after it closed otherwise.
         remove(&d, &two.id).unwrap();
@@ -1068,6 +1168,45 @@ mod tests {
         assert!(!staging_of(&d).unwrap().join(&kept.id).exists());
         let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_window_prunes_copies_where_nothing_is_added_again() {
+        let now = chrono::Utc::now();
+        let poster = std::env::temp_dir().join(format!("twapp-poster-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&poster, PNG).unwrap();
+        let source = vec![poster.to_string_lossy().to_string()];
+
+        // A session with an open item and one closed now.
+        let d = dir();
+        let (open, _) = add(&d, AskKind::Decision, "Approve the poster?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let (done, _) = add(&d, AskKind::Action, "Print the poster", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        update(&d, &done.id, |a| {
+            a.close(AskStatus::Done, None, "window");
+            Ok(())
+        })
+        .unwrap();
+        // A session deleted since its item was added.
+        let gone = dir();
+        let (left, _) = add(&gone, AskKind::Decision, "Approve the banner?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let gone_staged = staging_of(&gone).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let sessions = || [staging_of(&d).unwrap(), gone_staged.clone()].into_iter();
+
+        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(29)), 0);
+        assert!(gone_staged.join(&left.id).exists(), "kept for 30 days: the session may have been renamed");
+        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(31)), 2);
+        assert!(staging_of(&d).unwrap().join(&open.id).exists(), "an open item keeps its copies");
+        assert!(!staging_of(&d).unwrap().join(&done.id).exists());
+        assert!(!gone_staged.exists(), "a session's directory goes with its last copies");
+
+        // A session whose asks file does not parse is left alone.
+        std::fs::write(path_in(&d), "{ not json").unwrap();
+        assert_eq!(prune_sessions(sessions(), now + chrono::TimeDelta::days(400)), 0);
+        assert!(staging_of(&d).unwrap().join(&open.id).exists());
+        let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_file(&poster);
     }
 
     #[test]
