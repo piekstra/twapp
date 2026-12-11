@@ -486,6 +486,14 @@ export default function SessionPanel({
               <span className="panel-slack-value" title={session.slack.label ?? session.slack.route}>
                 {session.slack.label ?? session.slack.route}
               </span>
+              {(session.slack.also?.length ?? 0) > 0 && (
+                <span
+                  className="panel-slack-state also"
+                  title={`This session also matches ${session.slack.also!.join(", ")}. The first matching route in config.yaml wins, so its items go to ${session.slack.route}.`}
+                >
+                  +{session.slack.also!.length}
+                </span>
+              )}
               {session.slack.state !== "ok" && (
                 <span
                   className={`panel-slack-state ${session.slack.state}`}

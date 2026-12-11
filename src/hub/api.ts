@@ -104,6 +104,8 @@ export interface SlackRoute {
   /** ok; failing (calls fail and are retried); stopped (until `twapp slack resume`); none. */
   state: "ok" | "failing" | "stopped" | "none";
   error: string | null;
+  /** Other routes the session matches too; the first in config.yaml wins. */
+  also?: string[];
 }
 
 /** A tangent the session took away from its main effort. */

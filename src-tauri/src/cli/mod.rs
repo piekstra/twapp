@@ -1881,6 +1881,10 @@ fn print_slack_routes(sessions: &[serde_json::Value]) {
                 if state != "ok" {
                     head.push_str(&format!(", {}: {}", state, field("error")));
                 }
+                let also: Vec<&str> = slack.get("also").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+                if !also.is_empty() {
+                    head.push_str(&format!(", also matching {}", also.join(", ")));
+                }
                 head
             }
         };

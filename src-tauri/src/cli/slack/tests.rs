@@ -412,6 +412,62 @@ fn a_send_that_hung_stops_the_route_and_is_not_made_again_until_resumed() {
 }
 
 #[test]
+fn twapp_slack_resume_asks_the_window_which_starts_the_route_again() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &[]);
+    *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not answer".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(engine.retry_at.contains_key("studio"));
+    *slack.fail.borrow_mut() = None;
+
+    request_resume_at(&engine.state_path, &["studio".to_string()]).unwrap();
+    request_resume_at(&engine.state_path, &["studio".to_string()]).unwrap();
+    assert_eq!(std::fs::read_to_string(world.dir.join("state/resume.json")).unwrap(), r#"["studio"]"#);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert!(state.routes["studio"].error.is_none());
+    assert_eq!((state.posts.len(), state.sending.len()), (1, 0));
+    assert!(!world.dir.join("state/resume.json").exists(), "a request is taken once");
+
+    std::fs::write(world.dir.join("state/resume.json"), "studio").unwrap();
+    assert!(take_resume(&engine.state_path).is_empty());
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains("ignored a resume request that does not parse"), "{}", log);
+}
+
+#[test]
+fn an_answer_that_cannot_be_recorded_is_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "2".into() }];
+    let session = Path::new(&world.session);
+    std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o500)).unwrap();
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state = world.state();
+    assert_eq!(state.posts[0].seen.as_deref(), Some(ts.as_str()), "the reply is not passed over");
+    let error = state.routes["studio"].error.clone().unwrap();
+    assert!(error.message.contains("recording the answer") && !error.stopped, "{:?}", error);
+    assert!(world.ask(&ask.id).is_open());
+
+    engine.polled.clear();
+    engine.retry_at.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
+    assert!(world.state().routes["studio"].error.is_none());
+}
+
+#[test]
 fn a_send_left_unconfirmed_by_an_earlier_window_stops_its_route() {
     let world = World::new();
     let slack = FakeSlack::default();
@@ -671,6 +727,29 @@ fn routes_match_by_effort_name_directory_or_repository_then_default() {
     personal.default = true;
     let routes = vec![studio, personal];
     assert_eq!(route_for(&routes, &facts("/x", "y", None, none)).map(|r| r.name.as_str()), Some("personal"));
+    assert!(also_matching(&routes, &facts("/x", "y", None, none), &routes[1]).is_empty(), "a default route catches, it does not match");
+}
+
+#[test]
+fn a_session_matching_two_routes_shows_the_other() {
+    let mut a = route("a", "C1", "U1");
+    a.names = vec!["*clock*".into()];
+    let mut b = route("b", "C2", "U2");
+    b.efforts = vec!["Clock*".into()];
+    let routes = vec![a, b];
+    let facts = SessionFacts { dir: "/x", name: "clock work", effort: Some("Clock work"), repos: &[] };
+    assert_eq!(route_for(&routes, &facts).map(|r| r.name.as_str()), Some("a"), "the first in config.yaml wins");
+    assert_eq!(also_matching(&routes, &facts, &routes[0]), vec!["b".to_string()]);
+
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.routes = routes;
+    engine.tick(&world.host, chrono::Utc::now());
+    let shown = world.host.shown.borrow()[&world.session].clone();
+    assert_eq!((shown.route.as_deref(), shown.also.clone()), (Some("a"), vec!["b".to_string()]));
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains("matches routes a and b; posting to a"), "{}", log);
 }
 
 #[test]

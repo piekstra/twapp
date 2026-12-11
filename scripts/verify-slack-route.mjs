@@ -25,7 +25,7 @@ const withRoute = slack => {
 const label = 'A workspace with a long name #decisions-for-developer-tools';
 const cases = [
   ['routed', withRoute({ route: 'dev', label, state: 'ok', error: null }), label],
-  ['stopped', withRoute({ route: 'dev', label, state: 'stopped', error: 'slck messages thread did not answer within 30s' }), label],
+  ['stopped', withRoute({ route: 'dev', label, state: 'stopped', error: 'slck messages thread did not answer within 30s', also: ['studio'] }), label],
   ['none', withRoute({ route: null, label: null, state: 'none', error: null }), 'None'],
   ['off', withRoute(undefined), null],
 ];
@@ -77,11 +77,15 @@ try {
     }
     if (shown !== null) {
       assert.equal(await line.locator('.panel-slack-value').getAttribute('title'), name === 'none' ? 'No route matches this session' : shown);
-      const state = line.locator('.panel-slack-state');
+      const state = line.locator('.panel-slack-state:not(.also)');
       assert.equal(await state.count(), name === 'stopped' ? 1 : 0);
+      const also = line.locator('.panel-slack-state.also');
+      assert.equal(await also.count(), name === 'stopped' ? 1 : 0);
       if (name === 'stopped') {
         assert.equal(await state.textContent(), 'stopped');
         assert.match(await state.getAttribute('title'), /twapp slack resume --route dev/);
+        assert.equal(await also.textContent(), '+1');
+        assert.match(await also.getAttribute('title'), /also matches studio/);
       }
     }
     // The effort row and the Slack line under it, with some of the panel around them.

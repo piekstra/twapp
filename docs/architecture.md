@@ -372,8 +372,14 @@ in `config.yaml` sets at least one route.
   route, else none. Repositories come from the git config of the session
   directory and of each directory directly inside it (a worktree's `.git`
   file is followed), read again every ten minutes. The window keeps each
-  session's route label (`SessionView.slack`) for the panel and `twapp
-  status`; `twapp slack route` computes the same from the CLI.
+  session's route (`SessionView.slack`) for the panel and `twapp status`;
+  `twapp slack route` computes the same from the CLI, and shows the route
+  without its state while `state.json` does not parse. A session whose
+  patterns match more than one route, such as a directory holding
+  checkouts of two clients' repositories, posts to the first in
+  `config.yaml`. The others are listed in `also`, which the panel shows as a
+  `+N` badge and `twapp slack route` and `twapp status` print, and the first
+  pass to see it logs it to `slack.log`. Put the narrower route first.
 - **Posting.** A decision or action is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
@@ -406,7 +412,11 @@ in `config.yaml` sets at least one route.
   Reply text therefore cannot pass for another author's row. A send must
   print `Message sent (ts: …)`.
 - **Answers are not lost.** The newest reply seen moves past a reply only
-  once it is handled, so a read that fails leaves it to be read again. A
+  once it is handled, so a read that fails leaves it to be read again. An
+  answer the session's asks file cannot take (it cannot be written) is a
+  failed call: the route shows as failing and the reply is read again on
+  the next try. Only an item closed or removed since it was read moves past
+  its answer unrecorded. A
   reply's permalink is made from the thread's own, in the form
   `chat.getPermalink` returns, so no call sits between reading an answer
   and recording it. The thread is told the answer is recorded, and the

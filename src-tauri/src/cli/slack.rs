@@ -241,7 +241,11 @@ fn log_line(path: &Path, line: &str) {
 
 /// Ask the window to start these routes' calls again.
 pub fn request_resume(routes: &[String]) -> Result<(), String> {
-    let path = resume_path_for(&state_path());
+    request_resume_at(&state_path(), routes)
+}
+
+fn request_resume_at(state: &Path, routes: &[String]) -> Result<(), String> {
+    let path = resume_path_for(state);
     let mut wanted: Vec<String> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     for route in routes {
         if !wanted.contains(route) {
@@ -258,7 +262,10 @@ fn take_resume(state: &Path) -> Vec<String> {
     let path = resume_path_for(state);
     let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
     let _ = std::fs::remove_file(&path);
-    serde_json::from_str(&text).unwrap_or_default()
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        log_line(state, &format!("ignored a resume request that does not parse ({}): {}", e, crate::summary::truncate_chars(text.trim(), 200)));
+        Vec::new()
+    })
 }
 
 /// The Slack message of each posted item in a session, by ask id.
@@ -291,6 +298,12 @@ pub struct SessionFacts<'a> {
 /// a pattern that matches it, or else the default route; none without one.
 pub fn route_for<'a>(routes: &'a [SlackRoute], facts: &SessionFacts) -> Option<&'a SlackRoute> {
     routes.iter().find(|r| matches_route(r, facts)).or_else(|| routes.iter().find(|r| r.default))
+}
+
+/// The other routes whose patterns match the session as well: the first
+/// match wins, and these are shown so a session that spans two is seen.
+pub fn also_matching(routes: &[SlackRoute], facts: &SessionFacts, chosen: &SlackRoute) -> Vec<String> {
+    routes.iter().filter(|r| r.name != chosen.name && matches_route(r, facts)).map(|r| r.name.clone()).collect()
 }
 
 fn matches_route(route: &SlackRoute, facts: &SessionFacts) -> bool {
@@ -620,17 +633,21 @@ pub struct RouteShown {
     pub state: String,
     /// The route's last error, while failing or stopped.
     pub error: Option<String>,
+    /// Other routes the session matches too; the first in config.yaml wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 impl RouteShown {
-    pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>) -> Self {
+    pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>, also: Vec<String>) -> Self {
         match route {
-            None => Self { route: None, label: None, state: "none".into(), error: None },
+            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new() },
             Some(route) => Self {
                 route: Some(route.name.clone()),
                 label: Some(route.label()),
                 state: state.map_or("ok", RouteState::condition).to_string(),
                 error: state.and_then(|s| s.error.as_ref()).map(|e| e.message.clone()),
+                also,
             },
         }
     }
@@ -662,6 +679,8 @@ pub struct Engine<S: Slack> {
     polled: HashMap<(String, String), Instant>,
     retry_at: HashMap<String, Instant>,
     repos: HashMap<String, (Instant, Vec<String>)>,
+    /// Sessions logged as matching more than one route, with those routes.
+    spanning: HashMap<String, Vec<String>>,
 }
 
 /// What one pass did with each route's calls.
@@ -673,7 +692,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -733,7 +752,7 @@ impl<S: Slack> Engine<S> {
             }
         }
         let mut calls = Calls::default();
-        let route_of = self.pass(&mut state, host, &mut calls, now);
+        let (route_of, also) = self.pass(&mut state, host, &mut calls, now);
         let mut changed = false;
         for name in calls.ok.difference(&calls.failed) {
             if let Some(entry) = state.routes.get_mut(name).filter(|e| e.error.as_ref().is_some_and(|f| !f.stopped)) {
@@ -765,7 +784,8 @@ impl<S: Slack> Engine<S> {
             route_of
                 .into_iter()
                 .map(|(session, route)| {
-                    let shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)));
+                    let also = also.get(&session).cloned().unwrap_or_default();
+                    let shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
                     (session, shown)
                 })
                 .collect(),
@@ -809,17 +829,34 @@ impl<S: Slack> Engine<S> {
         repos
     }
 
-    /// Returns each session's route.
-    fn pass(&mut self, state: &mut State, host: &dyn Host, calls: &mut Calls, now: chrono::DateTime<chrono::Utc>) -> HashMap<String, Option<SlackRoute>> {
+    /// Returns each session's route, and the other routes it matches too.
+    #[allow(clippy::type_complexity)]
+    fn pass(
+        &mut self,
+        state: &mut State,
+        host: &dyn Host,
+        calls: &mut Calls,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (HashMap<String, Option<SlackRoute>>, HashMap<String, Vec<String>>) {
         let hosted: Vec<String> = host.sessions();
         let mut names: HashMap<String, String> = HashMap::new();
         let mut route_of: HashMap<String, Option<SlackRoute>> = HashMap::new();
+        let mut also_of: HashMap<String, Vec<String>> = HashMap::new();
         for session in &hosted {
             let name = host.name(session);
             let effort = host.effort(session);
             let repos = self.repos(session);
             let facts = SessionFacts { dir: session, name: &name, effort: effort.as_deref(), repos: &repos };
-            route_of.insert(session.clone(), route_for(&self.routes, &facts).cloned());
+            let route = route_for(&self.routes, &facts).cloned();
+            let also = route.as_ref().map(|r| also_matching(&self.routes, &facts, r)).unwrap_or_default();
+            if self.spanning.get(session) != Some(&also) {
+                if let (Some(route), false) = (&route, also.is_empty()) {
+                    log_line(&self.state_path, &format!("{} matches routes {} and {}; posting to {}, the first in config.yaml", session, route.name, also.join(", "), route.name));
+                }
+                self.spanning.insert(session.clone(), also.clone());
+            }
+            route_of.insert(session.clone(), route);
+            also_of.insert(session.clone(), also);
             names.insert(session.clone(), name);
         }
         let mut sessions: BTreeSet<String> = hosted.iter().cloned().collect();
@@ -866,7 +903,7 @@ impl<S: Slack> Engine<S> {
                 }
             }
         }
-        route_of
+        (route_of, also_of)
     }
 
     /// Note when the session's unfinished posts (or one of them) stopped
@@ -1074,7 +1111,8 @@ impl<S: Slack> Engine<S> {
                 Some(link) => link,
                 None => self.slack.permalink(to, &reply.ts)?,
             };
-            let recorded = self.record(state, index, dir, ask, &answer, &link);
+            // Past the reply only once it is recorded, or the item closed.
+            let recorded = self.record(state, index, dir, ask, &answer, &link)?;
             state.posts[index].seen = Some(reply.ts.clone());
             return Ok(recorded);
         }
@@ -1085,13 +1123,16 @@ impl<S: Slack> Engine<S> {
                     Some(link) => link.clone(),
                     None => self.slack.permalink(to, &post.ts)?,
                 };
-                return Ok(self.record(state, index, dir, ask, "", &link));
+                return self.record(state, index, dir, ask, "", &link);
             }
         }
         Ok(None)
     }
 
-    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, answer: &str, link: &str) -> Option<Ask> {
+    /// Record the answer in the session's asks. `None` when the item closed
+    /// or went since it was read; an error when it is still open but could
+    /// not be recorded, so the reply is read again.
+    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, answer: &str, link: &str) -> Result<Option<Ask>, CallError> {
         let source = format!("slack:{} {}", state.posts[index].owner, link);
         let recorded = asks::update(dir, &ask.id, |a| {
             if !a.is_open() {
@@ -1106,13 +1147,17 @@ impl<S: Slack> Engine<S> {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
                 state.posts[index].acknowledge = true;
                 state.posts[index].deliver = Some(recorded.message());
-                Some(recorded)
+                Ok(Some(recorded))
             }
-            // Answered or removed elsewhere since it was read: the message
-            // follows that instead.
             Err(e) => {
-                log_line(&self.state_path, &format!("not recording {} {}: {}", ask.kind.noun(), ask.id, e));
-                None
+                let still_open = asks::load_for_update(dir).map(|asks| asks.iter().any(|a| a.id == ask.id && a.is_open()));
+                if still_open == Ok(false) {
+                    // Answered or removed elsewhere since it was read: the
+                    // message follows that instead.
+                    log_line(&self.state_path, &format!("not recording {} {}: {}", ask.kind.noun(), ask.id, e));
+                    return Ok(None);
+                }
+                Err(CallError::Failed(format!("recording the answer to {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e)))
             }
         }
     }
@@ -1342,11 +1387,16 @@ pub enum SlackCommands {
 }
 
 /// The route of the session in `dir`, as the window finds it.
-pub fn route_of_dir(routes: &[SlackRoute], dir: &Path, effort: Option<&str>) -> Option<SlackRoute> {
+/// The route of the session in `dir`, as the window finds it, and the other
+/// routes it matches too.
+pub fn route_of_dir(routes: &[SlackRoute], dir: &Path, effort: Option<&str>) -> (Option<SlackRoute>, Vec<String>) {
     let key = crate::gui::hub::session_key(&dir.to_string_lossy());
     let name = super::session::read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
     let repos = repos_of(Path::new(&key));
-    route_for(routes, &SessionFacts { dir: &key, name: &name, effort, repos: &repos }).cloned()
+    let facts = SessionFacts { dir: &key, name: &name, effort, repos: &repos };
+    let route = route_for(routes, &facts).cloned();
+    let also = route.as_ref().map(|r| also_matching(routes, &facts, r)).unwrap_or_default();
+    (route, also)
 }
 
 #[derive(Serialize)]
@@ -1357,6 +1407,8 @@ struct RouteJson<'a> {
     state: &'static str,
     since: Option<&'a str>,
     error: Option<&'a CallFailure>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    also: Vec<String>,
 }
 
 fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
@@ -1367,15 +1419,22 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
         state: entry.map_or("ok", RouteState::condition),
         since: entry.map(|e| e.since.as_str()),
         error: entry.and_then(|e| e.error.as_ref()),
+        also: Vec::new(),
     }
 }
 
 pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<String>) -> i32 {
     let path = state_path();
     let routes = super::config::get_slack_routes();
-    let state = match read_state(&path) {
-        Ok(state) => state,
-        Err(e) => {
+    let state = match (read_state(&path), &command) {
+        (Ok(state), _) => state,
+        // A route comes from config.yaml and the session alone, so it is
+        // shown without the state; the window moves a damaged file aside.
+        (Err(e), SlackCommands::Route { .. }) => {
+            eprintln!("Warning: {}; route states are not shown", e);
+            State::default()
+        }
+        (Err(e), _) => {
             eprintln!("Error: {}", e);
             return 1;
         }
@@ -1383,9 +1442,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
     match command {
         SlackCommands::Route { json, dir } => {
             let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            let route = if routes.is_empty() { None } else { route_of_dir(&routes, &dir, effort(&dir).as_deref()) };
+            let (route, also) = if routes.is_empty() { (None, Vec::new()) } else { route_of_dir(&routes, &dir, effort(&dir).as_deref()) };
             if json {
-                let value = route.as_ref().map(|r| route_json(r, &state));
+                let value = route.as_ref().map(|r| RouteJson { also: also.clone(), ..route_json(r, &state) });
                 println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
                 return 0;
             }
@@ -1397,6 +1456,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     println!("  route {}: slck profile {}, channel {}, answers from {} only", route.name, route.profile, route.channel, route.owner);
                     if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
                         println!("  {}", error.message);
+                    }
+                    if !also.is_empty() {
+                        println!("  also matches {}: the first matching route in config.yaml wins", also.join(", "));
                     }
                 }
                 None if routes.is_empty() => println!("Slack: none (config.yaml sets no slack_asks routes)"),
