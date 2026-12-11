@@ -150,13 +150,41 @@ pub struct Post {
     /// The message telling the session the answer, until it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// Why its answer could not be recorded, until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The item's title, for its card once the item is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The session's name and effort when it was posted, which its card
+    /// keeps: the window's view of a session changes (it closes, its effort
+    /// moves) without the item changing. None for a post from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PostedFrom>,
     /// Since when it cannot be followed: its session's asks do not parse,
     /// or its route was removed or changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_since: Option<String>,
 }
 
+/// The session a post came from, as its card names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostedFrom {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
 impl Post {
+    /// The session its card names: as posted, or the window's view for a
+    /// post from before twapp kept it.
+    fn origin<'a>(&'a self, now: Origin<'a>) -> Origin<'a> {
+        match &self.from {
+            Some(from) => Origin { session: &from.session, effort: from.effort.as_deref() },
+            None => now,
+        }
+    }
+
     fn finished(&self) -> bool {
         self.closed && !self.acknowledge && self.deliver.is_none()
     }
@@ -415,85 +443,252 @@ fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-fn heading(ask: &Ask, session: &str, mark: &str) -> String {
-    let noun = match ask.kind {
+/// `text` escaped and cut to fit `limit` characters once escaped, without
+/// cutting an escape in half.
+fn mrkdwn(text: &str, limit: usize) -> String {
+    let mut keep = limit;
+    loop {
+        let escaped = escape(&crate::summary::truncate_chars(text, keep));
+        let length = escaped.chars().count();
+        if length <= limit || keep <= 4 {
+            return escaped;
+        }
+        // Shrink in proportion to how far escaping grew it.
+        keep = (keep * limit / length).min(keep - 1);
+    }
+}
+
+/// A message as Slack shows it: Block Kit blocks, and the plain text that
+/// notifications and the channel list show instead.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    pub text: String,
+    pub blocks: Vec<serde_json::Value>,
+}
+
+impl Card {
+    /// What the message shows, to tell whether it must be edited.
+    fn digest(&self) -> String {
+        digest(&serde_json::to_string(self).unwrap_or_default())
+    }
+
+    /// The card as one section of its text, for when Slack refuses its
+    /// blocks. An edit sends it as a block too: one sent without blocks
+    /// would keep the old card's.
+    pub fn plain(&self) -> Card {
+        Card { text: self.text.clone(), blocks: vec![section(crate::summary::truncate_chars(&self.text, SECTION_CHARS - 3))] }
+    }
+
+    /// The first of Block Kit's limits the card breaks, if any.
+    pub fn over_limits(&self) -> Option<String> {
+        let chars = |v: &serde_json::Value| v.as_str().map_or(0, |t| t.chars().count());
+        if self.blocks.len() > BLOCKS {
+            return Some(format!("{} blocks", self.blocks.len()));
+        }
+        for block in &self.blocks {
+            let kind = block["type"].as_str().unwrap_or_default();
+            let text = chars(&block["text"]["text"]);
+            let limit = if kind == "header" { HEADER_CHARS } else { SECTION_CHARS };
+            if text > limit {
+                return Some(format!("a {} of {} characters", kind, text));
+            }
+            if let Some(fields) = block["fields"].as_array() {
+                if fields.len() > FIELDS_PER_SECTION {
+                    return Some(format!("a section of {} fields", fields.len()));
+                }
+                if let Some(n) = fields.iter().map(|f| chars(&f["text"])).find(|n| *n > FIELD_CHARS) {
+                    return Some(format!("a field of {} characters", n));
+                }
+            }
+            if let Some(n) = block["elements"].as_array().into_iter().flatten().map(|e| chars(&e["text"])).find(|n| *n > SECTION_CHARS) {
+                return Some(format!("a context of {} characters", n));
+            }
+        }
+        None
+    }
+}
+
+/// Whether Slack refused a message for its blocks or its length: a fault in
+/// that one card, which posting it as text gets past.
+fn refuses_card(error: &CallError) -> bool {
+    let lower = error.message().to_lowercase();
+    matches!(error, CallError::Failed(_)) && ["invalid_blocks", "invalid_arguments", "msg_too_long", "too_many_blocks"].iter().any(|w| lower.contains(w))
+}
+
+/// The session an item comes from, as its card names it.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin<'a> {
+    pub session: &'a str,
+    pub effort: Option<&'a str>,
+}
+
+// Block Kit's limits, in characters.
+const HEADER_CHARS: usize = 150;
+const SECTION_CHARS: usize = 3000;
+const FIELD_CHARS: usize = 2000;
+const FIELDS_PER_SECTION: usize = 10;
+const BLOCKS: usize = 50;
+/// Sections of options at most, so a card stays far below 50 blocks.
+const OPTION_SECTIONS: usize = 3;
+
+fn header(text: &str) -> serde_json::Value {
+    serde_json::json!({"type": "header", "text": {"type": "plain_text", "text": crate::summary::truncate_chars(text, HEADER_CHARS), "emoji": true}})
+}
+
+fn context(parts: &[String]) -> serde_json::Value {
+    serde_json::json!({"type": "context", "elements": [{"type": "mrkdwn", "text": parts.join("  ·  ")}]})
+}
+
+fn section(text: String) -> serde_json::Value {
+    serde_json::json!({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+}
+
+fn fields(items: &[String]) -> Vec<serde_json::Value> {
+    items
+        .chunks(FIELDS_PER_SECTION)
+        .map(|chunk| serde_json::json!({"type": "section", "fields": chunk.iter().map(|t| serde_json::json!({"type": "mrkdwn", "text": t})).collect::<Vec<_>>()}))
+        .collect()
+}
+
+fn noun(kind: AskKind) -> &'static str {
+    match kind {
         AskKind::Decision => "Decision",
         AskKind::Action => "Action",
         AskKind::Followup => "Follow-up",
-    };
-    format!("{} *{}* · {}\n*{}*", mark, noun, escape(session), escape(&ask.title))
+    }
 }
 
-/// The message for an open item: what it is, from which session, and how to
-/// answer.
-pub fn open_text(ask: &Ask, session: &str, owner: &str) -> String {
-    let mark = if ask.kind == AskKind::Decision { ":question:" } else { ":point_right:" };
-    let mut text = heading(ask, session, mark);
-    if let Some(context) = &ask.context {
-        text.push_str(&format!("\n{}", escape(&crate::summary::truncate_chars(context, CONTEXT_CHARS))));
+/// A time as Slack shows it, in the reader's own time zone.
+fn when(at: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+    Some(format!("<!date^{}^{{date_short_pretty}} at {{time}}|{}>", at.timestamp(), at.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M UTC")))
+}
+
+/// The line under the title: the kind, the session, its effort, when raised.
+fn byline(kind: AskKind, created_at: Option<&str>, from: Origin) -> serde_json::Value {
+    let mut parts = vec![format!("*{}*", noun(kind)), mrkdwn(from.session, 200)];
+    if let Some(effort) = from.effort.filter(|e| !e.trim().is_empty()) {
+        parts.push(format!("_{}_", mrkdwn(effort, 200)));
     }
-    if !ask.options.is_empty() {
-        text.push('\n');
-        for (i, option) in ask.options.iter().enumerate() {
-            text.push_str(&format!("\n*{}.* {}", i + 1, escape(option)));
-        }
+    if let Some(raised) = created_at.and_then(when) {
+        parts.push(format!("raised {}", raised));
     }
+    context(&parts)
+}
+
+/// The item's own content: context, options (the chosen one marked),
+/// command, and when and where it applies.
+fn body(ask: &Ask, chosen: Option<&str>) -> Vec<serde_json::Value> {
+    let mut blocks = Vec::new();
+    if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
+        blocks.push(section(mrkdwn(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
+    }
+    let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
+    let count = ask.options.len().min(shown);
+    let options: Vec<String> = ask
+        .options
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(i, option)| {
+            let mark = if chosen == Some(option.as_str()) { ":white_check_mark: " } else { "" };
+            let prefix = format!("{}*{}.* ", mark, i + 1);
+            let suffix = if i + 1 == count && ask.options.len() > shown { format!("\n_and {} more_", ask.options.len() - shown) } else { String::new() };
+            // Each field within Block Kit's limit, whatever surrounds the option.
+            let room = FIELD_CHARS - prefix.chars().count() - suffix.chars().count();
+            format!("{}{}{}", prefix, mrkdwn(option, room), suffix)
+        })
+        .collect();
+    blocks.extend(fields(&options));
     if let Some(command) = &ask.command {
-        text.push_str(&format!("\n```{}```", escape(&command.replace("```", "'''"))));
+        blocks.push(section(format!("```{}```", mrkdwn(&command.replace("```", "'''"), SECTION_CHARS - 6))));
     }
+    let mut notes = Vec::new();
     if let Some(after) = &ask.after {
-        text.push_str(&format!("\nAfter: {}", escape(after)));
+        notes.push(format!("*After*\n{}", mrkdwn(after, FIELD_CHARS - 10)));
     }
     if let Some(reference) = &ask.reference {
-        text.push_str(&format!("\nRef: {}", escape(reference)));
+        notes.push(format!("*Ref*\n{}", mrkdwn(reference, FIELD_CHARS - 10)));
     }
+    blocks.extend(fields(&notes));
+    blocks
+}
+
+/// The plain text: who asks what, cut short.
+fn summary_line(kind: AskKind, title: &str, from: Origin) -> String {
+    format!("{} from {}: {}", noun(kind), escape(&crate::summary::truncate_chars(from.session, 80)), escape(&crate::summary::truncate_chars(title, 200)))
+}
+
+/// The card for an open item: what it is, from which session, and how to
+/// answer, mentioning the owner.
+pub fn open_card(ask: &Ask, from: Origin, owner: &str) -> Card {
     let how = match ask.kind {
-        AskKind::Decision if ask.options.is_empty() => "reply in this thread to answer; your first reply is the answer.",
-        AskKind::Decision => "reply in this thread to answer, with a number to pick that option; your first reply is the answer.",
+        AskKind::Decision if ask.options.is_empty() => "reply in this thread to answer. Your first reply is the answer.",
+        AskKind::Decision => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
         _ => "react with :white_check_mark: or reply \"done\" once it is done.",
     };
-    text.push_str(&format!("\n\n<@{}> {}", owner, how));
-    text
+    let mut blocks = vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from)];
+    blocks.extend(body(ask, None));
+    blocks.push(serde_json::json!({"type": "divider"}));
+    blocks.push(context(&[format!("<@{}> {}", owner, how)]));
+    Card { text: format!("{}. <@{}> {}", summary_line(ask.kind, &ask.title, from), owner, how), blocks }
 }
 
-fn place(closed_by: Option<&str>) -> &'static str {
-    match closed_by {
-        Some("slack") => "in Slack",
-        Some("user") => "in twapp",
-        _ => "in the session",
-    }
-}
-
-/// The message once the item is closed, or gone (`None`).
-pub fn closed_text(ask: Option<&Ask>, kind: AskKind, session: &str) -> String {
-    let Some(ask) = ask else {
-        let noun = if kind == AskKind::Decision { "decision" } else { "action" };
-        return format!(":heavy_minus_sign: The session {} removed this {}.", escape(session), noun);
+/// Who closed the item and where: the owner's reply in Slack (linked), the
+/// window, or the session.
+fn closed_by(ask: &Ask, owner: &str) -> String {
+    let verb = match (ask.kind, ask.status) {
+        (_, AskStatus::Dropped) => "Dropped",
+        (AskKind::Decision, _) => "Answered",
+        _ => "Done",
     };
-    let place = place(ask.closed_by.as_deref());
-    let answer = ask.answer.as_deref().map(escape);
-    match (ask.kind, ask.status) {
-        (_, AskStatus::Dropped) => {
-            let mut text = format!("{}\nDropped {}.", heading(ask, session, ":heavy_minus_sign:"), place);
-            if let Some(note) = answer {
-                text.push_str(&format!(" {}", note));
+    let at = ask.closed_at.as_deref().and_then(when).map(|w| format!(" {}", w)).unwrap_or_default();
+    match ask.closed_by.as_deref() {
+        Some("slack") => {
+            let source = ask.source.as_deref().and_then(|s| s.strip_prefix("slack:")).and_then(|s| s.split_once(' '));
+            match source.filter(|(user, link)| is_user(user) && is_link(link)) {
+                Some((user, link)) => format!("{} by <@{}> in Slack{}  ·  <{}|reply>", verb, user, at, link),
+                None => format!("{} in Slack{}", verb, at),
             }
-            text
         }
-        (AskKind::Decision, _) => format!(
-            "{}\nAnswered {}: {}",
-            heading(ask, session, ":white_check_mark:"),
-            place,
-            answer.unwrap_or_default()
-        ),
-        _ => {
-            let mut text = format!("{}\nDone {}.", heading(ask, session, ":white_check_mark:"), place);
-            if let Some(note) = answer {
-                text.push_str(&format!(" {}", note));
-            }
-            text
-        }
+        Some("user") => format!("{} by <@{}> in twapp{}", verb, owner, at),
+        _ => format!("{} in the session{}", verb, at),
     }
+}
+
+/// A link Slack can show as is: https, with none of the characters that end
+/// or split a `<url|label>`.
+fn is_link(link: &str) -> bool {
+    link.starts_with("https://") && !link.chars().any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '|'))
+}
+
+/// The card once the item is closed, or gone (`None`): how it ended, who
+/// ended it and where, and what it was.
+pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: Origin, owner: &str) -> Card {
+    let Some(ask) = ask else {
+        let title = title.unwrap_or(noun(kind));
+        let what = format!("The session removed this {}.", noun(kind).to_lowercase());
+        return Card {
+            text: format!("{}. {}", summary_line(kind, title, from), what),
+            blocks: vec![header(&format!(":heavy_minus_sign: {}", title)), byline(kind, None, from), section(what)],
+        };
+    };
+    let dropped = ask.status == AskStatus::Dropped;
+    let answer = ask.answer.as_deref().filter(|a| !a.trim().is_empty());
+    let outcome = match (ask.kind, dropped) {
+        (_, true) => answer.map_or("*Dropped*".to_string(), |note| format!("*Dropped:* {}", mrkdwn(note, SECTION_CHARS - 20))),
+        (AskKind::Decision, false) => format!("*Answer:* {}", mrkdwn(answer.unwrap_or("(none given)"), SECTION_CHARS - 20)),
+        _ => answer.map_or("*Done*".to_string(), |note| format!("*Done:* {}", mrkdwn(note, SECTION_CHARS - 20))),
+    };
+    let mark = if dropped { ":heavy_minus_sign:" } else { ":white_check_mark:" };
+    let chosen = if ask.kind == AskKind::Decision && !dropped { answer } else { None };
+    let mut blocks = vec![header(&format!("{} {}", mark, ask.title)), byline(ask.kind, Some(&ask.created_at), from)];
+    blocks.extend(body(ask, chosen));
+    blocks.push(serde_json::json!({"type": "divider"}));
+    blocks.push(section(outcome.clone()));
+    blocks.push(context(&[closed_by(ask, owner)]));
+    let plain = unescape(&outcome).replace('*', "");
+    Card { text: format!("{}. {}", summary_line(ask.kind, &ask.title, from), escape(&crate::summary::truncate_chars(&plain, 300))), blocks }
 }
 
 /// A decision's answer from a reply: a number or an option's own words pick
@@ -526,12 +721,15 @@ pub enum CallError {
     Failed(String),
     /// twapp could not keep its own state.
     Local(String),
+    /// One session's asks could not take an answer: that post waits and
+    /// tries again, and its route carries on.
+    Session(String),
 }
 
 impl CallError {
     fn message(&self) -> &str {
         match self {
-            Self::Hung(m) | Self::Unsure(m) | Self::Failed(m) | Self::Local(m) => m,
+            Self::Hung(m) | Self::Unsure(m) | Self::Failed(m) | Self::Local(m) | Self::Session(m) => m,
         }
     }
 }
@@ -610,8 +808,8 @@ pub struct Reply {
 
 /// Slack's side: `Slck` runs `slck`, tests use a fake.
 pub trait Slack {
-    fn post(&self, to: &Target, text: &str) -> Result<Posted, CallError>;
-    fn update(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError>;
+    fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError>;
+    fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError>;
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError>;
     /// The thread's messages after `since`, the parent included when Slack
     /// returns it.
@@ -840,6 +1038,7 @@ impl<S: Slack> Engine<S> {
     ) -> (HashMap<String, Option<SlackRoute>>, HashMap<String, Vec<String>>) {
         let hosted: Vec<String> = host.sessions();
         let mut names: HashMap<String, String> = HashMap::new();
+        let mut efforts: HashMap<String, Option<String>> = HashMap::new();
         let mut route_of: HashMap<String, Option<SlackRoute>> = HashMap::new();
         let mut also_of: HashMap<String, Vec<String>> = HashMap::new();
         for session in &hosted {
@@ -858,12 +1057,15 @@ impl<S: Slack> Engine<S> {
             route_of.insert(session.clone(), route);
             also_of.insert(session.clone(), also);
             names.insert(session.clone(), name);
+            efforts.insert(session.clone(), effort);
         }
         let mut sessions: BTreeSet<String> = hosted.iter().cloned().collect();
         sessions.extend(state.posts.iter().filter(|p| !p.finished()).map(|p| p.session.clone()));
         for session in sessions {
             let dir = PathBuf::from(&session);
             let name = names.get(&session).cloned().unwrap_or_else(|| host.name(&session));
+            let effort = efforts.get(&session).cloned().unwrap_or_else(|| host.effort(&session));
+            let from = Origin { session: &name, effort: effort.as_deref() };
             // A file that does not parse is left alone, not read as empty.
             let asks = match asks::load_for_update(&dir) {
                 Ok(asks) => asks,
@@ -873,7 +1075,7 @@ impl<S: Slack> Engine<S> {
                 }
             };
             if let Some(route) = route_of.get(&session).cloned().flatten() {
-                self.post_new(state, &session, &name, &asks, &route, calls, now);
+                self.post_new(state, &session, from, &asks, &route, calls, now);
             }
             for index in 0..state.posts.len() {
                 if state.posts[index].session != session || state.posts[index].finished() {
@@ -888,13 +1090,27 @@ impl<S: Slack> Engine<S> {
                     let _ = save_state(&self.state_path, state);
                 }
                 let usable = route.as_ref().filter(|r| !self.waits(state, &r.name, calls));
-                match self.follow(state, index, &dir, ask, &name, usable, host, now) {
+                match self.follow(state, index, &dir, ask, from, usable, host, now) {
                     Ok(true) => {
                         if let Some(route) = usable {
                             calls.ok.insert(route.name.clone());
                         }
                     }
                     Ok(false) => {}
+                    // The thread was read, and this session alone could not
+                    // take the answer: the post keeps the error and reads the
+                    // reply again, and the route carries on.
+                    Err(CallError::Session(message)) => {
+                        if let Some(route) = usable {
+                            calls.ok.insert(route.name.clone());
+                        }
+                        if state.posts[index].error.as_ref() != Some(&message) {
+                            log::warn!("slack asks: {}", message);
+                            log_line(&self.state_path, &message);
+                            state.posts[index].error = Some(message);
+                            let _ = save_state(&self.state_path, state);
+                        }
+                    }
                     Err(e) => {
                         if let Some(route) = usable {
                             self.fail(state, &route.name, e, calls, now);
@@ -923,7 +1139,7 @@ impl<S: Slack> Engine<S> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn post_new(&mut self, state: &mut State, session: &str, name: &str, asks: &[Ask], route: &SlackRoute, calls: &mut Calls, now: chrono::DateTime<chrono::Utc>) {
+    fn post_new(&mut self, state: &mut State, session: &str, from: Origin, asks: &[Ask], route: &SlackRoute, calls: &mut Calls, now: chrono::DateTime<chrono::Utc>) {
         let since = state
             .routes
             .get(&route.name)
@@ -947,8 +1163,16 @@ impl<S: Slack> Engine<S> {
                 self.fail(state, &route.name, e, calls, now);
                 continue;
             }
-            let text = open_text(ask, name, &route.owner);
-            let result = self.slack.post(&Target::from(route), &text);
+            let card = open_card(ask, from, &route.owner);
+            let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
+            let sent = self.sendable(&card, &what);
+            let result = match self.slack.post(&Target::from(route), &sent) {
+                Err(e) if refuses_card(&e) => {
+                    log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
+                    self.slack.post(&Target::from(route), &sent.plain())
+                }
+                other => other,
+            };
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
             if !unsure {
                 state.sending.retain(|s| !(s.session == session && s.ask == ask.id));
@@ -968,12 +1192,15 @@ impl<S: Slack> Engine<S> {
                         ts: posted.ts.clone(),
                         permalink: posted.permalink,
                         posted_at: now.to_rfc3339(),
-                        shown: digest(&text),
+                        shown: card.digest(),
                         seen: Some(posted.ts),
                         closed: false,
                         closed_at: None,
                         acknowledge: false,
                         deliver: None,
+                        error: None,
+                        title: Some(ask.title.clone()),
+                        from: Some(PostedFrom { session: from.session.to_string(), effort: from.effort.map(str::to_string) }),
                         stuck_since: None,
                     });
                     if let Err(e) = self.save(state) {
@@ -1008,14 +1235,15 @@ impl<S: Slack> Engine<S> {
         index: usize,
         dir: &Path,
         mut ask: Option<Ask>,
-        name: &str,
+        from: Origin,
         route: Option<&SlackRoute>,
         host: &dyn Host,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, CallError> {
         let post = state.posts[index].clone();
+        let from = post.origin(from);
         let mut called = false;
-        if let Some(route) = route {
+        if route.is_some() {
             let to = post.target();
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
                 if self.due(&post, now) {
@@ -1029,14 +1257,24 @@ impl<S: Slack> Engine<S> {
                 }
             }
             let closed = ask.as_ref().is_none_or(|a| !a.is_open());
-            let text = match ask.as_ref().filter(|a| a.is_open()) {
-                Some(open) => open_text(open, name, &route.owner),
-                None => closed_text(ask.as_ref(), post.kind, name),
+            let card = match ask.as_ref().filter(|a| a.is_open()) {
+                Some(open) => open_card(open, from, &post.owner),
+                None => closed_card(ask.as_ref(), post.kind, post.title.as_deref(), from, &post.owner),
             };
-            if digest(&text) != state.posts[index].shown && !post.closed {
+            if card.digest() != state.posts[index].shown && !post.closed {
                 called = true;
-                self.slack.update(&to, &post.ts, &text)?;
-                state.posts[index].shown = digest(&text);
+                let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
+                let sent = self.sendable(&card, &what);
+                match self.slack.update(&to, &post.ts, &sent) {
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));
+                        self.slack.update(&to, &post.ts, &sent.plain())?;
+                    }
+                    other => other?,
+                }
+                // The card meant, so a card shown as text is not sent again
+                // on every pass.
+                state.posts[index].shown = card.digest();
                 self.save(state)?;
             }
             if closed && !state.posts[index].closed {
@@ -1046,7 +1284,7 @@ impl<S: Slack> Engine<S> {
             }
             if state.posts[index].acknowledge {
                 called = true;
-                self.slack.reply(&to, &post.ts, &format!("Recorded for {}.", escape(name)))?;
+                self.slack.reply(&to, &post.ts, &format!("Recorded for {}.", escape(from.session)))?;
                 state.posts[index].acknowledge = false;
                 self.save(state)?;
             }
@@ -1065,6 +1303,18 @@ impl<S: Slack> Engine<S> {
             }
         }
         Ok(called)
+    }
+
+    /// The card to send: the card, or its text when it breaks one of Block
+    /// Kit's limits, which Slack would refuse.
+    fn sendable(&self, card: &Card, what: &str) -> Card {
+        match card.over_limits() {
+            Some(why) => {
+                log_line(&self.state_path, &format!("the card for {} has {}, past Block Kit's limits; sending it as text", what, why));
+                card.plain()
+            }
+            None => card.clone(),
+        }
     }
 
     fn due(&mut self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -1147,6 +1397,7 @@ impl<S: Slack> Engine<S> {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
                 state.posts[index].acknowledge = true;
                 state.posts[index].deliver = Some(recorded.message());
+                state.posts[index].error = None;
                 Ok(Some(recorded))
             }
             Err(e) => {
@@ -1157,7 +1408,7 @@ impl<S: Slack> Engine<S> {
                     log_line(&self.state_path, &format!("not recording {} {}: {}", ask.kind.noun(), ask.id, e));
                     return Ok(None);
                 }
-                Err(CallError::Failed(format!("recording the answer to {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e)))
+                Err(CallError::Session(format!("recording the answer to {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e)))
             }
         }
     }
@@ -1256,15 +1507,20 @@ impl Slck {
 }
 
 impl Slack for Slck {
-    fn post(&self, to: &Target, text: &str) -> Result<Posted, CallError> {
-        let out = self.run(to, &["messages", "send", &to.channel, "-", "--no-unfurl", "--permalink"], Some(text))?;
+    fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError> {
+        let blocks = serde_json::to_string(&card.blocks).unwrap_or_default();
+        // The blocks go on stdin, the short plain text after `--`, so no
+        // text is ever read as a flag.
+        let out = self.run(to, &["messages", "send", "--no-unfurl", "--permalink", "--blocks-stdin", "--", &to.channel, &card.text], Some(&blocks))?;
         // It exited cleanly, so the message was most likely posted: an
         // output twapp cannot read must not lead to posting it again.
         parse_sent(&out).ok_or_else(|| CallError::Unsure(format!("slck messages send exited cleanly but printed no ts: {}", out.trim())))
     }
 
-    fn update(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
-        self.run(to, &["messages", "update", &to.channel, ts, text, "--no-unfurl"], None).map(|_| ())
+    fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
+        // slck 3.2.93 takes an edit's blocks only as an argument.
+        let blocks = serde_json::to_string(&card.blocks).unwrap_or_default();
+        self.run(to, &["messages", "update", "--no-unfurl", "--blocks", &blocks, "--", &to.channel, ts, &card.text], None).map(|_| ())
     }
 
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
@@ -1386,7 +1642,6 @@ pub enum SlackCommands {
     },
 }
 
-/// The route of the session in `dir`, as the window finds it.
 /// The route of the session in `dir`, as the window finds it, and the other
 /// routes it matches too.
 pub fn route_of_dir(routes: &[SlackRoute], dir: &Path, effort: Option<&str>) -> (Option<SlackRoute>, Vec<String>) {
@@ -1518,6 +1773,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     if post.deliver.is_some() { ", answer waiting for the session" } else { "" },
                     post.permalink.as_deref().unwrap_or(&post.ts)
                 );
+                if let Some(error) = &post.error {
+                    println!("    answer not recorded yet: {}", error);
+                }
             }
             0
         }

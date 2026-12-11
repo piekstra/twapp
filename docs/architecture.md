@@ -383,11 +383,32 @@ in `config.yaml` sets at least one route.
 - **Posting.** A decision or action is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
-  channel or owner starts it again). The message names the session, the
-  title, the context (cut at 2000 characters), the options numbered, an
-  action's command and condition, and how to answer, mentioning the owner.
-  Agent text is escaped (`&`, `<`, `>`), so it cannot mention anyone or form
-  a link.
+  channel or owner starts it again). Each item is a Block Kit card:
+  - a header with the title;
+  - a context line with the kind, the session, its effort and when it was
+    raised, as Slack's date token, shown in the reader's time zone;
+  - the context, cut at 2000 characters;
+  - the options numbered as fields, ten per section and at most thirty;
+  - an action's command, After and Ref;
+  - a footer saying how to answer, mentioning the owner.
+
+  The card's plain `text`, which notifications show, names the kind, the
+  session and the title and carries the mention. Agent text is escaped
+  (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
+  field is cut to Block Kit's limits after escaping, never inside an escape;
+  an option's room leaves out its number, its answer mark and the "and N
+  more" after the thirtieth. `Card::over_limits` checks the assembled card
+  against those limits before each send. A card that breaks one, or that
+  Slack refuses (`invalid_blocks`, `invalid_arguments`, `msg_too_long`), is
+  sent as its text in one section instead, and `slack.log` says so. That
+  is a fault of that one card, so its route carries on. The post keeps the
+  digest of the card meant, so the next pass does not send it again. The
+  session's name and effort are kept on the post when it is posted
+  (`from`), and every later edit names them, so closing a session or moving
+  its effort does not edit its cards.
+  `slck messages send --blocks-stdin` takes the blocks, with the text after
+  `--`. `messages update` takes them as `--blocks` on the command line,
+  since slck 3.2.93 reads an edit's blocks no other way.
 - **Answers.** A post's thread is read every minute for a day, then every
   five minutes, from the newest reply already seen. Only a reply whose user
   id is the owner of the route the item was posted on counts, read with that
@@ -400,10 +421,21 @@ in `config.yaml` sets at least one route.
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
   nothing is typed. The session in view and parked sessions count. A post
   whose route was removed or changed is not read again.
-- **Closing.** Each pass compares the text a post should show with the
+- **Closing.** Each pass compares the card a post should show with the
   SHA-256 of what it shows: an item changed by a repeated `add` updates the
-  message, and one answered, done, dropped or removed in the window or the
-  session replaces it with how and where it ended.
+  card, and one answered, done, dropped or removed in the window or the
+  session edits it in place. The header gets a check mark, or a minus when
+  the item was dropped or removed, and the chosen option is marked. The
+  answer follows, with who gave it and where: the owner's mention and a link
+  to the reply in Slack, the owner in twapp, or the session. A removed item's
+  card keeps its title.
+- **Upgrading to cards.** A post from v0.6.226 holds the digest of its
+  message text, never a card's, so the first pass after the upgrade edits
+  each open post once, into a card. Those posts have no stored title or
+  origin. A removed one's header names its kind, and their cards name the
+  session as the window shows it. Going back to v0.6.226 edits each open
+  post's text and leaves its blocks: Slack keeps a message's blocks when an
+  edit sends none, so those cards keep their last state.
 - **Reading slck.** `slck` has no JSON output, so `thread` and
   `reactions` are read with `-o table`. slck removes control characters
   from every cell and writes a newline as a space and `|` as `¦`, so a
@@ -413,11 +445,12 @@ in `config.yaml` sets at least one route.
   print `Message sent (ts: …)`.
 - **Answers are not lost.** The newest reply seen moves past a reply only
   once it is handled, so a read that fails leaves it to be read again. An
-  answer the session's asks file cannot take (it cannot be written) is a
-  failed call: the route shows as failing and the reply is read again on
-  the next try. Only an item closed or removed since it was read moves past
-  its answer unrecorded. A
-  reply's permalink is made from the thread's own, in the form
+  answer the session's asks file cannot take (it cannot be written) stays
+  on its post as `error`, which `twapp slack status` prints and `slack.log`
+  records, and the reply is read again on the next read of the thread. The
+  route carries on for every other session. Only an item closed or removed
+  since it was read moves past its answer unrecorded. A reply's permalink
+  is made from the thread's own, in the form
   `chat.getPermalink` returns, so no call sits between reading an answer
   and recording it. The thread is told the answer is recorded, and the
   session is sent it, on later passes until each succeeds. An answer is

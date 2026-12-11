@@ -85,30 +85,182 @@ fn an_action_is_done_by_saying_so() {
     }
 }
 
+/// Every text a card shows, block by block, one per line.
+fn shown(card: &Card) -> String {
+    let mut lines = Vec::new();
+    for block in &card.blocks {
+        if let Some(text) = block["text"]["text"].as_str() {
+            lines.push(text.to_string());
+        }
+        for item in block["fields"].as_array().into_iter().chain(block["elements"].as_array()).flatten() {
+            lines.push(item["text"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn from(session: &str) -> Origin<'_> {
+    Origin { session, effort: Some("Clock & more") }
+}
+
 #[test]
-fn the_message_names_the_session_and_cannot_mention_anyone_else() {
+fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     let mut ask = decision(&["Small", "<!channel> Large"]);
     ask.context = Some("Fonts & sizes".into());
-    let text = open_text(&ask, "clock <work>", OWNER);
-    assert!(text.starts_with(":question: *Decision* · clock &lt;work&gt;\n*Which font?*\nFonts &amp; sizes\n"), "{}", text);
-    assert!(text.contains("\n*1.* Small\n*2.* &lt;!channel&gt; Large"));
-    assert!(text.ends_with(&format!("<@{}> reply in this thread to answer, with a number to pick that option; your first reply is the answer.", OWNER)));
+    let card = open_card(&ask, from("clock <work>"), OWNER);
+    assert_eq!(card.blocks[0], serde_json::json!({"type": "header", "text": {"type": "plain_text", "text": "Which font?", "emoji": true}}));
+    let text = shown(&card);
+    assert!(text.starts_with("Which font?\n*Decision*  ·  clock &lt;work&gt;  ·  _Clock &amp; more_  ·  raised <!date^"), "{}", text);
+    assert!(text.contains("\nFonts &amp; sizes\n*1.* Small\n*2.* &lt;!channel&gt; Large\n"), "{}", text);
+    assert!(text.ends_with(&format!("<@{}> reply in this thread to answer, with a number to pick that option. Your first reply is the answer.", OWNER)));
+    assert!(card.text.starts_with("Decision from clock &lt;work&gt;: Which font?. "), "{}", card.text);
+    assert!(card.text.contains(&format!("<@{}>", OWNER)), "the plain text carries the mention");
+
     let mut action = decision(&[]);
     action.kind = AskKind::Action;
     action.command = Some("twapp install-gui ```x```".into());
-    let text = open_text(&action, "s", OWNER);
-    assert!(text.contains("\n```twapp install-gui '''x'''```"), "{}", text);
+    action.after = Some("the build".into());
+    let text = shown(&open_card(&action, from("s"), OWNER));
+    assert!(text.contains("\n```twapp install-gui '''x'''```\n*After*\nthe build\n"), "{}", text);
     assert!(text.ends_with("react with :white_check_mark: or reply \"done\" once it is done."));
 }
 
 #[test]
-fn a_closed_message_says_how_and_where_it_ended() {
-    let mut ask = decision(&[]);
-    ask.close(AskStatus::Done, Some("Large"), "user");
-    assert_eq!(closed_text(Some(&ask), AskKind::Decision, "s"), ":white_check_mark: *Decision* · s\n*Which font?*\nAnswered in twapp: Large");
+fn a_card_keeps_within_block_kits_limits() {
+    let long = "&".repeat(5000);
+    let options: Vec<String> = (1..=35).map(|i| format!("option {}", i)).collect();
+    let mut ask = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    ask.title = "t".repeat(400);
+    ask.context = Some(long.clone());
+    ask.options[0] = long.clone();
+    let card = open_card(&ask, from("s"), OWNER);
+    assert_eq!(card.blocks[0]["text"]["text"].as_str().unwrap().chars().count(), HEADER_CHARS);
+    let sections: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["fields"].is_array()).collect();
+    assert_eq!(sections.len(), OPTION_SECTIONS);
+    for section in &sections {
+        let fields = section["fields"].as_array().unwrap();
+        assert!(fields.len() <= FIELDS_PER_SECTION);
+        assert!(fields.iter().all(|f| f["text"].as_str().unwrap().chars().count() <= FIELD_CHARS));
+    }
+    assert!(sections[2]["fields"][9]["text"].as_str().unwrap().ends_with("_and 5 more_"));
+    let context = card.blocks[2]["text"]["text"].as_str().unwrap();
+    assert!(context.chars().count() <= SECTION_CHARS && context.ends_with("&amp;..."), "an escape is never cut in half: {}", &context[context.len() - 12..]);
+    assert!(card.blocks.len() < 50);
+    assert_eq!(card.over_limits(), None);
+}
+
+#[test]
+fn an_answered_option_at_the_length_limit_stays_within_it() {
+    // An option just short of a field's length, then marked as the answer
+    // and numbered: the mark and number come out of its own room.
+    let near = "x".repeat(FIELD_CHARS - 8);
+    let last = "z".repeat(FIELD_CHARS - 8);
+    let options: Vec<String> = (1..=130)
+        .map(|i| match i {
+            12 => near.clone(),
+            30 => last.clone(),
+            _ => format!("option {}", i),
+        })
+        .collect();
+    let mut ask = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(open_card(&ask, from("s"), OWNER).over_limits(), None);
+    ask.close(AskStatus::Done, Some(&near), "slack");
+    let card = closed_card(Some(&ask), ask.kind, None, from("s"), OWNER);
+    assert_eq!(card.over_limits(), None);
+    let fields: Vec<&str> = card.blocks.iter().filter_map(|b| b["fields"].as_array()).flatten().map(|f| f["text"].as_str().unwrap()).collect();
+    assert!(fields[11].starts_with(":white_check_mark: *12.* xxx"));
+    assert!(fields[29].starts_with("*30.* zzz") && fields[29].ends_with("\n_and 100 more_"), "{}", &fields[29][fields[29].len() - 20..]);
+
+    let over = Card { text: "t".into(), blocks: vec![serde_json::json!({"type": "section", "fields": [{"type": "mrkdwn", "text": "y".repeat(FIELD_CHARS + 1)}]})] };
+    assert_eq!(over.over_limits().as_deref(), Some("a field of 2001 characters"));
+    let plain = over.plain();
+    assert_eq!(plain.blocks.len(), 1);
+    assert_eq!(plain.blocks[0]["text"]["text"], "t");
+    assert_eq!(plain.over_limits(), None);
+}
+
+#[test]
+fn a_card_slack_refuses_is_shown_as_text_and_its_route_carries_on() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    slack.refuse_cards.set(true);
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert_eq!(state.posts.len(), 1, "posted as text");
+    assert!(state.routes["studio"].error.is_none(), "a refused card is not the route's failure");
+    let ts = state.posts[0].ts.clone();
+    let shown = slack.cards.borrow()[&ts].clone();
+    assert_eq!(shown.blocks.len(), 1);
+    assert!(shown.text.starts_with("Decision from clock work: Which font?"), "{}", shown.text);
+    assert_eq!(shown.blocks[0]["text"]["text"].as_str(), Some(shown.text.as_str()));
+
+    // The card meant is kept as shown: no edit on the next pass.
+    let calls = slack.calls.borrow().len();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!slack.calls.borrow()[calls..].iter().any(|c| c.starts_with("update")));
+
+    // Closed in the window: the closed card is refused too, and shown as text.
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Large"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert!(state.posts[0].closed);
+    assert!(state.routes["studio"].error.is_none());
+    assert!(slack.cards.borrow()[&ts].text.contains("Answer: Large"), "{}", slack.cards.borrow()[&ts].text);
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains(&format!("Slack refused the card for decision {} from", ask.id)), "{}", log);
+    assert!(log.contains("invalid_blocks; posting it as text") && log.contains("invalid_blocks; showing it as text"), "{}", log);
+}
+
+#[test]
+fn a_card_keeps_the_session_and_effort_it_was_posted_with() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.from, Some(PostedFrom { session: "clock work".into(), effort: Some("Clock work".into()) }));
+
+    *world.host.effort.borrow_mut() = Some("Clock tower".into());
+    let calls = slack.calls.borrow().len();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!slack.calls.borrow()[calls..].iter().any(|c| c.starts_with("update")), "a changed effort does not edit the card");
+    assert!(slack.text(&post.ts).contains("_Clock work_"));
+}
+
+#[test]
+fn a_closed_card_shows_the_answer_who_gave_it_and_where() {
+    let mut ask = decision(&["Small", "Large"]);
+    ask.close(AskStatus::Done, Some("Large"), "slack");
+    ask.source = Some(format!("slack:{} https://example.slack.com/archives/C0TEST0001/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001", OWNER));
+    let card = closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER);
+    let text = shown(&card);
+    assert!(text.starts_with(":white_check_mark: Which font?\n"), "{}", text);
+    assert!(text.contains("\n*1.* Small\n:white_check_mark: *2.* Large\n*Answer:* Large\nAnswered by <@U0OWNER001> in Slack <!date^"), "{}", text);
+    assert!(text.ends_with("|reply>"), "{}", text);
+    assert!(card.text.ends_with("Answer: Large"), "{}", card.text);
+
+    ask.source = Some("slack:U0OWNER001 https://example.slack.com/p1|<!channel>".into());
+    assert!(!shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER)).contains("<!channel>"), "a link that would break out is left out");
+
+    ask.closed_by = Some("user".into());
+    assert!(shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER)).contains(&format!("Answered by <@{}> in twapp", OWNER)));
     ask.close(AskStatus::Dropped, Some("not needed"), "agent");
-    assert_eq!(closed_text(Some(&ask), AskKind::Decision, "s"), ":heavy_minus_sign: *Decision* · s\n*Which font?*\nDropped in the session. not needed");
-    assert_eq!(closed_text(None, AskKind::Action, "s"), ":heavy_minus_sign: The session s removed this action.");
+    let text = shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER));
+    assert!(text.starts_with(":heavy_minus_sign: Which font?") && text.contains("*Dropped:* not needed\nDropped in the session"), "{}", text);
+    assert!(!text.contains(":white_check_mark: *2.*"), "a dropped decision marks no option");
+
+    let card = closed_card(None, AskKind::Action, Some("Install the build"), from("s"), OWNER);
+    assert_eq!(shown(&card).lines().next(), Some(":heavy_minus_sign: Install the build"));
+    assert!(shown(&card).ends_with("The session removed this action."));
 }
 
 // --- The engine, against a fake Slack and window -------------------------------
@@ -117,12 +269,15 @@ fn a_closed_message_says_how_and_where_it_ended() {
 struct FakeSlack {
     calls: RefCell<Vec<String>>,
     posted: Cell<u32>,
-    texts: RefCell<HashMap<String, String>>,
+    cards: RefCell<HashMap<String, Card>>,
     replies: RefCell<Vec<Reply>>,
     reactions: RefCell<Vec<(String, String)>>,
     fail: RefCell<Option<CallError>>,
     /// Fail only calls starting with this ("reply", "post"...).
     fail_on: RefCell<Option<String>>,
+    /// Refuse every card of more than one block, as Slack refuses blocks it
+    /// cannot take.
+    refuse_cards: Cell<bool>,
 }
 
 impl FakeSlack {
@@ -134,22 +289,29 @@ impl FakeSlack {
             _ => Ok(()),
         }
     }
+    /// What the message at `ts` shows.
     fn text(&self, ts: &str) -> String {
-        self.texts.borrow().get(ts).cloned().unwrap_or_default()
+        self.cards.borrow().get(ts).map(shown).unwrap_or_default()
     }
 }
 
 impl Slack for &FakeSlack {
-    fn post(&self, to: &Target, text: &str) -> Result<Posted, CallError> {
+    fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError> {
         self.call(format!("post {}", to.channel))?;
+        if self.refuse_cards.get() && card.blocks.len() > 1 {
+            return Err(CallError::Failed("slck messages send exited with 1: Error: invalid_blocks".into()));
+        }
         self.posted.set(self.posted.get() + 1);
         let ts = format!("1790000000.{:06}", self.posted.get());
-        self.texts.borrow_mut().insert(ts.clone(), text.to_string());
+        self.cards.borrow_mut().insert(ts.clone(), card.clone());
         Ok(Posted { permalink: Some(format!("https://example.slack.com/p{}", ts.replace('.', ""))), ts })
     }
-    fn update(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+    fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
         self.call(format!("update {} {}", to.channel, ts))?;
-        self.texts.borrow_mut().insert(ts.to_string(), text.to_string());
+        if self.refuse_cards.get() && card.blocks.len() > 1 {
+            return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks".into()));
+        }
+        self.cards.borrow_mut().insert(ts.to_string(), card.clone());
         Ok(())
     }
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
@@ -301,7 +463,7 @@ fn the_owners_reply_is_recorded_acknowledged_and_sent_to_the_session_once_it_wai
     assert_eq!((answered.status, answered.answer.as_deref(), answered.closed_by.as_deref()), (AskStatus::Done, Some("Large"), Some("slack")));
     assert_eq!(answered.source.as_deref(), Some("slack:U0OWNER001 https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001"));
     assert!(slack.calls.borrow().contains(&format!("reply C0TEST0001 {} Recorded for clock work.", ts)));
-    assert!(slack.text(&ts).ends_with("Answered in Slack: Large"), "{}", slack.text(&ts));
+    assert!(slack.text(&ts).contains("*Answer:* Large\nAnswered by <@U0OWNER001> in Slack"), "{}", slack.text(&ts));
     assert!(world.host.sent.borrow().is_empty(), "nothing is sent while the session works");
 
     world.host.waits.set(true);
@@ -365,13 +527,14 @@ fn the_message_follows_an_item_answered_changed_or_removed_elsewhere() {
     .unwrap();
     engine.tick(&world.host, chrono::Utc::now());
     assert!(slack.text(&posts[0].ts).contains("*2.* Large"), "a changed item's message is updated");
-    assert!(slack.text(&posts[1].ts).ends_with("Answered in twapp: Red"));
+    assert!(slack.text(&posts[1].ts).contains("*Answer:* Red\nAnswered by <@U0OWNER001> in twapp"), "{}", slack.text(&posts[1].ts));
     assert!(world.state().posts[1].finished());
     assert!(!slack.calls.borrow().iter().any(|c| c.starts_with("reply")), "an answer given elsewhere is not acknowledged in the thread");
 
     asks::remove(Path::new(&world.session), &first.id).unwrap();
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(slack.text(&posts[0].ts), ":heavy_minus_sign: The session clock work removed this decision.");
+    let removed = slack.text(&posts[0].ts);
+    assert!(removed.starts_with(":heavy_minus_sign: Which font?\n*Decision*  ·  clock work") && removed.ends_with("The session removed this decision."), "{}", removed);
 }
 
 impl World {
@@ -456,15 +619,15 @@ fn an_answer_that_cannot_be_recorded_is_read_again() {
     std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o700)).unwrap();
     let state = world.state();
     assert_eq!(state.posts[0].seen.as_deref(), Some(ts.as_str()), "the reply is not passed over");
-    let error = state.routes["studio"].error.clone().unwrap();
-    assert!(error.message.contains("recording the answer") && !error.stopped, "{:?}", error);
+    assert!(state.posts[0].error.as_deref().is_some_and(|e| e.contains("recording the answer")), "{:?}", state.posts[0].error);
+    assert!(state.routes["studio"].error.is_none() && !engine.retry_at.contains_key("studio"), "the route carries on");
+    assert_eq!(world.host.shown.borrow()[&world.session].state, "ok");
     assert!(world.ask(&ask.id).is_open());
 
     engine.polled.clear();
-    engine.retry_at.clear();
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
-    assert!(world.state().routes["studio"].error.is_none());
+    assert!(world.state().posts[0].error.is_none());
 }
 
 #[test]
@@ -607,6 +770,9 @@ fn a_reply_link_is_made_from_its_threads() {
         closed_at: None,
         acknowledge: false,
         deliver: None,
+        error: None,
+        title: None,
+        from: None,
         stuck_since: None,
     };
     assert_eq!(
@@ -796,7 +962,27 @@ fn slck_round_trip() {
         profile: std::env::var("TWAPP_SLACK_PROFILE").expect("TWAPP_SLACK_PROFILE"),
         channel: std::env::var("TWAPP_SLACK_CHANNEL").expect("TWAPP_SLACK_CHANNEL"),
     };
-    let posted = Slck.post(&to, "twapp check of its Slack calls (posting, reading, editing). Nothing to answer.").unwrap();
+    // A card as twapp posts it, so Slack checks its blocks.
+    let mut ask = Ask {
+        id: "check0001".into(),
+        kind: AskKind::Decision,
+        title: "twapp check of its Slack calls".into(),
+        context: Some("Posting, reading and editing a card. Nothing to answer.".into()),
+        options: vec!["Small".into(), "Large".into()],
+        command: None,
+        after: None,
+        reference: None,
+        status: AskStatus::Open,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: None,
+        closed_at: None,
+        answer: None,
+        closed_by: None,
+        source: None,
+    };
+    let from = Origin { session: "twapp check", effort: Some("Slack cards") };
+    let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
+    let posted = Slck.post(&to, &open_card(&ask, from, &owner)).unwrap();
     println!("posted {:?}", posted);
     assert!(posted.permalink.as_deref().is_some_and(|l| l.starts_with("https://")));
     let thread = Slck.replies(&to, &posted.ts, None).unwrap();
@@ -807,7 +993,10 @@ fn slck_round_trip() {
     println!("thread since the post {:?}", thread);
     assert!(thread.iter().any(|r| r.ts != posted.ts && r.text.contains("a reply in the thread")));
     println!("reactions {:?}", Slck.reactions(&to, &posted.ts).unwrap());
-    let link = Slck.permalink(&to, &thread.last().unwrap().ts).unwrap();
+    let reply = thread.last().unwrap();
+    let link = Slck.permalink(&to, &reply.ts).unwrap();
     println!("reply link {}", link);
-    Slck.update(&to, &posted.ts, ":white_check_mark: twapp check of its Slack calls: done. Nothing to answer.").unwrap();
+    ask.close(AskStatus::Done, Some("Large"), "slack");
+    ask.source = Some(format!("slack:{} {}", owner, link));
+    Slck.update(&to, &posted.ts, &closed_card(Some(&ask), AskKind::Decision, None, from, &owner)).unwrap();
 }
