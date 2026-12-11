@@ -465,6 +465,9 @@ struct FakeSlack {
     /// Refuse every card of more than one block, as Slack refuses blocks it
     /// cannot take.
     refuse_cards: Cell<bool>,
+    /// Refuse this many cards that show pictures, as Slack refuses a file
+    /// it has not finished processing.
+    refuse_pictures: Cell<u32>,
     /// What the listener holds; none means no listener runs.
     clicks: RefCell<Option<Vec<Click>>>,
 }
@@ -500,6 +503,10 @@ impl Slack for &FakeSlack {
         if self.refuse_cards.get() && card.blocks.len() > 1 {
             return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks".into()));
         }
+        if self.refuse_pictures.get() > 0 && card.blocks.iter().any(|b| b["type"] == "image") {
+            self.refuse_pictures.set(self.refuse_pictures.get() - 1);
+            return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks [invalid slack file]".into()));
+        }
         self.cards.borrow_mut().insert(ts.to_string(), card.clone());
         Ok(())
     }
@@ -509,6 +516,10 @@ impl Slack for &FakeSlack {
     fn attach(&self, to: &Target, ts: &str, files: &[String], comment: &str) -> Result<(), CallError> {
         let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
         self.call(format!("attach {} {} [{}] {}", to.channel, ts, names.join(" "), comment))
+    }
+    fn upload(&self, to: &Target, file: &str) -> Result<String, CallError> {
+        self.call(format!("upload {} {}", to.channel, file_name(file)))?;
+        Ok(format!("F{}", self.calls.borrow().iter().filter(|c| c.starts_with("upload ")).count()))
     }
     fn clicks(&self, _to: &Target, since: &str) -> Result<Vec<Click>, CallError> {
         // A local read: not one of the calls the tests count.
@@ -764,44 +775,65 @@ fn an_answer_the_sessions_wait_takes_is_not_sent_again() {
 /// The first bytes of a PNG, which is all `asks::media_kind` reads.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// The first bytes of an MP4, which is all `asks::media_kind` reads.
+const MP4: &[u8] = b"\x00\x00\x00\x18ftypmp42";
+/// A WebP, which Slack does not show in an image block.
+const WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+
+/// The ids of the pictures the card shows, with their titles.
+fn card_pictures(card: &Card) -> Vec<String> {
+    card.blocks.iter().filter(|b| b["type"] == "image").map(|b| format!("{} {}", b["slack_file"]["id"].as_str().unwrap(), b["title"]["text"].as_str().unwrap())).collect()
+}
+
 #[test]
-fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
+fn an_items_pictures_show_on_its_card_and_other_files_go_into_its_thread() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
     let art = world.file("mardi-gras.gif", b"GIF89a frame one");
     let alt = world.file("alt.png", &[PNG, b"one"].concat());
+    let still = world.file("still.webp", WEBP);
+    let teaser = world.file("teaser.mp4", MP4);
     let ask = world.add(AskKind::Decision, "Approve the Mardi Gras art?", &["Yes", "Redo it"]);
-    world.attach(&ask.id, &[&art, &alt]);
+    world.attach(&ask.id, &[&art, &alt, &still, &teaser]);
     engine.tick(&world.host, chrono::Utc::now());
     let ts = world.state().posts[0].ts.clone();
+    let card = || slack.cards.borrow().get(&ts).cloned().unwrap();
+    assert_eq!(card_pictures(&card()), vec!["F1 mardi-gras.gif"], "a picture is on the card the pass it is uploaded");
+    assert!(slack.text(&ts).contains(":hourglass_flowing_sand: Being uploaded: alt.png, still.webp, teaser.mp4"), "{}", slack.text(&ts));
+    for _ in 0..3 {
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    assert_eq!(card_pictures(&card()), vec!["F1 mardi-gras.gif", "F2 alt.png"]);
     let text = slack.text(&ts);
-    assert!(text.contains(":paperclip: In the thread: mardi-gras.gif") && text.contains(":hourglass_flowing_sand: Being uploaded into the thread: alt.png"), "one file per pass: {}", text);
-    engine.tick(&world.host, chrono::Utc::now());
-    assert!(slack.text(&ts).contains(":paperclip: In the thread: mardi-gras.gif, alt.png"), "the card says so once they are: {}", slack.text(&ts));
-    let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).cloned().collect::<Vec<_>>();
+    assert!(text.contains(":paperclip: In the thread: still.webp, teaser.mp4"), "a WebP and a video go into the thread: {}", text);
+    assert!(!text.contains("mardi-gras.gif,") && !text.contains("Being uploaded"), "{}", text);
+    let uploads = || slack.calls.borrow().iter().filter(|c| c.starts_with("upload ") || c.starts_with("attach ")).cloned().collect::<Vec<_>>();
     assert_eq!(
-        attaches(),
+        uploads(),
         vec![
-            format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts),
-            format!("attach C0TEST0001 {} [alt.png] File for this decision: alt.png", ts)
-        ]
+            "upload C0TEST0001 mardi-gras.gif".to_string(),
+            "upload C0TEST0001 alt.png".to_string(),
+            format!("attach C0TEST0001 {} [still.webp] File for this decision: still.webp", ts),
+            format!("attach C0TEST0001 {} [teaser.mp4] File for this decision: teaser.mp4", ts),
+        ],
+        "one file per pass, pictures first"
     );
     engine.polled.clear();
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches().len(), 2, "uploaded once");
+    assert_eq!(uploads().len(), 4, "uploaded once");
 
-    // The session changes the art and attaches it again: only that file
-    // goes up again. A copy gone before its upload, and a file that is no
-    // picture, are each noted once and never uploaded. So are two paths
-    // written into the list by hand: a key outside twapp's copies, and a
-    // copy made for another item.
+    // The session changes the art and attaches it again: only that picture
+    // goes up again, and the card shows the new one in its place. A copy
+    // gone before its upload, and a file that is no picture, are each noted
+    // once and never uploaded. So are two paths written into the list by
+    // hand: a key outside twapp's copies, and a copy made for another item.
     world.file("mardi-gras.gif", b"GIF89a frame one, then two");
     let gone = world.file("gone.png", PNG);
     let notes = world.file("notes.txt", b"plain text");
-    let mut list = world.attach(&ask.id, &[&art, &alt, &gone, &notes]);
-    std::fs::remove_file(&list[2]).unwrap();
+    let mut list = world.attach(&ask.id, &[&art, &alt, &still, &teaser, &gone, &notes]);
+    std::fs::remove_file(&list[4]).unwrap();
     let key = world.dir.join("id_ed25519");
     std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
     list.push(key.to_string_lossy().to_string());
@@ -810,25 +842,30 @@ fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
     world.list(&ask.id, &list);
     engine.tick(&world.host, chrono::Utc::now());
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches()[2], format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts));
-    assert_eq!(attaches().len(), 3);
+    assert_eq!(uploads()[4], "upload C0TEST0001 mardi-gras.gif");
+    assert_eq!(uploads().len(), 5);
+    assert_eq!(card_pictures(&card()), vec!["F3 mardi-gras.gif", "F2 alt.png"]);
+    assert_eq!(world.state().posts[0].pictures.len(), 2, "the old upload of the art is no longer kept");
     let log = world.log();
     assert_eq!(log.matches("the file is gone").count(), 1, "{}", log);
     assert_eq!(log.matches("not a copy twapp made when this item was added").count(), 2, "{}", log);
     assert!(log.contains(&format!("cannot attach {} to decision {} from {}: not a copy", key.display(), ask.id, world.session)), "{}", log);
     assert_eq!(log.matches("notes.txt to decision").count(), 1, "{}", log);
     assert!(log.contains("not a picture (PNG, JPEG, GIF, WebP) or a video"), "{}", log);
-    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: gone.png, notes.txt, id_ed25519, poster.png"), "{}", slack.text(&ts));
+    assert!(slack.text(&ts).contains(":warning: Not uploaded, see them in the twapp window: gone.png, notes.txt, id_ed25519, poster.png"), "{}", slack.text(&ts));
 
-    // Answered: nothing more is uploaded.
-    world.file("alt.png", &[PNG, b"redrawn"].concat());
+    // Answered: nothing more is uploaded, and the answered card, which is
+    // final, keeps the pictures it showed.
     *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "1".into() }];
     engine.polled.clear();
     engine.tick(&world.host, chrono::Utc::now());
     assert!(!world.ask(&ask.id).is_open());
+    world.file("alt.png", &[PNG, b"redrawn"].concat());
     world.attach(&ask.id, &[&art, &alt]);
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(attaches().len(), 3);
+    assert_eq!(uploads().len(), 5);
+    assert_eq!(card_pictures(&card()), vec!["F3 mardi-gras.gif", "F2 alt.png"], "{}", slack.text(&ts));
+    assert!(slack.text(&ts).contains("*Answer:* Yes"));
 }
 
 #[test]
@@ -840,39 +877,37 @@ fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
     let shot = world.file("screenshot.png", PNG);
     let ask = world.add(AskKind::Action, "Check the new layout", &[]);
     world.attach(&ask.id, &[&shot]);
-    *slack.fail_on.borrow_mut() = Some("attach".into());
-    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: get upload URL: missing_scope".into()));
+    *slack.fail_on.borrow_mut() = Some("upload".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck files upload exited with 1: Error: get upload URL: missing_scope".into()));
     engine.tick(&world.host, chrono::Utc::now());
     let state = world.state();
     assert_eq!(state.posts.len(), 1, "the card is posted all the same");
-    assert_eq!(
-        state.posts[0].attach_error.as_deref(),
-        Some("uploading screenshot.png: slck messages send exited with 1: Error: get upload URL: missing_scope")
-    );
-    assert!(state.posts[0].attached.is_empty() && state.posts[0].attaching.is_empty());
+    assert_eq!(state.posts[0].attach_error.as_deref(), Some("uploading screenshot.png: slck files upload exited with 1: Error: get upload URL: missing_scope"));
+    assert!(state.posts[0].pictures.is_empty());
     assert!(state.routes["studio"].error.is_none(), "an upload never fails the route");
     assert!(world.log().contains("trying again in 10 minutes"), "{}", world.log());
     let ts = state.posts[0].ts.clone();
-    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: screenshot.png"), "{}", slack.text(&ts));
+    assert!(slack.text(&ts).contains(":warning: Not uploaded, see them in the twapp window: screenshot.png"), "{}", slack.text(&ts));
 
     // Another item on the route is still posted, and the upload waits.
     let other = world.add(AskKind::Decision, "Ship it?", &["Yes", "No"]);
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.state().posts.len(), 2);
-    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 1);
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("upload ")).count(), 1);
 
     *slack.fail.borrow_mut() = None;
     engine.attach_failed.clear();
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
-    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 2);
-    assert_eq!((post.attach_error, post.attached.len()), (None, 1));
-    assert!(slack.text(&ts).contains(":paperclip: In the thread: screenshot.png"), "{}", slack.text(&ts));
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("upload ")).count(), 2);
+    assert_eq!((post.attach_error, post.pictures.len()), (None, 1));
+    assert_eq!(card_pictures(&slack.cards.borrow()[&ts]), vec!["F2 screenshot.png"]);
+    assert!(!slack.text(&ts).contains("screenshot.png"), "on the card, so not listed: {}", slack.text(&ts));
 
     // A failure whose files are then gone leaves no error behind.
     let flow = world.file("flow.png", PNG);
     let copies = world.attach(&other.id, &[&flow]);
-    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: ratelimited".into()));
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck files upload exited with 1: Error: ratelimited".into()));
     engine.tick(&world.host, chrono::Utc::now());
     assert!(world.state().posts[1].attach_error.is_some());
     std::fs::remove_file(&copies[0]).unwrap();
@@ -883,21 +918,103 @@ fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
 }
 
 #[test]
+fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("lantern.gif", b"GIF89a lantern");
+    let ask = world.add(AskKind::Decision, "Approve the lantern?", &["Yes", "No"]);
+    world.attach(&ask.id, &[&art]);
+
+    // Refused twice (a file still being processed): the card goes without
+    // the picture, and the next pass shows it.
+    slack.refuse_pictures.set(2);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    let card = || slack.cards.borrow().get(&ts).cloned().unwrap();
+    assert!(card_pictures(&card()).is_empty());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(card_pictures(&card()).is_empty());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"]);
+    assert_eq!(world.log().matches("the card is shown without them for now").count(), 2, "{}", world.log());
+
+    // Refused every time: after three passes it goes into the thread.
+    let other = world.add(AskKind::Decision, "Approve the gate?", &["Yes", "No"]);
+    let gate = world.file("gate.png", PNG);
+    world.attach(&other.id, &[&gate]);
+    slack.refuse_pictures.set(99);
+    for _ in 0..5 {
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    let post = world.state().posts[1].clone();
+    assert!(post.pictures.is_empty() && post.not_on_card.len() == 1, "{:?}", post);
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [gate.png] File for this decision: gate.png", post.ts)), "{:?}", slack.calls.borrow());
+    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: gate.png"), "{}", slack.text(&post.ts));
+    assert!(world.log().contains("Slack refused the pictures on the card for decision"), "{}", world.log());
+}
+
+#[test]
+fn with_an_slck_that_cannot_upload_alone_pictures_go_into_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("lantern.gif", b"GIF89a lantern");
+    let ask = world.add(AskKind::Decision, "Approve the lantern?", &["Yes", "No"]);
+    world.attach(&ask.id, &[&art]);
+    *slack.fail_on.borrow_mut() = Some("upload".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck files upload exited with 1: Error: unknown command \"upload\" for \"slck files\"".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.attach_error, None, "not an error to retry");
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [lantern.gif] File for this decision: lantern.gif", post.ts)));
+    assert!(world.log().contains("slck 3.2.95 or later can"), "{}", world.log());
+}
+
+#[test]
+fn a_picture_already_in_the_thread_is_shown_on_the_card_too() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("paris.gif", b"GIF89a paris");
+    let ask = world.add(AskKind::Decision, "Approve Paris?", &["Yes", "No"]);
+    let copies = world.attach(&ask.id, &[&art]);
+    // As a release that uploaded every file into the thread left it.
+    *slack.fail_on.borrow_mut() = Some("upload".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck files upload exited with 1: Error: unknown command \"upload\" for \"slck files\"".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let mut state = world.state();
+    assert_eq!(state.posts[0].attached, vec![attachment_key(&copies[0]).unwrap()]);
+    state.posts[0].not_on_card.clear();
+    save_state(&world.dir.join("state/state.json"), &state).unwrap();
+    *slack.fail.borrow_mut() = None;
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = state.posts[0].ts.clone();
+    assert_eq!(card_pictures(&slack.cards.borrow()[&ts]), vec!["F2 paris.gif"]);
+    assert!(!slack.text(&ts).contains("In the thread"), "{}", slack.text(&ts));
+}
+
+#[test]
 fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    let shot = world.file("layout.png", PNG);
+    let clip = world.file("layout.mp4", MP4);
     let ask = world.add(AskKind::Action, "Check the new layout", &[]);
-    world.attach(&ask.id, &[&shot]);
+    world.attach(&ask.id, &[&clip]);
     *slack.fail_on.borrow_mut() = Some("attach".into());
     *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not finish within 61s".into()));
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
     assert_eq!((post.attaching.len(), post.attached.len(), post.attach_error), (1, 0, None));
     assert!(
-        slack.text(&post.ts).contains(":grey_question: May be in the thread (the upload did not confirm; `twapp slack resume` sends it again): layout.png"),
+        slack.text(&post.ts).contains(":grey_question: May be in the thread (the upload did not confirm; `twapp slack resume` sends it again): layout.mp4"),
         "{}",
         slack.text(&post.ts)
     );
@@ -908,15 +1025,15 @@ fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
 
     // The window quit during an upload: the record made before the call
     // keeps it from being made again.
-    let second = world.file("second.png", &[PNG, b"two"].concat());
-    let copies = world.attach(&ask.id, &[&shot, &second]);
+    let second = world.file("second.mp4", &[MP4, b"two"].concat());
+    let copies = world.attach(&ask.id, &[&clip, &second]);
     let mut state = world.state();
     state.posts[0].attaching.push(attachment_key(&copies[1]).unwrap());
     save_state(&world.dir.join("state/state.json"), &state).unwrap();
     let mut restarted = world.engine(&slack);
     restarted.tick(&world.host, chrono::Utc::now());
     assert_eq!(attaches(), 1);
-    assert!(slack.text(&post.ts).contains("sends it again): layout.png, second.png"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("sends it again): layout.mp4, second.mp4"), "{}", slack.text(&post.ts));
 
     // `twapp slack resume` sends both again, one per pass.
     world.resume("studio");
@@ -925,7 +1042,7 @@ fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
     assert_eq!(attaches(), 3);
     let post = world.state().posts[0].clone();
     assert_eq!((post.attaching.len(), post.attached.len()), (0, 2));
-    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: layout.png, second.png"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: layout.mp4, second.mp4"), "{}", slack.text(&post.ts));
 }
 
 #[test]
@@ -1222,6 +1339,8 @@ fn a_reply_link_is_made_from_its_threads() {
         attached: Vec::new(),
         attaching: Vec::new(),
         attach_error: None,
+        pictures: Default::default(),
+        not_on_card: Vec::new(),
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),

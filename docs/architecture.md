@@ -455,10 +455,12 @@ in `config.yaml` sets at least one route.
   - the context, cut at 2000 characters;
   - the options numbered as fields, ten per section and at most thirty;
   - an action's command, After and Ref;
-  - the item's attached files by where they stand (`files_line`): in the
-    thread, being uploaded, maybe there (an upload that did not confirm), or
-    not there and to be seen in the twapp window (gone, refused, failed, or
-    the item closed first), so the card never names files the thread lacks;
+  - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
+    its file's name (`pictures`); a GIF animates in place;
+  - its other files by where they stand (`files_line`): in the thread, being
+    uploaded, maybe there (an upload that did not confirm), or not there and
+    to be seen in the twapp window (gone, refused, failed, or the item
+    closed first), so the card never names files Slack lacks;
   - a footer saying how to answer, mentioning the owner.
 
   The card's plain `text`, which notifications show, names the kind, the
@@ -522,12 +524,19 @@ in `config.yaml` sets at least one route.
   answer follows, with who gave it and where: the owner's mention and a link
   to the reply in Slack, the owner in twapp, or the session. A removed item's
   card keeps its title.
-- **Attachments.** While the item is open, a pass first uploads a file its
-  thread does not have yet, then updates the card, so the card says where
-  the files are in the same pass. Each file is its own reply ("File for this
-  decision: …") through `slck messages send --thread <ts> --file <path>`,
-  allowed a minute plus a second per 128 KiB (`upload_timeout`, about three
-  and a half minutes for 20 MB). A pass makes one upload across every post:
+- **Attachments.** While the item is open, a pass first uploads a file
+  Slack does not have yet, then updates the card, so the card shows or names
+  it in the same pass. A picture Slack shows in an image block (a PNG, JPEG
+  or GIF; `card_picture`) goes up first, through `slck files upload`
+  (slck 3.2.95 or later), which shares it nowhere and prints its file id.
+  The post keeps the id in `pictures` under the file's key, and the card's
+  image block shows it by `slack_file`; a changed picture replaces the one
+  shown. A picture already in the thread, from a release that put every file
+  there, is shown on the card too. Any other file (a WebP, a video) goes
+  into the thread as its own reply ("File for this decision: …") through
+  `slck messages send --thread <ts> --file <path>`. Either upload is allowed
+  a minute plus a second per 128 KiB (`upload_timeout`, about three and a
+  half minutes for 20 MB). A pass makes one upload across every post:
   the engine is synchronous, so this bounds how long a slow upload holds up
   the reading of replies and clicks, and an item's other files follow on
   later passes. Before an upload, `uploadable` checks the file again: it must
@@ -543,8 +552,15 @@ in `config.yaml` sets at least one route.
   says it may be in the thread and that `twapp slack resume` sends it again,
   and `twapp slack status` lists it. Resuming a route clears its posts'
   `attaching`, as it clears its unconfirmed sends, and `resume` counts a
-  route with such uploads as one to resume. A
-  failed upload (no `files:write` scope, say) never fails the route: the
+  route with such uploads as one to resume. A picture's upload is not
+  recorded first: it shows nowhere until the card does, so one that hung is
+  made again, and the copy that may have gone up stays unseen. When Slack
+  refuses a card's pictures (a file it has not finished processing, say),
+  the card is sent without them and the full card is tried again on the next
+  pass; after `PICTURE_TRIES` (3) refusals in a row, the post's pictures go
+  into `not_on_card` and from there into the thread. An slck without `files
+  upload` sends them there at once. A failed upload (no `files:write`
+  scope, say) never fails the route: the
   post keeps it in `attach_error`, which `twapp slack status` prints and
   which is cleared once nothing is left to upload, and the upload is tried
   again after `ATTACH_RETRY` (10 minutes).
