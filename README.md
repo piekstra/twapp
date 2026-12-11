@@ -160,6 +160,8 @@ The dock icon shows how many sessions need you and bounces once when a session s
 
 The session list has four lanes: **Priority** for current focus, **Background** for next work, **Blocked** for work waiting on another party, and **Parked** for sessions kept for later. Drag a row within a lane to reorder it or onto another lane to move it; right-click a row, or use the lane control under the session's name, to move it without dragging. Your order is kept between launches. A new session opened with a command starts in Priority; a restored or adopted one starts in Background. Parked starts folded and stays out of attention navigation, badges, window attention requests and triage. Parking keeps terminals running and preserves the conversation and files; move it back to another lane when you want to work on it.
 
+A session that another session's agent started (a quick task, or any `twapp work` run from inside a session) is listed right under the session that started it, indented with a branch line, whatever its own lane, so the sessions of one effort show together. **Show on its own** in its right-click menu or the command palette, or `twapp ungroup`, lists it in its own lane; dragging it out of the group lists it where you drop it, in that lane. An agent starting work that is not part of its own passes `--separate`.
+
 Blocked is for a session you are keeping open while you wait on someone else. It does not count toward the sessions that need you or the dock badge, except when its harness asks for a permission, and its row shows how long it has been blocked and when you last checked on it. Sending the session a message restarts the "checked" clock; the session stays blocked until you move it.
 
 **Sessions** at the top of the sidebar opens the overview; clicking it again, `⌘0`, `Esc`, or **Back to** in the overview's header returns to the session you were viewing.
@@ -216,7 +218,7 @@ These calls use your harness account. The overview shows what they used over the
 
 ### Efforts: sessions that serve the same larger goal
 
-Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set; it is counted with the other smart features. List rows and cards show each session's effort.
+Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from or started by the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set; it is counted with the other smart features. List rows and cards show each session's effort.
 
 ### Waiting on: blockers outside the session
 
@@ -296,7 +298,7 @@ A relay is a chat channel you share with colleagues' agents. One session you run
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |
-| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message) |
+| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--separate` so a session started from another is not listed under it) |
 | `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
@@ -311,6 +313,7 @@ A relay is a chat channel you share with colleagues' agents. One session you run
 | `twapp yaks [--json]`, `twapp yaks --all [--days N]` | The session's main effort and tangents, or tangents across all sessions |
 | `twapp journal [day\|period] [--paragraph]` | Read a concise bullet recap, or its paragraph overview, for a day, week, month, or year |
 | `twapp effort [name\|--clear]` | Show or set the larger effort the session belongs to |
+| `twapp ungroup` | List the session in its own lane instead of under the session that started it |
 | `twapp delete [--everything] --yes` | Delete the session (without `--yes`, says what it would delete) |
 | `twapp set-session <id>` | Change the session's conversation id |
 | `twapp note add\|list\|remove` | Session notes |

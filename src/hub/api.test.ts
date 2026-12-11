@@ -136,4 +136,36 @@ describe("effortsOf", () => {
     expect(efforts.has("b")).toBe(false);
     expect(efforts.get("d")).toBe("Checkout revamp");
   });
+
+  it("puts a session with the one that started it, under that session's effort or name", () => {
+    const list = [
+      session({ key: "/w/cutover", name: "Bank cutover" }),
+      session({ key: "/w/fix", name: "Fix redirect", started_by: "/w/cutover" }),
+      session({ key: "/w/migrate", name: "Run migrations", started_by: "/w/fix" }),
+      session({ key: "/w/plan", name: "Plan", effort: { name: "Q3 launch", source: "user" } }),
+      session({ key: "/w/task", name: "Task", started_by: "/w/plan" }),
+      session({ key: "/w/orphan", name: "Orphan", started_by: "/w/closed" }),
+    ];
+    const efforts = effortsOf(list);
+    expect(["/w/cutover", "/w/fix", "/w/migrate"].map((k) => efforts.get(k))).toEqual(["Bank cutover", "Bank cutover", "Bank cutover"]);
+    expect(efforts.get("/w/task")).toBe("Q3 launch");
+    expect(efforts.has("/w/orphan")).toBe(false);
+  });
+
+  it("gives a chain of started sessions the same effort and name in any list order", () => {
+    const grand = session({ key: "/w/g", name: "Grandchild", started_by: "/w/c" });
+    const child = session({ key: "/w/c", name: "Child", started_by: "/w/r" });
+    const root = session({ key: "/w/r", name: "Root" });
+    for (const list of [[grand, child, root], [root, child, grand], [child, grand, root]]) {
+      expect(list.map((s) => effortsOf(list).get(s.key))).toEqual(["Root", "Root", "Root"]);
+      const withEffort = list.map((s) => (s === root ? { ...s, effort: { name: "Q3", source: "user" as const } } : s));
+      expect(withEffort.map((s) => effortsOf(withEffort).get(s.key))).toEqual(["Q3", "Q3", "Q3"]);
+    }
+  });
+
+  it("names a loop of starters after one of its sessions without hanging", () => {
+    const list = [session({ key: "/w/a", name: "A", started_by: "/w/b" }), session({ key: "/w/b", name: "B", started_by: "/w/a" })];
+    const efforts = effortsOf(list);
+    expect(efforts.get("/w/a")).toBe(efforts.get("/w/b"));
+  });
 });

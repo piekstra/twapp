@@ -28,7 +28,7 @@ import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
 import StatusLine from "./StatusLine";
-import { hiddenFromList, listedSessions } from "./railFilter";
+import { isNested, listedSessions } from "./railFilter";
 import { clamp, loadLayout, saveLayout, type LayoutMode, type LayoutPrefs } from "./layout";
 import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
@@ -553,6 +553,9 @@ export default function Hub() {
             { id: "fork", label: `Fork ${current.name}`, hint: "⌘⇧N", run: openFork },
             { id: "restart", label: `Restart ${current.name}`, run: () => restart() },
             { id: "close", label: `Close ${current.name}`, run: () => setConfirmClose(current) },
+            ...(isNested(sessions, layout.hideStoppedLanes, selected, current.key)
+              ? [{ id: "ungroup", label: `Show ${current.name} on its own`, run: () => ungroup(current.key) }]
+              : []),
             { id: "summarize", label: `Summarize ${current.name}`, run: () => hubApi.summarize(current.key) },
             { id: "tab", label: "New shell tab", hint: "⌘T", run: () => newTab() },
             { id: "rebuild", label: "Rebuild twapp from this session's directory", run: () => rebuild() },
@@ -580,7 +583,7 @@ export default function Hub() {
         },
       },
     ],
-    [previous, goBack, current, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
+    [previous, goBack, current, sessions, selected, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
   );
 
   // --- Keyboard --------------------------------------------------------------
@@ -691,8 +694,8 @@ export default function Hub() {
       }
       if ((key === "ArrowUp" || key === "ArrowDown") && e.altKey && sessions.length > 0) {
         e.preventDefault();
-        // Hidden stopped rows are skipped: selecting one would start it.
-        const rows = sessions.filter((s) => !hiddenFromList(s, layout.hideStoppedLanes, selected));
+        // Down the list as shown; hidden stopped rows are skipped: selecting one would start it.
+        const rows = listedSessions(sessions, [], layout.hideStoppedLanes, selected);
         const idx = rows.findIndex((s) => s.key === selected);
         const delta = key === "ArrowDown" ? 1 : -1;
         const from = idx < 0 && delta < 0 ? 0 : idx;
@@ -740,6 +743,13 @@ export default function Hub() {
     }));
     hubApi.reorder(keys).catch(console.error);
     if (lanePrev !== lane) hubApi.setLane(moved, lane).catch(console.error);
+  };
+  const ungroup = (key: string) => {
+    hub.setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.key === key ? { ...s, started_by: null } : s)),
+    }));
+    hubApi.ungroup(key).catch(console.error);
   };
   const setLane = (key: string, lane: Lane) => {
     hub.setState((prev) => ({
@@ -813,6 +823,7 @@ export default function Hub() {
       side={variant === "rail" ? "left" : sidebarSide}
       completed={hub.completed}
       onReopen={(key) => hubApi.reopenTask(key).then(() => undefined)}
+      onUngroup={ungroup}
     />
   );
 

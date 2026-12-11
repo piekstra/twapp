@@ -1,7 +1,7 @@
 import { askSummary } from "./AskList";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
-import { hiddenFromList } from "./railFilter";
+import { dropTarget, groupsOf, hiddenFromList, laneRows, leavesGroup, type Drop, type ListRow } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { keptOpenBy } from "./quickTask";
@@ -54,6 +54,8 @@ interface Props {
   /** Quick tasks archived once done, newest first. */
   completed: CompletedTask[];
   onReopen: (key: string) => Promise<void>;
+  /** List a session in its own lane instead of under its starter. */
+  onUngroup: (key: string) => void;
 }
 
 /** Sessions' efforts, computed once per render of the list. */
@@ -86,10 +88,12 @@ export default function SessionRail({
   part = "all",
   completed,
   onReopen,
+  onUngroup,
 }: Props) {
   const [dragKey, setDragKey] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ key: string | null; lane: Lane } | null>(null);
+  const [drop, setDrop] = useState<{ key: string | null; lane: Lane; after?: boolean } | null>(null);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const needing = sessions.filter((s) => s.attention);
   const compact = variant === "switcher";
 
@@ -104,27 +108,38 @@ export default function SessionRail({
     };
   }, [menu]);
 
+  // Keep the menu inside the window: a row near the bottom or the right edge
+  // would open it partly off screen.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el || !menu) return;
+    const box = el.getBoundingClientRect();
+    el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - box.width - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - box.height - 4))}px`;
+  }, [menu]);
+
   const lanes = LANES.map(({ lane, label }) => ({
     lane,
     label,
     sessions: sessions.filter((s) => (s.lane ?? "background") === lane),
   }));
-  // Rows shown per lane; drops still place a session among every session in
-  // the lane, hidden ones included, so the saved order keeps them.
-  const shown = (l: (typeof lanes)[number]) => l.sessions.filter((s) => !hiddenFromList(s, hideStoppedLanes, selected));
+  // Rows shown per lane, a session another started listed under it; drops
+  // still place a session among every session in its own lane, hidden ones
+  // included, so the saved order keeps them.
+  const rowsByLane = laneRows(sessions, hideStoppedLanes, selected);
   const shortcutIndex = new Map<string, number>();
   let n = 0;
   for (const l of lanes) {
     if (collapsedLanes.includes(l.lane)) continue;
-    for (const s of shown(l)) shortcutIndex.set(s.key, n++);
+    for (const r of rowsByLane.get(l.lane)!) shortcutIndex.set(r.session.key, n++);
   }
 
-  const finishDrop = (targetKey: string | null, lane: Lane) => {
+  const finishDrop = (targetKey: string | null, lane: Lane, after = false) => {
     if (!dragKey) return;
     const ordered = lanes.flatMap((l) => l.sessions.map((s) => s.key)).filter((k) => k !== dragKey);
     let at: number;
     if (targetKey && targetKey !== dragKey) {
-      at = ordered.indexOf(targetKey);
+      at = ordered.indexOf(targetKey) + (after ? 1 : 0);
     } else {
       // Dropped on a lane's header or its empty space: the end of that lane.
       const laneKeys = lanes.find((l) => l.lane === lane)!.sessions.map((s) => s.key).filter((k) => k !== dragKey);
@@ -141,7 +156,33 @@ export default function SessionRail({
     onMove(ordered, dragKey, lane);
   };
 
-  const row = (s: SessionView) => {
+  const groupOf = groupsOf(rowsByLane);
+  const dropOn = (s: SessionView): Drop | null => (dragKey ? dropTarget(rowsByLane, sessions, dragKey, s.key) : null);
+  // A nested row let go in the 1px gap between two rows of its own group
+  // meant to land among them, not to leave the group for the lane's end.
+  const strayDrop = (e: React.DragEvent<HTMLDivElement>, lane: Lane) => {
+    if (!dragKey || !leavesGroup(rowsByLane, dragKey, null)) return false;
+    const group = groupOf.get(dragKey);
+    const els = rowsByLane
+      .get(lane)!
+      .filter((r) => groupOf.get(r.session.key) === group)
+      .map((r) => e.currentTarget.querySelector(`:scope > .rail-row[data-key="${CSS.escape(r.session.key)}"]`))
+      .filter((el): el is Element => !!el);
+    if (els.length === 0) return false;
+    return e.clientY >= els[0].getBoundingClientRect().top && e.clientY <= els[els.length - 1].getBoundingClientRect().bottom;
+  };
+  // A nested row dragged out of its group leaves it, so it shows where it
+  // was dropped.
+  const dropAt = (key: string | null, lane: Lane, after = false) => {
+    if (dragKey && leavesGroup(rowsByLane, dragKey, key)) onUngroup(dragKey);
+    finishDrop(key, lane, after);
+  };
+
+  const row = ({ session: s, under }: ListRow) => {
+    const starter = under ? sessions.find((x) => x.key === under.root) : undefined;
+    // A nested row in another lane than its starter's: its own lane decides
+    // Move to, the eye and drops, so it is named.
+    const ownLane = starter && (s.lane ?? "background") !== (starter.lane ?? "background") ? LANES.find((l) => l.lane === (s.lane ?? "background")) : undefined;
     const accent = s.color ? (isDark ? getDarkModeAccentColor(s.color) : s.color) : undefined;
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
@@ -151,7 +192,8 @@ export default function SessionRail({
     return (
       <div
         key={s.key}
-        className={`rail-row${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? " drop-target" : ""}`}
+        data-key={s.key}
+        className={`rail-row${under ? ` nested${under.last ? " nested-last" : ""}` : ""}${s.key === selected && !overviewActive ? " selected" : ""}${suspended ? " suspended" : ""}${s.attention ? " attention" : ""}${s.lane === "blocked" ? " blocked" : ""}${drop?.key === s.key ? (drop.after ? " drop-target drop-after" : " drop-target") : ""}`}
         onClick={() => onSelect(s.key)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -160,14 +202,18 @@ export default function SessionRail({
         draggable
         onDragStart={() => setDragKey(s.key)}
         onDragOver={(e) => {
-          e.preventDefault();
           e.stopPropagation();
-          setDrop({ key: s.key, lane: s.lane ?? "background" });
+          const at = dropOn(s);
+          // A file dragged in from outside is refused here too, so the page
+          // does not open it (see main.tsx).
+          if (at || !dragKey) e.preventDefault();
+          setDrop(at);
         }}
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          finishDrop(s.key, s.lane ?? "background");
+          const at = dropOn(s);
+          if (at) dropAt(at.key, at.lane, at.after);
           setDragKey(null);
           setDrop(null);
         }}
@@ -182,6 +228,16 @@ export default function SessionRail({
           <div className="rail-row-top">
             <StateDot session={s} />
             <span className="rail-name">{s.name}</span>
+            {starter && <span className="sr-only">, listed under {starter.name}</span>}
+            {ownLane && (
+              <span className="rail-row-lane">
+                <span className={`lane-dot lane-dot-${ownLane.lane}`} aria-hidden="true" />
+                <span className="rail-row-lane-name">
+                  <span className="sr-only">, in </span>
+                  {ownLane.label}
+                </span>
+              </span>
+            )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
@@ -262,24 +318,24 @@ export default function SessionRail({
           {sessions.length > 0 &&
             lanes.map((l) => {
               const collapsed = collapsedLanes.includes(l.lane);
-              const needs = l.sessions.filter((s) => s.attention).length;
-              const rows = shown(l);
+              const rows = rowsByLane.get(l.lane)!;
+              const needs = rows.filter((r) => r.session.attention).length;
               const stopped = l.sessions.filter((s) => s.status.state === "suspended").length;
               // What a click would hide: the selected session and any needing the user stay.
               const wouldHide = l.sessions.filter((s) => hiddenFromList(s, [l.lane], selected)).length;
               const hiding = hideStoppedLanes.includes(l.lane);
-              const hidden = l.sessions.length - rows.length;
+              const hidden = l.sessions.filter((s) => hiddenFromList(s, hideStoppedLanes, selected)).length;
               return (
                 <div
                   key={l.lane}
                   className={`lane lane-${l.lane}${drop && drop.key === null && drop.lane === l.lane ? " drop-target" : ""}`}
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setDrop({ key: null, lane: l.lane });
+                    setDrop(strayDrop(e, l.lane) ? null : { key: null, lane: l.lane });
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    finishDrop(null, l.lane);
+                    if (!strayDrop(e, l.lane)) dropAt(null, l.lane);
                     setDragKey(null);
                     setDrop(null);
                   }}
@@ -313,8 +369,8 @@ export default function SessionRail({
                   )}
                   </div>
                   {!collapsed && rows.map(row)}
-                  {!collapsed && l.sessions.length === 0 && <div className="lane-empty">Drag a session here</div>}
-                  {!collapsed && l.sessions.length > 0 && rows.length === 0 && (
+                  {!collapsed && rows.length === 0 && hidden === 0 && <div className="lane-empty">Drag a session here</div>}
+                  {!collapsed && rows.length === 0 && hidden > 0 && (
                     <div className="lane-empty">
                       {hidden} stopped session{hidden === 1 ? "" : "s"} hidden
                     </div>
@@ -327,7 +383,7 @@ export default function SessionRail({
       )}
 
       {menu && (
-        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+        <div ref={menuRef} className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           <div className="menu-label">Move to</div>
           {LANES.map(({ lane, label }) => {
             const current = sessions.find((s) => s.key === menu.key)?.lane === lane;
@@ -345,6 +401,23 @@ export default function SessionRail({
               </button>
             );
           })}
+          {groupOf.has(menu.key) && groupOf.get(menu.key) !== menu.key && (
+            <>
+              <div className="menu-separator" />
+              <button
+                className="menu-item"
+                onClick={() => {
+                  onUngroup(menu.key);
+                  setMenu(null);
+                }}
+              >
+                <span className="menu-item-text">
+                  Show on its own
+                  <span className="menu-item-hint">Not under the session that started it</span>
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </nav>

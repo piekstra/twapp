@@ -442,7 +442,7 @@ pub async fn create_and_launch_session(
         None,
         None,
         chrome,
-        crate::cli::NewSession { quick: quick.unwrap_or(false), brief },
+        crate::cli::NewSession { quick: quick.unwrap_or(false), brief, ..Default::default() },
     )?;
 
     open_in_hub(&result.app_args)
@@ -1253,6 +1253,7 @@ fn imported_session_data(
         use_chrome: None,
         override_terminal_theme: None,
         quick_task: None,
+        started_by: None,
     }
 }
 

@@ -485,6 +485,7 @@ mod tests {
             use_chrome: None,
             override_terminal_theme: None,
             quick_task: None,
+            started_by: None,
         }
     }
 

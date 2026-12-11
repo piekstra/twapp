@@ -81,6 +81,10 @@ pub enum Commands {
         /// and Codex start on it; another harness gets it typed to send.
         #[arg(long, allow_hyphen_values = true)]
         brief: Option<String>,
+        /// Do not list the new session under the session running this
+        /// command: its work is not part of that session's
+        #[arg(long)]
+        separate: bool,
     },
     /// Resume session in current directory
     #[command(after_help = "Examples:\n  twapp resume              Continue where you left off\n  twapp resume --fork       New session with context from current one\n  twapp resume --fork --provider codex  Copy into another harness")]
@@ -269,6 +273,13 @@ pub enum Commands {
         /// Take the session out of its effort
         #[arg(long, conflicts_with = "name")]
         clear: bool,
+        #[arg(long)]
+        dir: Option<String>,
+    },
+    /// List the session in its own lane instead of under the session that
+    /// started it
+    Ungroup {
+        /// Target session directory (default: current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -731,6 +742,7 @@ pub fn run(cmd: Commands) -> i32 {
             background,
             quick,
             brief,
+            separate,
         } => cmd_work(
             ticket,
             name,
@@ -742,7 +754,12 @@ pub fn run(cmd: Commands) -> i32 {
             claude_cwd,
             chrome,
             background,
-            NewSession { quick, brief },
+            NewSession {
+                quick,
+                brief,
+                running_in: std::env::var("TWAPP_SESSION_KEY").ok(),
+                separate,
+            },
         ),
         Commands::Resume { fork, provider } => cmd_resume(fork, provider),
         Commands::Status { json } => cmd_status(json),
@@ -830,6 +847,7 @@ pub fn run(cmd: Commands) -> i32 {
             WatchCommands::Log { topic, since, json } => watch::cmd_log(topic.as_deref(), since, json),
         },
         Commands::Effort { name, clear, dir } => cmd_effort(name, clear, dir.as_deref()),
+        Commands::Ungroup { dir } => cmd_ungroup(dir.as_deref()),
         Commands::Delete { dir, everything, yes } => cmd_delete(dir.as_deref(), everything, yes),
         Commands::Models { command } => match command {
             ModelsCommands::List { provider, format } => models::cmd_list(provider, format),
@@ -872,6 +890,18 @@ pub struct NewSession {
     pub quick: bool,
     /// The agent's first message.
     pub brief: Option<String>,
+    /// The session `twapp work` runs in, which the window lists the new one
+    /// under (`starter`), and whether `--separate` said not to.
+    pub running_in: Option<String>,
+    pub separate: bool,
+}
+
+/// The session a new one is listed under: the session `twapp work` runs in
+/// (`TWAPP_SESSION_KEY`), unless `--separate` says the work is not part of
+/// it, or that is the new session itself (`twapp work` on its own ticket).
+fn starter(running_in: Option<&str>, separate: bool, own_key: &str) -> Option<String> {
+    let key = crate::gui::hub::session_key(running_in.filter(|k| !separate && !k.is_empty())?);
+    (key != own_key).then_some(key)
 }
 
 /// Holds a new session's brief in its shell's environment, so the launch
@@ -1047,6 +1077,11 @@ pub fn create_session_core(
         use_chrome: if chrome { Some(true) } else { None },
         override_terminal_theme: None,
         quick_task: new.quick.then(quick::QuickTask::default),
+        started_by: starter(
+            new.running_in.as_deref(),
+            new.separate,
+            &crate::gui::hub::session_key(&work_dir.to_string_lossy()),
+        ),
     };
     session::write_session(&work_dir, &session_data)?;
 
@@ -1434,6 +1469,8 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             use_chrome: if chrome { Some(true) } else { None },
             override_terminal_theme: None,
             quick_task: None,
+            // Forked in place: the same directory, so the same place in the list.
+            started_by: session_data.started_by,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {
@@ -2270,6 +2307,24 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
         None => println!("No effort set."),
     }
     0
+}
+
+fn cmd_ungroup(dir: Option<&str>) -> i32 {
+    match session::ungroup(std::path::Path::new(&target_dir(dir))) {
+        Ok(true) => {
+            hub_link::notify_changed();
+            println!("Listed on its own; it no longer shows under the session that started it.");
+            0
+        }
+        Ok(false) => {
+            println!("It is not listed under another session.");
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
 }
 
 fn cmd_close(dir: Option<&str>) -> i32 {
@@ -3287,5 +3342,37 @@ mod status_row_tests {
             "- Ran the migration - Answered in the thread: https://x/1"
         );
         assert_eq!(one_line("abcdef ghij", 6), "abcde…");
+    }
+}
+
+#[cfg(test)]
+mod starter_tests {
+    use super::starter;
+    use crate::gui::hub::session_key;
+
+    fn temp_dir(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("twapp-starter-{}-{}", tag, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn a_session_started_from_another_is_listed_under_it() {
+        let (here, new) = (temp_dir("here"), temp_dir("new"));
+        let own = session_key(&new);
+        assert_eq!(starter(Some(&format!("{}/", here)), false, &own), Some(session_key(&here)));
+        assert_eq!(starter(Some(&here), true, &own), None, "--separate");
+        assert_eq!(starter(Some(&new), false, &own), None, "twapp work on the session's own ticket");
+        assert_eq!(starter(None, false, &own), None, "run outside every session");
+        assert_eq!(starter(Some(""), false, &own), None);
+    }
+
+    #[test]
+    fn work_takes_separate_and_ungroup_takes_a_directory() {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from(["twapp", "work", "--name", "x", "--quick", "--separate"]).unwrap();
+        assert!(matches!(cli.command, Some(super::Commands::Work { separate: true, quick: true, .. })));
+        let cli = crate::Cli::try_parse_from(["twapp", "ungroup", "--dir", "/w"]).unwrap();
+        assert!(matches!(cli.command, Some(super::Commands::Ungroup { dir: Some(ref d) }) if d == "/w"));
     }
 }
