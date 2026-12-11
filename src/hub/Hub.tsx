@@ -20,6 +20,7 @@ import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
+import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
 import { TerminalManager, type ImageHover as Hover } from "./terminals";
 import ImageHover from "./ImageHover";
@@ -115,35 +116,19 @@ export default function Hub() {
   const [imageHover, setImageHover] = useState<Hover>(null);
   const [turnImages, setTurnImages] = useState<Record<string, TurnImages | null>>({});
   const [closedImages, setClosedImages] = useState<Record<string, string>>(loadClosedImages);
-  const heldImages = useRef(turnImages);
-  heldImages.current = turnImages;
+  const imageReads = useRef<ImageReads | null>(null);
+  if (!imageReads.current) {
+    imageReads.current = new ImageReads((key) =>
+      hubApi.turnImages(key).then((found) =>
+        // Unchanged images stay the same object, so nothing is drawn again.
+        setTurnImages((prev) => (prev[key]?.latest === found?.latest ? prev : { ...prev, [key]: found })),
+      ),
+    );
+  }
   const imagesKey = current?.key ?? null;
   const transcriptLen = current?.status.transcript_len ?? 0;
-  const imagesReadAt = useRef({ key: "", at: 0 });
   useEffect(() => {
-    if (!imagesKey) return;
-    let live = true;
-    // A session just switched to is read at once.
-    const last = imagesReadAt.current.key === imagesKey ? imagesReadAt.current.at : 0;
-    const read = () =>
-      hubApi
-        .turnImages(imagesKey, heldImages.current[imagesKey]?.latest ?? null)
-        .then((reply) => {
-          if (!live) return;
-          setTurnImages((prev) => {
-            if (!reply) return { ...prev, [imagesKey]: null };
-            // No pictures: the window holds this call's already.
-            if (!reply.images) return prev;
-            return { ...prev, [imagesKey]: { latest: reply.latest, images: reply.images } };
-          });
-        })
-        .catch(console.error)
-        .finally(() => (imagesReadAt.current = { key: imagesKey, at: Date.now() }));
-    const timer = setTimeout(read, Math.max(0, last + 3000 - Date.now()));
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
+    if (imagesKey) imageReads.current?.changed(imagesKey);
   }, [imagesKey, transcriptLen]);
   const closeTurnImages = (key: string, latest: string) =>
     setClosedImages((prev) => {
@@ -1058,10 +1043,11 @@ export default function Hub() {
           </div>
           {showImageStrip && current && shownImages && (
             <ImageStrip
+              key={current.key}
               latest={shownImages.latest}
               images={shownImages.images}
-              directory={current.key}
-              onOpen={(items, index) => previewRef.current?.openGallery(items, index, current.key)}
+              session={current.key}
+              onOpen={(items, index) => previewRef.current?.openGallery(items, index)}
               onClose={() => closeTurnImages(current.key, shownImages.latest)}
             />
           )}

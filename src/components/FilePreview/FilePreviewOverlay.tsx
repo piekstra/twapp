@@ -9,22 +9,24 @@ import { markdownComponents as buildMarkdownComponents } from "../markdown";
 import { renderJsonNode, renderYamlNode } from "./renderers";
 import { PLAIN_INPUT } from "../../utils/plainInput";
 
-/** One picture of a gallery: a file, or an image with no file (`src`). */
+/** One picture of a gallery. `path` is its file, or a file name for one with no
+ * file. `missing` says why the file could not be read, when what loads is the
+ * copy the agent saw. */
 export interface GalleryItem {
   name: string;
-  path?: string;
-  src?: string;
+  path: string;
+  load: () => Promise<{ src: string; missing?: string }>;
 }
 
 export interface FilePreviewHandle {
   open: (path: string, directory?: string | null) => void;
   /** Show `items[index]`, with ← and → stepping through the rest. */
-  openGallery: (items: GalleryItem[], index: number, directory?: string | null) => void;
+  openGallery: (items: GalleryItem[], index: number) => void;
 }
 
 /** Overlay that previews a file the user ⌘-clicked in a terminal or note. */
 const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOverlay(_props, ref) {
-  const [previewFile, setPreviewFile] = useState<{ path: string; content: string } | null>(null);
+  const [previewFile, setPreviewFile] = useState<{ path: string; content: string; note?: string } | null>(null);
   const [previewDirectory, setPreviewDirectory] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -51,10 +53,9 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   // Pixel art drawn a few pixels wide stays sharp when it is scaled up.
   const [pixelated, setPixelated] = useState(false);
 
-  const handleFilePreview = async (filePath: string, directory: string | null = previewDirectory) => {
+  /** Start showing another file; the result tells whether it is still the one asked for. */
+  const begin = () => {
     const asked = ++request.current;
-    const current = () => asked === request.current;
-    setPreviewDirectory(directory);
     setPreviewLoading(true);
     setPreviewError(null);
     setJsonRawView(false);
@@ -67,6 +68,12 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     setImageZoom(1);
     setImagePan({ x: 0, y: 0 });
     setPixelated(false);
+    return () => asked === request.current;
+  };
+
+  const handleFilePreview = async (filePath: string, directory: string | null = previewDirectory) => {
+    const current = begin();
+    setPreviewDirectory(directory);
     try {
       if (isImageFile(filePath)) {
         const base64 = await invoke<string>("read_file_base64", { path: filePath, directory });
@@ -92,26 +99,27 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     }
   };
 
-  const showGalleryItem = (items: GalleryItem[], index: number, directory: string | null) => {
-    const item = items[index];
+  const showGalleryItem = async (items: GalleryItem[], index: number) => {
+    const { path, load } = items[index];
+    const current = begin();
     setGallery({ items, index });
-    if (item.path) {
-      handleFilePreview(item.path, directory);
-      return;
+    try {
+      const { src, missing } = await load();
+      if (!current()) return;
+      setPreviewFile({ path, content: src, note: missing && `${missing}. This is the copy the agent saw.` });
+    } catch (e) {
+      if (!current()) return;
+      setPreviewError(e instanceof Error ? e.message : String(e));
+      setPreviewFile({ path, content: "" });
+    } finally {
+      if (current()) setPreviewLoading(false);
     }
-    request.current += 1;
-    setPreviewLoading(false);
-    setPreviewError(null);
-    setImageZoom(1);
-    setImagePan({ x: 0, y: 0 });
-    setPixelated(false);
-    setPreviewFile({ path: item.name, content: item.src ?? "" });
   };
 
   const stepGallery = (delta: number) => {
     if (!gallery || gallery.items.length < 2) return;
     const count = gallery.items.length;
-    showGalleryItem(gallery.items, (gallery.index + delta + count) % count, previewDirectory);
+    showGalleryItem(gallery.items, (gallery.index + delta + count) % count);
   };
 
   const close = () => {
@@ -129,10 +137,9 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
       setGallery(null);
       handleFilePreview(path, directory ?? null);
     },
-    openGallery: (items: GalleryItem[], index: number, directory?: string | null) => {
+    openGallery: (items: GalleryItem[], index: number) => {
       if (items.length === 0) return;
-      setPreviewDirectory(directory ?? null);
-      showGalleryItem(items, Math.max(0, Math.min(index, items.length - 1)), directory ?? null);
+      showGalleryItem(items, Math.max(0, Math.min(index, items.length - 1)));
     },
   }));
 
@@ -203,7 +210,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [previewFile, previewSearchOpen, gallery, previewDirectory]);
+  }, [previewFile, previewSearchOpen, gallery]);
 
   // Image preview wheel-to-zoom (non-passive for preventDefault)
   useEffect(() => {
@@ -300,7 +307,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
           onClick={(e) => e.stopPropagation()}
         >
           <div className="file-preview-header">
-            <span className="file-preview-path">{previewFile?.path ?? ""}</span>
+            <span className="file-preview-path">{gallery?.items[gallery.index]?.path ?? previewFile?.path ?? ""}</span>
             <div className="file-preview-header-actions">
               {gallery && gallery.items.length > 1 && (
                 <div className="file-preview-gallery-nav">
@@ -385,6 +392,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
               <button className="file-preview-search-nav" onClick={() => navigateSearch(1)}>&darr;</button>
             </div>
           )}
+          {previewFile?.note && !previewLoading && <div className="file-preview-note">{previewFile.note}</div>}
           <div className="file-preview-content" ref={previewContentRef}>
             {previewLoading ? (
               <div className="file-preview-loading">Loading...</div>

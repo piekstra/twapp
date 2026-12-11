@@ -1,33 +1,7 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { imageMimeType } from "../utils/file";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
 import type { TurnImage } from "./api";
-
-/** Loaded pictures by turn and file, so switching sessions does not read
- * them again; the oldest go once there are more than `KEEP`. */
-const loaded = new Map<string, Promise<string>>();
-const KEEP = 48;
-
-/** A picture's `src`: the file, or the bytes that came with it. A file is read
- * once per newest image (`latest`), so one drawn again shows anew once the
- * agent shows it; with no `latest` (null) it is read every time. */
-export function imageSource(image: TurnImage, latest: string | null, directory: string): Promise<string> {
-  if (!image.path) return Promise.resolve(`data:${image.media_type};base64,${image.data ?? ""}`);
-  const path = image.path;
-  const read = () =>
-    invoke<string>("read_file_base64", { path, directory }).then((base64) => `data:${imageMimeType(path)};base64,${base64}`);
-  if (latest === null) return read();
-  const cacheKey = `${directory}|${latest}|${path}`;
-  let source = loaded.get(cacheKey);
-  if (!source) {
-    source = read();
-    source.catch(() => loaded.delete(cacheKey));
-    loaded.set(cacheKey, source);
-    while (loaded.size > KEEP) loaded.delete(loaded.keys().next().value as string);
-  }
-  return source;
-}
+import { loadPicture, type Picture } from "./pictures";
 
 /** A short name: the last two parts of a path, since files like
  * `espresso/preview.gif` differ only in their folder, or the tool that drew it. */
@@ -37,29 +11,52 @@ export function imageName(image: TurnImage): string {
   return `${tool} image`;
 }
 
-function Tile({ image, latest, directory, onOpen }: { image: TurnImage; latest: string; directory: string; onOpen: () => void }) {
-  const [src, setSrc] = useState<string | null>(null);
+function Tile({ image, session, onOpen }: { image: TurnImage; session: string; onOpen: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [near, setNear] = useState(false);
+  const [picture, setPicture] = useState<Picture | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [small, setSmall] = useState(false);
+  // A turn can show dozens of pictures: one loads as it nears the visible
+  // part of the row.
   useEffect(() => {
+    const tile = ref.current;
+    if (!tile || near) return;
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), {
+      root: tile.parentElement,
+      rootMargin: "0px 400px",
+    });
+    seen.observe(tile);
+    return () => seen.disconnect();
+  }, [near]);
+  // A picture shown again keeps its old one until the new one has loaded.
+  useEffect(() => {
+    if (!near) return;
     let live = true;
-    setSrc(null);
-    setFailed(null);
-    imageSource(image, latest, directory).then(
-      (s) => live && setSrc(s),
-      (e) => live && setFailed(String(e)),
+    loadPicture(image, session).then(
+      (p) => {
+        if (!live) return;
+        setPicture(p);
+        setFailed(null);
+      },
+      (e) => {
+        if (!live) return;
+        setPicture(null);
+        setFailed(String(e instanceof Error ? e.message : e));
+      },
     );
     return () => {
       live = false;
     };
-  }, [image, latest, directory]);
+  }, [near, image.call, image.index, session]);
   const name = imageName(image);
+  const trouble = failed ?? (picture?.missing && `${picture.missing}\nThis is the copy the agent saw.`);
   return (
-    <button className="image-tile" onClick={onOpen} title={failed ? `${image.path}: ${failed}` : (image.path ?? name)}>
+    <button ref={ref} className="image-tile" onClick={onOpen} title={[image.path ?? name, trouble].filter(Boolean).join("\n")}>
       <span className="image-tile-pic">
-        {src && (
+        {picture && (
           <img
-            src={src}
+            src={picture.src}
             alt=""
             draggable={false}
             className={small ? "pixel" : undefined}
@@ -77,24 +74,30 @@ interface Props {
   /** The newest image's tool call, which names this set of pictures. */
   latest: string;
   images: TurnImage[];
-  /** The session directory, which relative paths are read from. */
-  directory: string;
+  /** The session's key, which is its directory. */
+  session: string;
   onOpen: (items: GalleryItem[], index: number) => void;
   onClose: () => void;
 }
 
 /** The pictures the agent showed in its latest turn that showed any, under the terminal. */
-export default function ImageStrip({ latest, images, directory, onOpen, onClose }: Props) {
-  const open = async (index: number) => {
-    const items = await Promise.all(
-      images.map(async (image): Promise<GalleryItem> => {
-        const name = imageName(image);
-        if (image.path) return { name, path: image.path };
-        return { name: `${name}.${image.media_type.split("/")[1] ?? "png"}`, src: await imageSource(image, latest, directory) };
-      }),
+export default function ImageStrip({ latest, images, session, onOpen, onClose }: Props) {
+  // The newest picture is the last one: the row stays at its end as pictures
+  // arrive, unless it was scrolled back.
+  const row = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    if (row.current && atEnd.current) row.current.scrollLeft = row.current.scrollWidth;
+  }, [latest]);
+  const open = (index: number) =>
+    onOpen(
+      images.map((image) => ({
+        name: imageName(image),
+        path: image.path ?? `${imageName(image)}.${image.media_type.split("/")[1] ?? "png"}`,
+        load: () => loadPicture(image, session),
+      })),
+      index,
     );
-    onOpen(items, index);
-  };
   return (
     <section className="image-strip" aria-label="Images from the latest turn">
       <div className="image-strip-head">
@@ -109,15 +112,16 @@ export default function ImageStrip({ latest, images, directory, onOpen, onClose 
           ✕
         </button>
       </div>
-      <div className="image-strip-row">
+      <div
+        className="image-strip-row"
+        ref={row}
+        onScroll={(e) => {
+          const { scrollLeft, clientWidth, scrollWidth } = e.currentTarget;
+          atEnd.current = scrollLeft + clientWidth >= scrollWidth - 8;
+        }}
+      >
         {images.map((image, index) => (
-          <Tile
-            key={`${latest}:${image.path ?? index}`}
-            image={image}
-            latest={latest}
-            directory={directory}
-            onOpen={() => open(index)}
-          />
+          <Tile key={image.path ?? `${image.call}:${image.index}`} image={image} session={session} onOpen={() => open(index)} />
         ))}
       </div>
     </section>

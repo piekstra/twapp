@@ -1681,6 +1681,15 @@ a.file-link {
   padding: 16px;
 }
 
+.file-preview-note {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+
 .file-preview-loading {
   text-align: center;
   color: var(--text-muted);

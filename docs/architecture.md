@@ -563,21 +563,28 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   shows its thumbnail, read from the file each time.
 - **Images from the latest turn.** Under the main tab, a strip shows the
   pictures a Claude session's agent showed in its latest turn that showed
-  any (`status::images`): each `tool_result` image block in the
-  transcript's last 8 MiB, read off the main thread whenever the transcript
-  grows (at most every three seconds, for the session on screen only). A
-  `Read` of an image file shows that file, so a GIF animates; any other
-  tool's image (an MCP tool's render, a screenshot) comes with its bytes, up
-  to 3 MiB each. Subagents' images, images the user pasted, and a result
-  whose call fell outside the 8 MiB are left out. The newest image's tool
-  call names the set: the window sends the one it holds, and the reply
-  carries pictures only when that changed, so a growing transcript does not
-  resend them. Closing the strip records that call per session in local
-  storage (`twapp-closed-images`, versioned, pruned to open sessions), so it
-  stays closed until the agent shows another image. A tile opens the
-  preview, which steps through the pictures with `←` and `→` and drops a
-  read that finishes after a later one began; pictures 256 pixels wide or
-  less are drawn large with sharp pixels.
+  any (`status::images`): each `tool_result` image block in the session's
+  own records, so not subagents' images, images the user pasted, or the
+  copies of requests Claude Code writes to the transcript. The first reading
+  takes the transcript's last 8 MiB, and more (up to 512 MiB) when the turn
+  began before them; later ones take only the lines written since. They run
+  off the main thread as the transcript grows, for the session on screen
+  only, one at a time and at most every three seconds (`hub/imageReads.ts`).
+  The reply lists the images without their bytes. A `Read` of an image file
+  shows that file, so a GIF animates (`hub/pictures.ts`); when it is gone or
+  too large to read, and for any other tool's image (an MCP tool's render, a
+  screenshot), the window asks for the transcript's copy by its place in the
+  transcript (`hub_turn_image`). A picture loads as its tile nears the
+  visible part of the row, once for each time the agent showed it, and the
+  tile and the preview share it. The row stays scrolled to the newest
+  picture unless it was scrolled back. The newest image's tool call names
+  the set. Closing the strip records that call per session in local storage
+  (`twapp-closed-images`, versioned, pruned to open sessions), so it stays
+  closed until the agent shows another image. A tile opens the preview,
+  which steps through the pictures with `←` and `→`, says when it shows the
+  agent's copy in place of the file, and drops a read that finishes after a
+  later one began; pictures 256 pixels wide or less are drawn large with
+  sharp pixels.
 - **Details.** Summary, restart, fork and close; ticket (link, change, unlink,
   refresh); notes; session settings.
 - **Overview.** A card per hosted session with its full summary and what it
