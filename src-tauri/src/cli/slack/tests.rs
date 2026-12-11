@@ -940,19 +940,88 @@ fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
     assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"]);
     assert_eq!(world.log().matches("the card is shown without them for now").count(), 2, "{}", world.log());
 
-    // Refused every time: after three passes it goes into the thread.
-    let other = world.add(AskKind::Decision, "Approve the gate?", &["Yes", "No"]);
+    // A second picture Slack refuses every time: after three passes it goes
+    // into the thread, even across a new engine (the window restarted, or
+    // the routes changed), and the picture the card showed stays.
     let gate = world.file("gate.png", PNG);
-    world.attach(&other.id, &[&gate]);
+    world.attach(&ask.id, &[&art, &gate]);
     slack.refuse_pictures.set(99);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().posts[0].picture_refusals, 2, "one refusal a pass, from the pass that uploads it, kept on the post");
+    let mut engine = world.engine(&slack);
+    for _ in 0..4 {
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.pictures.len(), post.not_on_card.len(), post.shown_pictures.clone()), (1, 1, vec!["F1".to_string()]), "{:?}", post);
+    slack.refuse_pictures.set(0);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"], "the picture it showed stays on the card");
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [gate.png] File for this decision: gate.png", ts)), "{:?}", slack.calls.borrow());
+    assert!(slack.text(&ts).contains(":paperclip: In the thread: gate.png"), "{}", slack.text(&ts));
+    assert!(world.log().contains("Slack refused the new pictures on the card for decision"), "{}", world.log());
+}
+
+#[test]
+fn a_card_refused_for_another_reason_keeps_its_pictures() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("lantern.gif", b"GIF89a lantern");
+    let ask = world.add(AskKind::Decision, "Approve the lantern?", &["Yes", "No"]);
+    world.attach(&ask.id, &[&art]);
+    slack.refuse_cards.set(true);
     for _ in 0..5 {
         engine.tick(&world.host, chrono::Utc::now());
     }
-    let post = world.state().posts[1].clone();
-    assert!(post.pictures.is_empty() && post.not_on_card.len() == 1, "{:?}", post);
-    assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [gate.png] File for this decision: gate.png", post.ts)), "{:?}", slack.calls.borrow());
-    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: gate.png"), "{}", slack.text(&post.ts));
-    assert!(world.log().contains("Slack refused the pictures on the card for decision"), "{}", world.log());
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.picture_refusals, post.not_on_card.len(), post.pictures.len()), (0, 0, 1), "{:?}", post);
+    assert!(world.log().contains("showing it as text"), "{}", world.log());
+}
+
+#[test]
+fn a_picture_whose_upload_keeps_failing_goes_into_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("lantern.gif", b"GIF89a lantern");
+    let ask = world.add(AskKind::Decision, "Approve the lantern?", &["Yes", "No"]);
+    world.attach(&ask.id, &[&art]);
+    *slack.fail_on.borrow_mut() = Some("upload".into());
+    *slack.fail.borrow_mut() = Some(CallError::Hung("slck files upload did not finish within 60s".into()));
+    for _ in 0..3 {
+        engine.attach_failed.clear();
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    let uploads = || slack.calls.borrow().iter().filter(|c| c.starts_with("upload ")).count();
+    assert_eq!(uploads(), 3, "each try may leave a copy shown nowhere, so they are bounded");
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.not_on_card.len(), post.picture_failures), (1, 0));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(uploads(), 3);
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [lantern.gif] File for this decision: lantern.gif", post.ts)));
+    assert!(world.log().contains("3 failed uploads in a row, so lantern.gif goes into the thread"), "{}", world.log());
+}
+
+#[test]
+fn the_file_id_is_read_from_what_slck_files_upload_prints() {
+    for (out, want) in [
+        ("ID: F0POSTER1\nName: poster.png\nSize: 14 B\n", Some("F0POSTER1")),
+        ("Uploading poster.png\n  ID:   F0POSTER1  \n", Some("F0POSTER1")),
+        ("ID: \nName: poster.png\n", None),
+        ("ID: F0 POSTER\n", None),
+        ("File uploaded to channel C1\n", None),
+        ("", None),
+    ] {
+        match (parse_upload_id(out), want) {
+            (Ok(id), Some(want)) => assert_eq!(id, want, "{:?}", out),
+            (Err(e), None) => assert!(e.message().contains(NO_UPLOAD_ID) && matches!(e, CallError::Failed(_)), "{:?}: {}", out, e.message()),
+            (got, want) => panic!("{:?}: got {:?}, want {:?}", out, got.map_err(|e| e.message().to_string()), want),
+        }
+    }
 }
 
 #[test]
@@ -971,7 +1040,7 @@ fn with_an_slck_that_cannot_upload_alone_pictures_go_into_the_thread() {
     let post = world.state().posts[0].clone();
     assert_eq!(post.attach_error, None, "not an error to retry");
     assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [lantern.gif] File for this decision: lantern.gif", post.ts)));
-    assert!(world.log().contains("slck 3.2.95 or later can"), "{}", world.log());
+    assert!(world.log().contains("slck cannot upload a picture for the card"), "{}", world.log());
 }
 
 #[test]
@@ -1341,6 +1410,9 @@ fn a_reply_link_is_made_from_its_threads() {
         attach_error: None,
         pictures: Default::default(),
         not_on_card: Vec::new(),
+        shown_pictures: Vec::new(),
+        picture_refusals: 0,
+        picture_failures: 0,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),

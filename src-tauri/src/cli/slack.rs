@@ -54,8 +54,9 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 fn upload_timeout(bytes: u64) -> Duration {
     Duration::from_secs(60 + bytes / (128 * 1024))
 }
-/// How many passes in a row Slack may refuse a card's pictures (one still
-/// being processed, say) before they go into the thread instead.
+/// How many passes in a row Slack may refuse a card's new pictures (one
+/// still being processed, say), and how many picture uploads in a row may
+/// fail, before those pictures go into the thread instead.
 const PICTURE_TRIES: u32 = 3;
 /// How long a failed upload waits before it is tried again.
 const ATTACH_RETRY: Duration = Duration::from_secs(10 * 60);
@@ -205,9 +206,25 @@ pub struct Post {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pictures: std::collections::BTreeMap<String, String>,
     /// Pictures that go into the thread instead: Slack would not show them
-    /// on the card, or slck cannot upload without posting.
+    /// on the card, their upload kept failing, or slck cannot upload
+    /// without posting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_on_card: Vec<String>,
+    /// The file ids the card showed the last time Slack took it, so a
+    /// refusal sends only the pictures it never showed into the thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown_pictures: Vec<String>,
+    /// How many passes in a row Slack took the card only without its new
+    /// pictures.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub picture_refusals: u32,
+    /// How many picture uploads in a row failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub picture_failures: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The session a post came from, as its card names it.
@@ -514,6 +531,19 @@ fn files_line(ask: &Ask, post: Option<&Post>) -> Option<serde_json::Value> {
     Some(context(&parts))
 }
 
+/// The file id `slck files upload` prints on its first line ("ID: F…").
+/// Output without one is an slck that does not say, which retrying will
+/// not change: an error that names it (`NO_UPLOAD_ID`).
+fn parse_upload_id(out: &str) -> Result<String, CallError> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("ID:").map(|id| id.trim().to_string()))
+        .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+        .ok_or_else(|| CallError::Failed(format!("slck files upload {} (slck 3.2.95 prints \"ID: <file id>\"): {}", NO_UPLOAD_ID, crate::summary::truncate_chars(out.trim(), 200))))
+}
+
+/// What an upload error says when slck printed no file id.
+const NO_UPLOAD_ID: &str = "printed no file ID";
+
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
 }
@@ -693,6 +723,11 @@ impl Card {
     /// Whether it shows pictures.
     fn has_pictures(&self) -> bool {
         self.blocks.iter().any(|b| b["type"] == "image")
+    }
+
+    /// The file ids of the pictures it shows.
+    fn picture_ids(&self) -> Vec<String> {
+        self.blocks.iter().filter_map(|b| b["slack_file"]["id"].as_str().map(str::to_string)).collect()
     }
 
     /// The card without its pictures, for when Slack will not show them.
@@ -1193,9 +1228,6 @@ pub struct Engine<S: Slack> {
     /// Whether this pass made its upload: one file per pass, so a slow
     /// upload holds up the reading of replies and clicks for one file only.
     uploaded: bool,
-    /// How many times in a row Slack refused each post's card with its
-    /// pictures; at `PICTURE_TRIES` they go into the thread instead.
-    picture_refusals: HashMap<(String, String), u32>,
 }
 
 /// What one pass did with each route's calls.
@@ -1207,7 +1239,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), attach_failed: HashMap::new(), uploaded: false, picture_refusals: HashMap::new() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), attach_failed: HashMap::new(), uploaded: false }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1567,6 +1599,9 @@ impl<S: Slack> Engine<S> {
                         attach_error: None,
                         pictures: Default::default(),
                         not_on_card: Vec::new(),
+                        shown_pictures: Vec::new(),
+                        picture_refusals: 0,
+                        picture_failures: 0,
                     });
                     if let Err(e) = self.save(state) {
                         self.fail(state, &route.name, e, calls, now);
@@ -1643,26 +1678,34 @@ impl<S: Slack> Engine<S> {
                 let mut shown = card.digest();
                 match self.slack.update(&to, &post.ts, &sent) {
                     Err(e) if refuses_card(&e) && sent.has_pictures() => {
-                        // Slack would not show the pictures: one still being
-                        // processed, say. The card goes without them, and they
-                        // are tried again on the next pass, until
-                        // `PICTURE_TRIES`; then they go into the thread.
+                        // Slack would not take the card with its pictures:
+                        // one still being processed, say. It goes without
+                        // them. Only when Slack takes that is a picture the
+                        // cause: the full card is tried again on the next
+                        // pass, until `PICTURE_TRIES`; then the pictures the
+                        // card never showed go into the thread, and those it
+                        // showed stay.
                         let bare = sent.without_pictures();
-                        match self.slack.update(&to, &post.ts, &bare) {
-                            Err(e) if refuses_card(&e) => self.slack.update(&to, &post.ts, &bare.plain())?,
-                            other => other?,
-                        }
-                        let refusals = self.picture_refusals.entry((post.session.clone(), post.ask.clone())).or_insert(0);
-                        *refusals += 1;
+                        let pictures_refused = match self.slack.update(&to, &post.ts, &bare) {
+                            Err(e) if refuses_card(&e) => {
+                                log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));
+                                self.slack.update(&to, &post.ts, &bare.plain())?;
+                                false
+                            }
+                            other => other.map(|_| true)?,
+                        };
                         let entry = &mut state.posts[index];
-                        if *refusals >= PICTURE_TRIES {
-                            log_line(&self.state_path, &format!("Slack refused the pictures on the card for {} {} times ({}); they go into its thread", what, refusals, e.message()));
-                            let keys: Vec<String> = entry.pictures.keys().cloned().collect();
-                            entry.not_on_card.extend(keys);
-                            entry.pictures.clear();
-                            self.picture_refusals.remove(&(post.session.clone(), post.ask.clone()));
-                        } else {
-                            log_line(&self.state_path, &format!("Slack refused the pictures on the card for {}: {}; the card is shown without them for now", what, e.message()));
+                        if pictures_refused {
+                            entry.picture_refusals += 1;
+                            if entry.picture_refusals >= PICTURE_TRIES {
+                                let new: Vec<String> = entry.pictures.iter().filter(|(_, id)| !entry.shown_pictures.contains(id)).map(|(k, _)| k.clone()).collect();
+                                log_line(&self.state_path, &format!("Slack refused the new pictures on the card for {} {} times ({}); {} go into its thread", what, entry.picture_refusals, e.message(), new.len()));
+                                entry.pictures.retain(|k, _| !new.contains(k));
+                                entry.not_on_card.extend(new);
+                                entry.picture_refusals = 0;
+                            } else {
+                                log_line(&self.state_path, &format!("Slack refused the pictures on the card for {}: {}; the card is shown without them for now", what, e.message()));
+                            }
                         }
                         // The card shown, so the one with pictures is sent
                         // again on the next pass.
@@ -1673,9 +1716,9 @@ impl<S: Slack> Engine<S> {
                         self.slack.update(&to, &post.ts, &sent.plain())?;
                     }
                     Ok(()) => {
-                        if sent.has_pictures() {
-                            self.picture_refusals.remove(&(post.session.clone(), post.ask.clone()));
-                        }
+                        let entry = &mut state.posts[index];
+                        entry.shown_pictures = sent.picture_ids();
+                        entry.picture_refusals = 0;
                     }
                     Err(e) => return Err(e),
                 }
@@ -1844,17 +1887,30 @@ impl<S: Slack> Engine<S> {
                     entry.pictures.retain(|k, _| !k.starts_with(&format!("{}|", path)));
                     entry.pictures.insert(key.clone(), id);
                     entry.attach_error = None;
+                    entry.picture_failures = 0;
                 }
-                Err(e) if e.message().contains("unknown command") => {
-                    // An slck without `files upload` (before 3.2.95): every
-                    // picture goes into the thread.
-                    log_line(&self.state_path, &format!("slck cannot upload without posting (slck 3.2.95 or later can); the pictures of {} go into its thread", what));
+                Err(e) if e.message().contains("unknown command") || e.message().contains(NO_UPLOAD_ID) => {
+                    // An slck that cannot upload without posting (before
+                    // 3.2.95), or does not say what it uploaded: every
+                    // picture goes into the thread, where an upload is
+                    // recorded before it is made.
+                    log_line(&self.state_path, &format!("slck cannot upload a picture for the card ({}); the pictures of {} go into its thread", e.message(), what));
                     entry.not_on_card.extend(card_due.iter().map(|(k, _)| k.clone()));
                 }
                 Err(e @ CallError::Local(_)) => return Err(e),
                 Err(e) => {
-                    self.attach_failed.insert(failed, Instant::now());
+                    // Each failed try may still have uploaded a copy that
+                    // shows nowhere, so the tries are bounded: then the
+                    // picture goes into the thread.
+                    entry.picture_failures += 1;
                     let message = format!("uploading {}: {}", name, e.message());
+                    if entry.picture_failures >= PICTURE_TRIES {
+                        log_line(&self.state_path, &format!("{}: {}; {} failed uploads in a row, so {} goes into the thread", what, message, entry.picture_failures, name));
+                        entry.not_on_card.push(key.clone());
+                        entry.picture_failures = 0;
+                    } else {
+                        self.attach_failed.insert(failed, Instant::now());
+                    }
                     if entry.attach_error.as_ref() != Some(&message) {
                         log_line(&self.state_path, &format!("{}: {}; trying again in {} minutes", what, message, ATTACH_RETRY.as_secs() / 60));
                         entry.attach_error = Some(message);
@@ -2132,10 +2188,7 @@ impl Slack for Slck {
         // The path is absolute, so it is not read as a flag.
         let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
         let out = self.run_paced(to, &["files", "upload", file], None, true, upload_timeout(bytes))?;
-        out.lines()
-            .find_map(|l| l.strip_prefix("ID: ").map(|id| id.trim().to_string()))
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| CallError::Unsure(format!("slck files upload exited cleanly but printed no ID: {}", out.trim())))
+        parse_upload_id(&out)
     }
 
     fn replies(&self, to: &Target, ts: &str, since: Option<&str>) -> Result<Vec<Reply>, CallError> {

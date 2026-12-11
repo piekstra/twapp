@@ -553,13 +553,20 @@ in `config.yaml` sets at least one route.
   and `twapp slack status` lists it. Resuming a route clears its posts'
   `attaching`, as it clears its unconfirmed sends, and `resume` counts a
   route with such uploads as one to resume. A picture's upload is not
-  recorded first: it shows nowhere until the card does, so one that hung is
-  made again, and the copy that may have gone up stays unseen. When Slack
-  refuses a card's pictures (a file it has not finished processing, say),
-  the card is sent without them and the full card is tried again on the next
-  pass; after `PICTURE_TRIES` (3) refusals in a row, the post's pictures go
-  into `not_on_card` and from there into the thread. An slck without `files
-  upload` sends them there at once. A failed upload (no `files:write`
+  recorded first: it shows nowhere until the card does, so one that failed
+  or hung is made again. Each try may still leave a copy that shows nowhere,
+  so after `PICTURE_TRIES` (3) failures in a row (`picture_failures`) the
+  picture goes into `not_on_card` and from there into the thread, where an
+  upload is recorded before it is made. An slck without `files upload`, or
+  one that prints no file id (`parse_upload_id`), sends the pictures there
+  at once. When Slack refuses a card with pictures (a file it has not
+  finished processing, say), the card is sent without them. Only when Slack
+  takes that is the refusal counted against the pictures
+  (`picture_refusals`), and the full card is tried again on the next pass.
+  After `PICTURE_TRIES` refusals in a row, the pictures the card never
+  showed go into `not_on_card`; those it showed the last time Slack took it
+  (`shown_pictures`) stay. Both counts are kept on the post, so a restart or
+  a change of routes does not start them again. A failed upload (no `files:write`
   scope, say) never fails the route: the
   post keeps it in `attach_error`, which `twapp slack status` prints and
   which is cleared once nothing is left to upload, and the upload is tried
@@ -567,7 +574,11 @@ in `config.yaml` sets at least one route.
 
   Going back to a release without attachments drops `attached` and
   `attaching` from `state.json` at its next save, since nothing versions the
-  state; upgrading again then uploads each open item's files once more. It
+  state; upgrading again then uploads each open item's files once more.
+  Going back to v0.6.230, which puts every file in the thread, drops
+  `pictures` and the other picture fields the same way: that release
+  rebuilds each open card without its pictures and uploads them into the
+  thread, and upgrading again shows them on the card once more. It
   also drops `attachments` from every item at the asks file's next save
   (`add`, `update`, an answer): after upgrading again those items have no
   files, while their copies stay on disk until pruned, so they need `add
