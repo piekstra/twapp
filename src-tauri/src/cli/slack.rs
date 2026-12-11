@@ -313,6 +313,14 @@ pub fn permalinks(session: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// How long an answer is left to a session's running `wait` before the
+/// window sends it anyway.
+const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
+
+fn waited_out(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
+    ask.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= WAIT_FIRST)
+}
+
 fn digest(text: &str) -> String {
     sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{:02x}", b)).collect()
 }
@@ -1420,7 +1428,17 @@ impl<S: Slack> Engine<S> {
             }
         }
         if let Some(message) = state.posts[index].deliver.clone() {
-            if host.waits_for_input(&post.session) {
+            let current = asks::load(dir).into_iter().find(|a| a.id == post.ask);
+            if current.as_ref().is_some_and(|a| a.delivered_at.is_some()) {
+                state.posts[index].deliver = None;
+                self.save(state)?;
+                log_line(&self.state_path, &format!("{} {} in {}: the session's wait took the answer", post.kind.noun(), post.ask, post.session));
+            } else if current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
+                // A running wait reads the file every two seconds: it gets
+                // the first chance, so the session is not told twice. Past
+                // `WAIT_FIRST`, or once the wait has ended, the window sends
+                // it: told twice rather than not at all.
+            } else if host.waits_for_input(&post.session) {
                 // Taken off the list first: an answer is better sent once
                 // than twice.
                 state.posts[index].deliver = None;

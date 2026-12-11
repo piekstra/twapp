@@ -24,6 +24,8 @@ fn decision(options: &[&str]) -> Ask {
         answer: None,
         closed_by: None,
         source: None,
+        waiter: None,
+        delivered_at: None,
     }
 }
 
@@ -678,6 +680,55 @@ fn the_owners_reply_is_recorded_acknowledged_and_sent_to_the_session_once_it_wai
 }
 
 #[test]
+fn an_answer_the_sessions_wait_takes_is_not_sent_again() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let taken = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    let left = world.add(AskKind::Decision, "Which colour?", &["Red", "Blue"]);
+    let ended = world.add(AskKind::Decision, "Which size?", &["S", "M"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let session = Path::new(&world.session);
+    // Two waits run (this process stands for them); the third's has ended.
+    let mut finished = std::process::Command::new("true").spawn().unwrap();
+    finished.wait().unwrap();
+    for (ask, pid) in [(&taken, std::process::id()), (&left, std::process::id()), (&ended, finished.id())] {
+        asks::update(session, &ask.id, |a| {
+            a.waiter = Some(pid);
+            Ok(())
+        })
+        .unwrap();
+    }
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "2".into() }];
+    world.host.waits.set(true);
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!([&taken, &left, &ended].iter().all(|a| !world.ask(&a.id).is_open()));
+    let sent = world.host.sent.borrow().clone();
+    assert_eq!(sent.len(), 1, "a running wait gets the first chance; an ended one does not hold it");
+    assert!(sent[0].1.starts_with("Decision on: Which size?\nMy answer: M"), "{}", sent[0].1);
+
+    // The first wait takes its answer. The second never does, so the
+    // window sends that one once `WAIT_FIRST` has passed.
+    asks::update(session, &taken.id, |a| {
+        a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+        a.waiter = None;
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.host.sent.borrow().len(), 1);
+    engine.tick(&world.host, chrono::Utc::now() + chrono::TimeDelta::seconds(11));
+    let sent = world.host.sent.borrow().clone();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].1.starts_with("Decision on: Which colour?\nMy answer: Blue"), "{}", sent[1].1);
+    assert!(world.state().posts.iter().all(|p| p.deliver.is_none()));
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains(&format!("decision {} in {}: the session's wait took the answer", taken.id, world.session)), "{}", log);
+}
+
+#[test]
 fn an_action_is_done_by_the_owners_check_mark_only() {
     let world = World::new();
     let slack = FakeSlack::default();
@@ -1173,6 +1224,8 @@ fn slck_round_trip() {
         answer: None,
         closed_by: None,
         source: None,
+        waiter: None,
+        delivered_at: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
