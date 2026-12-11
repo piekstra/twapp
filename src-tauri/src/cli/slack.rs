@@ -7,14 +7,17 @@
 //! The window posts each decision and action a session raises, once the
 //! session's route exists, to that route's channel only. It takes the
 //! owner's first reply in the message's thread as a decision's answer (a
-//! check mark or "done" for an action), records it as an answer given in the
-//! window is, sends it to the session, and keeps the message current when
-//! the item is answered, done or dropped anywhere else.
+//! check mark or "done" for an action), or the owner's first click on one of
+//! the card's buttons while the route's slck listener takes clicks, records
+//! it as an answer given in the window is, sends it to the session, and
+//! keeps the message current when the item is answered, done or dropped
+//! anywhere else.
 //!
-//! An answer counts only on the route the item was posted on: a reply by
-//! that route's owner, in the thread of the message twapp posted, read with
-//! that route's profile in its channel. A reply from anyone else is logged
-//! and left. A post whose route was removed or changed is no longer read.
+//! An answer counts only on the route the item was posted on: a reply or a
+//! click by that route's owner, on the message twapp posted, read with that
+//! route's profile in its channel. A reply or click from anyone else is
+//! logged and left. A post whose route was removed or changed is no longer
+//! read.
 //!
 //! Every call goes through `slck --profile <profile>`, whose keychain entry
 //! holds the bot token. A call that does not return within `CALL_TIMEOUT`
@@ -630,8 +633,6 @@ fn summary_line(kind: AskKind, title: &str, from: Origin) -> String {
     format!("{} from {}: {}", noun(kind), escape(&crate::summary::truncate_chars(from.session, 80)), escape(&crate::summary::truncate_chars(title, 200)))
 }
 
-/// The card for an open item: what it is, from which session, and how to
-/// answer, mentioning the owner.
 /// The action_id of the button that picks option `n` (from 1), and of an
 /// action's Done button.
 const PICK: &str = "twapp_pick_";
@@ -645,7 +646,7 @@ const BUTTON_CHARS: usize = 75;
 fn buttons(ask: &Ask) -> Vec<serde_json::Value> {
     let button = |label: &str, id: String, value: String| serde_json::json!({"type": "button", "text": {"type": "plain_text", "text": crate::summary::truncate_chars(label, BUTTON_CHARS), "emoji": true}, "action_id": id, "value": value});
     let all: Vec<serde_json::Value> = match ask.kind {
-        AskKind::Decision => ask.options.iter().take(FIELDS_PER_SECTION * OPTION_SECTIONS).enumerate().map(|(i, o)| button(&format!("{}. {}", i + 1, o), format!("{}{}", PICK, i + 1), (i + 1).to_string())).collect(),
+        AskKind::Decision => ask.options.iter().take(FIELDS_PER_SECTION * OPTION_SECTIONS).enumerate().map(|(i, o)| button(&format!("{}. {}", i + 1, o), format!("{}{}", PICK, i + 1), option_key(o))).collect(),
         _ => {
             let mut done = button("Done", DONE.to_string(), "done".to_string());
             done["style"] = serde_json::json!("primary");
@@ -678,13 +679,21 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool) -> Card 
     Card { text: format!("{}. <@{}> {}", summary_line(ask.kind, &ask.title, from), owner, how), blocks }
 }
 
-/// What an owner's click answers: the option a decision's button picks, or
-/// "" for an action's Done. None for a click that answers nothing.
-pub fn clicked(ask: &Ask, action: &str) -> Option<String> {
+/// A button's value for an option: a digest of its text, so a click on a
+/// card showing older options cannot pick whatever option now sits there.
+pub fn option_key(option: &str) -> String {
+    digest(option)[..16].to_string()
+}
+
+/// What an owner's click answers: the option a decision's button picks,
+/// while that position still holds the option the button showed, or "" for
+/// an action's Done. None for a click that answers nothing.
+pub fn clicked(ask: &Ask, action: &str, value: &str) -> Option<String> {
     match ask.kind {
         AskKind::Decision => {
             let n: usize = action.strip_prefix(PICK)?.parse().ok()?;
-            ask.options.get(n.checked_sub(1)?).cloned()
+            let option = ask.options.get(n.checked_sub(1)?)?;
+            (option_key(option) == value).then(|| option.clone())
         }
         _ => (action == DONE).then(String::new),
     }
@@ -1452,9 +1461,9 @@ impl<S: Slack> Engine<S> {
             .collect();
         clicks.sort_by_key(|c| ts_key(&c.at));
         let mut passed = false;
-        let mut recorded = None;
+        let mut outcome = Ok(None);
         for click in clicks {
-            let answer = if click.user == post.owner { clicked(ask, &click.action) } else { None };
+            let answer = if click.user == post.owner { clicked(ask, &click.action, &click.value) } else { None };
             let Some(answer) = answer else {
                 log_line(&self.state_path, &format!("ignored a click on {} by {} on {} {} in {}", click.action, click.user, ask.kind.noun(), ask.id, post.session));
                 state.posts[index].clicks_seen = Some(click.at.clone());
@@ -1462,21 +1471,25 @@ impl<S: Slack> Engine<S> {
                 continue;
             };
             let link = match &post.permalink {
-                Some(link) => link.clone(),
+                Some(link) => Ok(link.clone()),
                 None => {
                     *called = true;
-                    self.slack.permalink(to, &post.ts)?
+                    self.slack.permalink(to, &post.ts)
                 }
             };
-            recorded = self.record(state, index, dir, ask, &answer, &link)?;
-            state.posts[index].clicks_seen = Some(click.at.clone());
-            passed = true;
+            outcome = link.and_then(|link| self.record(state, index, dir, ask, &answer, &link));
+            if outcome.is_ok() {
+                state.posts[index].clicks_seen = Some(click.at.clone());
+                passed = true;
+            }
             break;
         }
+        // Saved even when the answering click failed, so the clicks passed
+        // over before it are not passed over again.
         if passed {
             self.save(state)?;
         }
-        Ok(recorded)
+        outcome
     }
 
     fn due(&mut self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -1873,19 +1886,18 @@ struct RouteJson<'a> {
     error: Option<&'a CallFailure>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     also: Vec<String>,
-    /// Whether cards carry buttons: "on", or why not.
+    /// Whether cards carry buttons, and why not.
     #[serde(skip_serializing_if = "Option::is_none")]
-    buttons: Option<String>,
+    buttons: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buttons_error: Option<String>,
 }
 
-/// Whether a route's listener takes button clicks: "on", or "off: <why>".
-/// A read of slck's local file, no call to Slack.
-fn buttons_of(route: &SlackRoute) -> String {
+/// Whether a route's listener takes button clicks, or why not. A read of
+/// slck's local file, no call to Slack.
+fn buttons_of(route: &SlackRoute) -> Result<(), String> {
     let now = format!("{}.000000", chrono::Utc::now().timestamp());
-    match Slck.clicks(&Target::from(route), &now) {
-        Ok(_) => "on".to_string(),
-        Err(e) => format!("off: {}", e.message()),
-    }
+    Slck.clicks(&Target::from(route), &now).map(|_| ()).map_err(|e| e.message().to_string())
 }
 
 fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
@@ -1898,6 +1910,7 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
         error: entry.and_then(|e| e.error.as_ref()),
         also: Vec::new(),
         buttons: None,
+        buttons_error: None,
     }
 }
 
@@ -1947,7 +1960,13 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
         SlackCommands::Status { json } => {
             if json {
                 let value = serde_json::json!({
-                    "routes": routes.iter().map(|r| RouteJson { buttons: Some(buttons_of(r)), ..route_json(r, &state) }).collect::<Vec<_>>(),
+                    "routes": routes
+                        .iter()
+                        .map(|r| {
+                            let buttons = buttons_of(r);
+                            RouteJson { buttons: Some(buttons.is_ok()), buttons_error: buttons.err(), ..route_json(r, &state) }
+                        })
+                        .collect::<Vec<_>>(),
                     "posts": state.posts,
                     "sending": state.sending,
                 });
@@ -1971,7 +1990,8 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     println!("  starts once the window reads it");
                     continue;
                 };
-                println!("  {}, posting items raised since {}; buttons {}", entry.condition(), entry.since, buttons_of(route));
+                let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
+                println!("  {}, posting items raised since {}; buttons {}", entry.condition(), entry.since, buttons);
                 if let Some(error) = &entry.error {
                     println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {

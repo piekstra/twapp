@@ -162,12 +162,15 @@ fn a_card_carries_buttons_that_answer_it_while_the_listener_takes_clicks() {
     assert_eq!(card.over_limits(), None);
     assert_ne!(blocks[0]["block_id"], blocks[1]["block_id"]);
 
-    assert_eq!(clicked(&ask, "twapp_pick_2").as_deref(), Some("Large"));
+    let values: Vec<String> = open_card(&ask, from("s"), OWNER, true).blocks.iter().filter(|b| b["type"] == "actions").flat_map(|b| b["elements"].as_array().unwrap().iter()).map(|e| e["value"].as_str().unwrap().to_string()).collect();
+    assert_eq!(values, vec![option_key("Small"), option_key("Large")], "a button's value names its option");
+    assert_eq!(clicked(&ask, "twapp_pick_2", &option_key("Large")).as_deref(), Some("Large"));
+    assert_eq!(clicked(&ask, "twapp_pick_2", &option_key("Small")), None, "the option at that place is not the one the button showed");
     for nothing in ["twapp_pick_0", "twapp_pick_3", "twapp_pick_x", "twapp_done", "other"] {
-        assert_eq!(clicked(&ask, nothing), None, "{}", nothing);
+        assert_eq!(clicked(&ask, nothing, &option_key("Small")), None, "{}", nothing);
     }
-    assert_eq!(clicked(&action, "twapp_done").as_deref(), Some(""));
-    assert_eq!(clicked(&action, "twapp_pick_1"), None);
+    assert_eq!(clicked(&action, "twapp_done", "done").as_deref(), Some(""));
+    assert_eq!(clicked(&action, "twapp_pick_1", &option_key("Small")), None);
 }
 
 #[test]
@@ -210,11 +213,11 @@ fn the_owners_click_answers_and_anyone_elses_is_passed_over() {
     let post = world.state().posts[0].clone();
     assert_eq!(actions(&slack.cards.borrow()[&post.ts]).len(), 2, "posted with buttons");
 
-    let click = |at: &str, user: &str, action: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: action.into(), value: String::new() };
+    let click = |at: &str, user: &str, action: &str, option: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: action.into(), value: option_key(option) };
     *slack.clicks.borrow_mut() = Some(vec![
-        click("1790000100.000001", "U0OTHER001", "twapp_pick_1"),
-        click("1790000200.000001", OWNER, "twapp_pick_2"),
-        click("1790000300.000001", OWNER, "twapp_pick_1"),
+        click("1790000100.000001", "U0OTHER001", "twapp_pick_1", "Small"),
+        click("1790000200.000001", OWNER, "twapp_pick_2", "Large"),
+        click("1790000300.000001", OWNER, "twapp_pick_1", "Small"),
     ]);
     world.host.waits.set(true);
     engine.tick(&world.host, chrono::Utc::now());
@@ -231,6 +234,33 @@ fn the_owners_click_answers_and_anyone_elses_is_passed_over() {
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains("ignored a click on twapp_pick_1 by U0OTHER001"), "{}", log);
     assert!(log.contains("route studio: buttons on"), "{}", log);
+}
+
+#[test]
+fn a_click_on_a_card_showing_older_options_answers_nothing() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+
+    // The session changes the options; before the card is edited, the
+    // owner presses "1. Small" on it.
+    world.add(AskKind::Decision, "Which font?", &["Large", "Huge"]);
+    let click = |at: &str, action: &str, option: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: OWNER.into(), action: action.into(), value: option_key(option) };
+    *slack.clicks.borrow_mut() = Some(vec![click("1790000100.000001", "twapp_pick_1", "Small")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "Large is not recorded for a press on Small");
+    assert!(shown(&slack.cards.borrow()[&post.ts]).contains("*1.* Large"), "the card shows the options now");
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert!(log.contains("ignored a click on twapp_pick_1 by U0OWNER001"), "{}", log);
+
+    *slack.clicks.borrow_mut() = Some(vec![click("1790000100.000001", "twapp_pick_1", "Small"), click("1790000200.000001", "twapp_pick_1", "Large")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
 }
 
 #[test]
@@ -264,16 +294,19 @@ fn a_click_that_cannot_be_recorded_is_taken_again() {
     let ask = world.add(AskKind::Action, "Install the build", &[]);
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
-    *slack.clicks.borrow_mut() = Some(vec![Click { at: "1790000200.000001".into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: OWNER.into(), action: "twapp_done".into(), value: "done".into() }]);
+    let done = |at: &str, user: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: "twapp_done".into(), value: "done".into() };
+    *slack.clicks.borrow_mut() = Some(vec![done("1790000100.000001", "U0OTHER001"), done("1790000200.000001", OWNER)]);
     let session = Path::new(&world.session);
     std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o500)).unwrap();
     engine.tick(&world.host, chrono::Utc::now());
     std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(world.state().posts[0].clicks_seen, None);
+    assert_eq!(world.state().posts[0].clicks_seen.as_deref(), Some("1790000100.000001"), "past the click passed over, not the one that failed");
     assert!(world.state().posts[0].error.is_some());
     engine.tick(&world.host, chrono::Utc::now());
     assert!(!world.ask(&ask.id).is_open());
     assert_eq!(world.state().posts[0].clicks_seen.as_deref(), Some("1790000200.000001"));
+    let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
+    assert_eq!(log.matches("ignored a click").count(), 1, "{}", log);
 }
 
 #[test]
