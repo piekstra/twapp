@@ -351,7 +351,9 @@ type, and a click opens one in the file preview.
 Every write of an asks file (`add`, `update`, `remove`) holds
 `~/.local/state/twapp/asks.lock` while it reads, changes and saves, since the
 window, the Slack engine, the agent's commands and a `wait` all write the same
-file.
+file. Without a home directory a write is refused rather than locking a path
+relative to wherever it runs; the tests lock a file in the temporary
+directory instead.
 
 `twapp decision|action|followup wait <id>` records its process id in the item
 (`waiter`), rereads the file every two seconds, and once the item is closed
@@ -361,8 +363,13 @@ the background, so its exit brings the outcome into a session that is still
 working; the window pastes only into a session whose turn has ended. Exit 0
 carries the outcome. It exits 1, leaving the item open, after `--timeout
 <minutes>`, and also when the item is removed, the id is unknown, or the
-outcome could not be printed (the window then sends it). The add command
-names it on stderr for a new decision or action.
+outcome could not be printed (the window then sends it). At its start it
+finds the process whose end means nobody reads its output: the nearest agent
+harness above it (Claude or Codex, by `proctree::harness_of`), or its parent
+when none runs it. Once that process is gone (the session ended or
+restarted, its background task outliving it), the wait exits 1 without
+printing, and the window sends the outcome. The add command names it on
+stderr for a new decision or action.
 
 The handoff needs the window and the CLI on the same release. They are one
 binary (`~/.config/twapp/bin/twapp` points into the app), so they differ only
