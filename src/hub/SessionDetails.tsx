@@ -155,7 +155,7 @@ export default function SessionDetails({ session, tab, onTab, notes, ticket, com
           {tab === "ticket" && <TicketTab ticket={ticket} history={session.ticket_history ?? []} now={now} />}
           {tab === "pulls" && <PullsTab session={session} now={now} onPreview={onPreview} />}
           {tab === "asks" &&
-            (asks.length ? <AskList items={asks.map((ask) => ({ ask, session }))} now={now} /> : <div className="section-empty">Nothing open.</div>)}
+            (asks.length ? <AskList items={asks.map((ask) => ({ ask, session }))} now={now} onPreview={(path) => onPreview(path)} /> : <div className="section-empty">Nothing open.</div>)}
           {tab === "blockers" &&
             (blockers.length ? <BlockerList items={blockers.map((blocker) => ({ blocker, session }))} now={now} /> : <div className="section-empty">Nothing open.</div>)}
           {tab === "yaks" && <YaksTab session={session} now={now} />}

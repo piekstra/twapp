@@ -18,6 +18,8 @@ interface Props {
   isDark: boolean;
   now: number;
   onSelect: (key: string) => void;
+  /** Open a file in the preview overlay, from a session's directory. */
+  onPreview: (path: string, session: string) => void;
   /** Stop a session's main terminal, keeping it in the window. */
   onStop: (key: string) => Promise<void>;
   resources: Record<string, SessionResources | null>;
@@ -34,6 +36,7 @@ export default function Overview({
   isDark,
   now,
   onSelect,
+  onPreview,
   onStop,
   resources,
   library,
@@ -365,7 +368,7 @@ export default function Overview({
                   </span>
                 )}
               </button>
-              {asksOpen && <AskList items={asks} now={now} showSession onSelect={onSelect} folded={["action", "followup"]} />}
+              {asksOpen && <AskList items={asks} now={now} showSession onSelect={onSelect} onPreview={onPreview} folded={["action", "followup"]} />}
             </section>
           )}
 

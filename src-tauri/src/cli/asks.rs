@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = ".twapp-asks.json";
 const TITLE_CHARS: usize = 300;
+/// Files attached to one item, and each one's size, at most: enough for
+/// previews (a GIF, PNGs, a short clip) and quick to upload to Slack.
+pub const ATTACH_MOST: usize = 10;
+pub const ATTACH_BYTES: u64 = 20 * 1024 * 1024;
 /// A follow-up's title names the session started for it.
 pub const FOLLOWUP_TITLE_CHARS: usize = crate::summary::SUGGESTED_NAME_MAX_CHARS;
 
@@ -73,6 +77,12 @@ pub struct Ask {
     /// A ticket, PR or URL it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// Files the user needs to see to decide or act (a design, a screenshot,
+    /// a preview): pictures and videos, as twapp's own copies made when the
+    /// item was added (see `staging_root`). Shown in the window and uploaded
+    /// into the item's Slack thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     #[serde(default)]
     pub status: AskStatus,
     pub created_at: String,
@@ -108,9 +118,7 @@ impl Ask {
 
     /// Whether a `wait` on it still runs.
     pub fn waited_on(&self) -> bool {
-        // SAFETY: kill(2) with signal 0 only checks that the process exists;
-        // it takes plain integers and touches no memory.
-        self.waiter.and_then(|pid| i32::try_from(pid).ok()).is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+        self.waiter.is_some_and(process_runs)
     }
 
     pub fn close(&mut self, status: AskStatus, answer: Option<&str>, by: &str) {
@@ -183,7 +191,7 @@ pub fn load_for_update(dir: &Path) -> Result<Vec<Ask>, String> {
 /// another, or one would save over the other's change.
 pub fn with_lock<T>(change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     use std::os::unix::io::AsRawFd;
-    let path = dirs::home_dir().unwrap_or_default().join(".local/state/twapp/asks.lock");
+    let path = lock_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -194,6 +202,42 @@ pub fn with_lock<T>(change: impl FnOnce() -> Result<T, String>) -> Result<T, Str
         return Err(format!("locking {}: {}", path.display(), std::io::Error::last_os_error()));
     }
     change()
+}
+
+/// Where the lock lives: beside twapp's other state, or, for the tests, in
+/// the temporary directory, so they never touch the user's.
+fn lock_path() -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join("twapp-tests/asks.lock"));
+    }
+    let home = dirs::home_dir().ok_or("no home directory to keep asks.lock in")?;
+    Ok(home.join(".local/state/twapp/asks.lock"))
+}
+
+/// Whether the process exists.
+fn process_runs(pid: u32) -> bool {
+    // SAFETY: kill(2) with signal 0 only checks that the process exists; it
+    // takes plain integers and touches no memory.
+    i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// The process whose end means nobody reads this wait's output: the nearest
+/// agent harness above it (Claude, Codex), whose session started it in the
+/// background, or its parent when no harness runs it.
+fn anchor() -> u32 {
+    let table = crate::status::proctree::ProcTable::snapshot();
+    let mut current = std::process::id();
+    for _ in 0..64 {
+        let Some(entry) = table.get(current) else { break };
+        if entry.ppid <= 1 || entry.ppid == current {
+            break;
+        }
+        if table.get(entry.ppid).is_some_and(|p| crate::status::proctree::harness_of(&p.comm).is_some()) {
+            return entry.ppid;
+        }
+        current = entry.ppid;
+    }
+    std::os::unix::process::parent_id()
 }
 
 pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
@@ -212,6 +256,276 @@ pub struct Fields {
     pub command: Option<String>,
     pub after: Option<String>,
     pub reference: Option<String>,
+    /// Files checked by `attachment_paths`; `add` copies them into the
+    /// item's staging directory and records the copies, replacing any it
+    /// had. None keep the item's files.
+    pub attachments: Vec<String>,
+    /// Remove the item's files.
+    pub clear_attachments: bool,
+}
+
+/// What a file is, from its first bytes: only pictures and videos can be
+/// attached, so a credential or a document never leaves the machine as one,
+/// whatever its name.
+pub fn media_kind(path: &Path) -> Result<&'static str, String> {
+    use std::io::Read;
+    let mut head = [0u8; 12];
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let n = file.read(&mut head).map_err(|e| e.to_string())?;
+    let head = &head[..n];
+    let kind = if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "PNG"
+    } else if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        "JPEG"
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        "GIF"
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        "WebP"
+    } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        "MP4 or MOV"
+    } else if head.len() >= 8 && matches!(&head[4..8], b"moov" | b"mdat" | b"wide") {
+        // An older QuickTime movie, which starts with one of these atoms.
+        "MOV"
+    } else if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        "WebM"
+    } else {
+        return Err("not a picture (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM)".into());
+    };
+    Ok(kind)
+}
+
+/// Where `add` keeps its copies of attached files, one directory per session
+/// and item. The Slack engine uploads only files in here.
+pub fn staging_root() -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join("twapp-tests/attachments"));
+    }
+    let home = dirs::home_dir().ok_or("no home directory to keep attachments in")?;
+    Ok(home.join(".local/state/twapp/attachments"))
+}
+
+/// A session's staging directory.
+fn staging_of(dir: &Path) -> Result<PathBuf, String> {
+    use sha2::Digest;
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let digest: String = sha2::Sha256::digest(key.to_string_lossy().as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect();
+    Ok(staging_root()?.join(digest))
+}
+
+/// The file in a session's staging directory naming the session, so the
+/// copies can be pruned when nothing else runs there (`prune_all_staged`).
+const STAGED_SESSION: &str = ".session";
+
+/// An item's staging directory. The id comes from the asks file, which
+/// anything in the session directory can write, so only a plain id (letters,
+/// digits and dashes) names one: never a path.
+pub fn staging_dir(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let plain = !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !plain {
+        return Err(format!("item id {:?} is not a plain id", crate::summary::truncate_chars(id, 80)));
+    }
+    Ok(staging_of(dir)?.join(id))
+}
+
+/// Make the directory and those between it and the staging root
+/// owner-only: the copies are the user's pictures.
+fn private_dirs(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let root = staging_root()?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(|e| format!("creating {}: {}", path.display(), e))?;
+    for dir in path.ancestors().take_while(|d| d.starts_with(&root)) {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("making {} private: {}", dir.display(), e))?;
+    }
+    Ok(())
+}
+
+/// Copy the files into the item's staging directory, each under its own
+/// name (another of the same name gets a number), leaving a copy alone when
+/// its bytes are the same so it is not uploaded again, and removing copies
+/// no longer attached. Returns the copies' paths. The copies and their
+/// directories are owner-only, and a source is read only as a regular file.
+pub(crate) fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String> {
+    let into = staging_dir(dir, id)?;
+    private_dirs(&into)?;
+    let marker = staging_of(dir)?.join(STAGED_SESSION);
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(&*key.to_string_lossy()) {
+        super::fsutil::write_atomic_private(&marker, key.to_string_lossy().as_bytes()).map_err(|e| format!("writing {}: {}", marker.display(), e))?;
+    }
+    let mut staged: Vec<String> = Vec::new();
+    for source in sources {
+        let name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let mut target = into.join(&name);
+        let mut n = 2;
+        while staged.contains(&target.to_string_lossy().to_string()) {
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((stem, ext)) => (stem.to_string(), format!(".{}", ext)),
+                None => (name.clone(), String::new()),
+            };
+            target = into.join(format!("{}-{}{}", stem, n, ext));
+            n += 1;
+        }
+        let bytes = super::fsutil::read_regular_file(Path::new(source)).map_err(|e| format!("cannot attach {}: {}", source, e))?;
+        if super::fsutil::read_regular_file(&target).ok().as_deref() != Some(bytes.as_slice()) {
+            super::fsutil::write_atomic_private(&target, &bytes).map_err(|e| format!("copying {}: {}", source, e))?;
+        }
+        staged.push(target.to_string_lossy().to_string());
+    }
+    if let Ok(entries) = std::fs::read_dir(&into) {
+        for entry in entries.flatten() {
+            if !staged.contains(&entry.path().to_string_lossy().to_string()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    if staged.is_empty() {
+        let _ = std::fs::remove_dir(&into);
+    }
+    Ok(staged)
+}
+
+/// How long the copies of a closed item's files are kept.
+const STAGED_KEEP: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
+/// Remove the copies of items that are gone or closed for `STAGED_KEEP`.
+/// Returns how many items' copies went.
+fn prune_staged(dir: &Path, asks: &[Ask], now: chrono::DateTime<chrono::Utc>) -> usize {
+    let Ok(root) = staging_of(dir) else { return 0 };
+    prune_items(&root, |id| asks.iter().find(|a| a.id == id).is_some_and(|a| keeps_copies(a, now)))
+}
+
+/// Whether the item still keeps its copies: open, or closed less than
+/// `STAGED_KEEP` ago.
+fn keeps_copies(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
+    ask.is_open() || ask.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
+}
+
+/// The item directories that items in these sessions still keep, wherever
+/// the copies are, so a session moved since its files were attached keeps
+/// them while its items need them.
+fn kept_copies(sessions: &[PathBuf], now: chrono::DateTime<chrono::Utc>) -> std::collections::HashSet<PathBuf> {
+    let mut kept = std::collections::HashSet::new();
+    for dir in sessions {
+        for ask in load(dir).iter().filter(|a| keeps_copies(a, now)) {
+            kept.extend(ask.attachments.iter().filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)));
+        }
+    }
+    kept
+}
+
+/// Whether the file is a copy made for this item in a session directory
+/// that has since gone (moved or deleted): under another session's staging
+/// directory, in the item's own directory there, with that session's
+/// directory no longer present. Only such copies are taken over when the
+/// item is added again, so an asks file cannot pull in another live
+/// session's files.
+fn moved_copy(path: &str, id: &str) -> bool {
+    let Ok(root) = staging_root() else { return false };
+    let path = Path::new(path);
+    let Some(item) = path.parent() else { return false };
+    let Some(session) = item.parent() else { return false };
+    item.file_name().is_some_and(|n| n == id)
+        && session.parent() == Some(root.as_path())
+        && std::fs::read_to_string(session.join(STAGED_SESSION)).is_ok_and(|d| !Path::new(&d).is_dir())
+}
+
+/// Remove each item directory in a session's staging directory that `keep`
+/// does not keep.
+fn prune_items(root: &Path, keep: impl Fn(&str) -> bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || keep(&id) {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Prune every session's copies, for the window to run at its start and
+/// daily, so copies go even from a session where nothing is added or
+/// removed again. `sessions` are the session directories the window knows:
+/// copies an item in any of them still keeps are kept, wherever they are,
+/// so a session moved since keeps its open items' files. A session whose
+/// asks file does not parse is left alone. Otherwise, copies in a session
+/// whose directory is gone (deleted, or moved, which takes its asks but not
+/// its copies) go `STAGED_KEEP` after their item's directory last changed.
+/// Returns how many items' copies went.
+pub fn prune_all_staged(sessions: &[PathBuf], now: chrono::DateTime<chrono::Utc>) -> usize {
+    let Ok(root) = staging_root() else { return 0 };
+    let Ok(entries) = std::fs::read_dir(&root) else { return 0 };
+    let kept = kept_copies(sessions, now);
+    prune_sessions(entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()), &kept, now)
+}
+
+/// `prune_all_staged` over these sessions' staging directories, keeping
+/// the item directories in `kept` whatever else holds. Each session is
+/// pruned under the asks lock, so copies `add` is still making for an item
+/// it has not saved yet are not taken for those of an item that is gone.
+fn prune_sessions(sessions: impl Iterator<Item = PathBuf>, kept: &std::collections::HashSet<PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
+    let mut removed = 0;
+    for staged in sessions {
+        removed += with_lock(|| Ok(prune_session(&staged, kept, now))).unwrap_or(0);
+    }
+    removed
+}
+
+fn prune_session(staged: &Path, kept: &std::collections::HashSet<PathBuf>, now: chrono::DateTime<chrono::Utc>) -> usize {
+    let removed = {
+        let session = std::fs::read_to_string(staged.join(STAGED_SESSION)).ok().map(PathBuf::from).filter(|d| d.is_dir());
+        match session {
+            Some(dir) => match load_for_update(&dir) {
+                Ok(asks) if staging_of(&dir).is_ok_and(|s| s == staged) => {
+                    prune_items(staged, |id| kept.contains(&staged.join(id)) || asks.iter().find(|a| a.id == id).is_some_and(|a| keeps_copies(a, now)))
+                }
+                _ => 0,
+            },
+            None => prune_items(staged, |id| {
+                let changed = std::fs::metadata(staged.join(id)).and_then(|m| m.modified()).ok().map(chrono::DateTime::<chrono::Utc>::from);
+                kept.contains(&staged.join(id)) || changed.is_some_and(|at| now - at < STAGED_KEEP)
+            }),
+        }
+    };
+    let left = std::fs::read_dir(staged).map(|e| e.flatten().filter(|e| e.file_name() != STAGED_SESSION).count()).unwrap_or(1);
+    if left == 0 {
+        let _ = std::fs::remove_dir_all(staged);
+    }
+    removed
+}
+
+/// The files to attach, each an existing picture or video within
+/// `ATTACH_BYTES`, as absolute paths (a relative one from `base`), each once.
+pub fn attachment_paths(paths: &[String], base: &Path) -> Result<Vec<String>, String> {
+    let mut found: Vec<String> = Vec::new();
+    for given in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        let path = base.join(given);
+        let real = path.canonicalize().map_err(|e| format!("cannot attach {}: {}", given, e))?;
+        let meta = std::fs::metadata(&real).map_err(|e| format!("cannot attach {}: {}", given, e))?;
+        if !meta.is_file() {
+            return Err(format!("cannot attach {}: not a file", given));
+        }
+        if meta.len() > ATTACH_BYTES {
+            return Err(format!(
+                "cannot attach {}: {} MB, past the {} MB limit; attach a preview (a GIF or PNG) and put a link to the full file in --context",
+                given,
+                meta.len().div_ceil(1024 * 1024),
+                ATTACH_BYTES / (1024 * 1024)
+            ));
+        }
+        media_kind(&real).map_err(|why| format!("cannot attach {}: {}; attach a preview (a PNG or GIF) and put a link to the file in --context", given, why))?;
+        let real = real.to_string_lossy().to_string();
+        if !found.contains(&real) {
+            found.push(real);
+        }
+    }
+    if found.len() > ATTACH_MOST {
+        return Err(format!("at most {} files can be attached to one item ({} given)", ATTACH_MOST, found.len()));
+    }
+    Ok(found)
 }
 
 fn clean(text: &str) -> String {
@@ -253,12 +567,36 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options;
             }
+            if fields.clear_attachments {
+                stage(dir, &existing.id, &[])?;
+                existing.attachments = Vec::new();
+            } else if !fields.attachments.is_empty() {
+                existing.attachments = stage(dir, &existing.id, &fields.attachments)?;
+            } else if let Ok(own) = staging_dir(dir, &existing.id) {
+                // The session moved since its files were attached: its copies
+                // are where the old directory's were, which the engine does
+                // not upload from. Take over those still there. Only an
+                // explicit --attach fails an add on a file: a copy gone since
+                // stays named, for the window and the engine to show as gone.
+                let outside: Vec<&String> = existing.attachments.iter().filter(|p| !Path::new(p).starts_with(&own)).collect();
+                if !outside.is_empty() && outside.iter().all(|p| moved_copy(p, &existing.id)) {
+                    let (present, gone): (Vec<String>, Vec<String>) = existing.attachments.iter().cloned().partition(|p| Path::new(p).is_file());
+                    if !present.is_empty() {
+                        if let Ok(mut taken) = stage(dir, &existing.id, &present) {
+                            taken.extend(gone);
+                            existing.attachments = taken;
+                        }
+                    }
+                }
+            }
             existing.updated_at = Some(now);
             (existing.clone(), false)
         }
         None => {
+            let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+            let attachments = if fields.attachments.is_empty() { Vec::new() } else { stage(dir, &id, &fields.attachments)? };
             let ask = Ask {
-                id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+                id,
                 kind,
                 title,
                 context: fields.context.filter(|c| !c.trim().is_empty()),
@@ -266,6 +604,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
                 reference: fields.reference.filter(|r| !r.trim().is_empty()),
+                attachments,
                 status: AskStatus::Open,
                 created_at: now,
                 updated_at: None,
@@ -281,6 +620,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
         }
     };
     save(dir, &asks)?;
+    prune_staged(dir, &asks, chrono::Utc::now());
     Ok((ask, new))
 }
 
@@ -310,12 +650,14 @@ const WAIT_POLL: Duration = Duration::from_secs(2);
 /// happens (the window, Slack, the agent), and hand the text the session
 /// would be sent to `give` (which prints it). Marks it delivered only once
 /// `give` succeeded, so the window does not send it again; a wait that
-/// cannot give it leaves the window to send it. Gives up after `timeout`.
+/// cannot give it leaves the window to send it. Gives up after `timeout`,
+/// and once the harness that started it has ended, since nobody would read
+/// what it prints.
 pub fn wait(dir: &Path, id: &str, timeout: Option<Duration>, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
-    wait_every(dir, id, timeout, WAIT_POLL, give)
+    wait_every(dir, id, timeout, WAIT_POLL, anchor(), give)
 }
 
-fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
+fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration, anchor: u32, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
     let started = Instant::now();
     let me = std::process::id();
     let ask = update(dir, id, |a| {
@@ -332,6 +674,10 @@ fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration, 
         });
     };
     let closed = loop {
+        if !process_runs(anchor) {
+            release(dir);
+            return Err(format!("the session that started this wait has ended (process {} is gone); the window sends the outcome", anchor));
+        }
         let Some(now) = load_for_update(dir)?.into_iter().find(|a| a.id == ask.id) else {
             return Err(format!("{} {} was removed", ask.kind.noun(), ask.id));
         };
@@ -366,7 +712,11 @@ fn remove_locked(dir: &Path, id: &str) -> Result<(), String> {
     asks.retain(|a| !a.id.starts_with(id));
     match before - asks.len() {
         0 => Err(format!("no item {}", id)),
-        1 => save(dir, &asks),
+        1 => {
+            save(dir, &asks)?;
+            prune_staged(dir, &asks, chrono::Utc::now());
+            Ok(())
+        }
         _ => Err(format!("{} matches more than one item", id)),
     }
 }
@@ -394,6 +744,16 @@ pub enum AskCommands {
         /// Ticket, PR or URL it is about
         #[arg(long = "ref")]
         reference: Option<String>,
+        /// A picture or video the user needs to see: a design, a screenshot,
+        /// a preview (decisions and actions; repeat for each, at most 10 of
+        /// 20 MB). twapp keeps a copy, shows it in the window and uploads it
+        /// into the item's Slack thread. Adding the item again with --attach
+        /// replaces its files; without it, they stay.
+        #[arg(long = "attach")]
+        attachments: Vec<String>,
+        /// Remove the item's files (when adding it again)
+        #[arg(long, conflicts_with = "attachments")]
+        no_attach: bool,
         #[arg(long)]
         dir: Option<String>,
     },
@@ -439,7 +799,9 @@ pub enum AskCommands {
     /// Wait until it is answered, done or dropped (in the window, in Slack or
     /// by the agent), then print what happened and exit. Run it in the
     /// background: its exit brings the answer into the session even while
-    /// the session works, and the window then does not send it again.
+    /// the session works, and the window then does not send it again. Exits
+    /// 1 on its timeout, when the item is removed, or when its session has
+    /// ended (the window then sends the answer).
     Wait {
         id: String,
         /// Give up after this many minutes (exits 1; the item stays open)
@@ -471,6 +833,9 @@ fn print_ask(a: &Ask) {
     if let Some(after) = &a.after {
         println!("          after: {}", after);
     }
+    for file in &a.attachments {
+        println!("          file: {}", file);
+    }
     if let Some(answer) = &a.answer {
         println!("          {}: {}", if a.kind == AskKind::Decision { "answer" } else { "note" }, answer);
     }
@@ -481,15 +846,19 @@ fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, dir } => {
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
             if kind != AskKind::Action && (command.is_some() || after.is_some()) {
                 return Err("--command and --after are for actions".into());
             }
+            if kind == AskKind::Followup && (!attachments.is_empty() || no_attach) {
+                return Err("--attach is for decisions and actions".into());
+            }
+            let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach })?;
             super::hub_link::notify_changed();
             println!("{}", ask.id);
             if !new {
@@ -638,7 +1007,7 @@ mod tests {
             .unwrap();
         });
         let mut text = String::new();
-        wait_every(&d, &ask.id[..4], Some(Duration::from_secs(10)), Duration::from_millis(20), |t| {
+        wait_every(&d, &ask.id[..4], Some(Duration::from_secs(10)), Duration::from_millis(20), std::process::id(), |t| {
             text = t.to_string();
             Ok(())
         })
@@ -659,7 +1028,7 @@ mod tests {
         })
         .unwrap();
         let mut text = String::new();
-        wait_every(&d, &done.id, None, Duration::from_millis(20), |t| {
+        wait_every(&d, &done.id, None, Duration::from_millis(20), std::process::id(), |t| {
             text = t.to_string();
             Ok(())
         })
@@ -674,10 +1043,35 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let err = wait_every(&d, &lost.id, None, Duration::from_millis(20), |_| Err(std::io::ErrorKind::BrokenPipe.into())).unwrap_err();
+        let err = wait_every(&d, &lost.id, None, Duration::from_millis(20), std::process::id(), |_| Err(std::io::ErrorKind::BrokenPipe.into())).unwrap_err();
         assert!(err.ends_with("the window sends it instead"), "{}", err);
         let after = load(&d).into_iter().find(|a| a.id == lost.id).unwrap();
         assert!(after.delivered_at.is_none() && after.waiter.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wait_whose_session_has_ended_leaves_the_answer_to_the_window() {
+        let d = dir();
+        let (ask, _) = add(&d, AskKind::Decision, "Which font?", Fields::default()).unwrap();
+        update(&d, &ask.id, |a| {
+            a.close(AskStatus::Done, Some("Large"), "slack");
+            Ok(())
+        })
+        .unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let mut given = false;
+        let err = wait_every(&d, &ask.id, None, Duration::from_millis(10), ended.id(), |_| {
+            given = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.starts_with("the session that started this wait has ended"), "{}", err);
+        assert!(!given, "nothing is printed for nobody to read");
+        let after = load(&d).into_iter().find(|a| a.id == ask.id).unwrap();
+        assert!(after.delivered_at.is_none() && after.waiter.is_none(), "left to the window");
+        assert_ne!(anchor(), 0, "a wait always has a process to follow");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -699,6 +1093,7 @@ mod tests {
             command: None,
             after: None,
             reference: None,
+            attachments: Vec::new(),
             status: AskStatus::Open,
             created_at: String::new(),
             updated_at: None,
@@ -723,7 +1118,7 @@ mod tests {
     fn wait_gives_up_after_its_timeout_or_when_the_item_goes() {
         let d = dir();
         let (ask, _) = add(&d, AskKind::Decision, "Which font?", Fields::default()).unwrap();
-        let err = wait_every(&d, &ask.id, Some(Duration::from_millis(50)), Duration::from_millis(10), |_| Ok(())).unwrap_err();
+        let err = wait_every(&d, &ask.id, Some(Duration::from_millis(50)), Duration::from_millis(10), std::process::id(), |_| Ok(())).unwrap_err();
         assert!(err.starts_with("still open: decision"), "{}", err);
         assert!(load(&d)[0].is_open() && load(&d)[0].delivered_at.is_none() && load(&d)[0].waiter.is_none());
 
@@ -732,11 +1127,199 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             remove(&dir2, &id).unwrap();
         });
-        let err = wait_every(&d, &ask.id, Some(Duration::from_secs(10)), Duration::from_millis(20), |_| Ok(())).unwrap_err();
+        let err = wait_every(&d, &ask.id, Some(Duration::from_secs(10)), Duration::from_millis(20), std::process::id(), |_| Ok(())).unwrap_err();
         gone.join().unwrap();
         assert!(err.ends_with("was removed"), "{}", err);
-        assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10), |_| Ok(())).unwrap_err(), "no item nothing");
+        assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10), std::process::id(), |_| Ok(())).unwrap_err(), "no item nothing");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn attachments_are_pictures_or_videos_within_the_limits_and_twapp_keeps_copies() {
+        let d = dir();
+        std::fs::write(d.join("mardi-gras.gif"), b"GIF89a").unwrap();
+        std::fs::write(d.join("alt.png"), PNG).unwrap();
+        std::fs::write(d.join("id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
+        std::fs::write(d.join("renamed.png"), "a token, renamed").unwrap();
+        std::fs::create_dir(d.join("folder")).unwrap();
+        let real = d.canonicalize().unwrap();
+        let given = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let found = attachment_paths(&given(&["mardi-gras.gif", " ", &real.join("alt.png").to_string_lossy(), "./mardi-gras.gif"]), &d).unwrap();
+        assert_eq!(found, vec![real.join("mardi-gras.gif").to_string_lossy().to_string(), real.join("alt.png").to_string_lossy().to_string()], "relative to the base, each once");
+        assert!(attachment_paths(&given(&["gone.png"]), &d).unwrap_err().starts_with("cannot attach gone.png: "));
+        assert_eq!(attachment_paths(&given(&["folder"]), &d).unwrap_err(), "cannot attach folder: not a file");
+        for secret in ["id_ed25519", "renamed.png"] {
+            let err = attachment_paths(&given(&[secret]), &d).unwrap_err();
+            assert!(err.contains("not a picture (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM)"), "{}", err);
+        }
+        let big = std::fs::File::create(d.join("big.mov")).unwrap();
+        big.set_len(ATTACH_BYTES + 1).unwrap();
+        assert!(attachment_paths(&given(&["big.mov"]), &d).unwrap_err().contains("21 MB, past the 20 MB limit; attach a preview"));
+        let many: Vec<String> = (0..=ATTACH_MOST).map(|i| {
+            let name = format!("f{}.png", i);
+            std::fs::write(d.join(&name), PNG).unwrap();
+            name
+        }).collect();
+        assert_eq!(attachment_paths(&many, &d).unwrap_err(), "at most 10 files can be attached to one item (11 given)");
+
+        // The item gets copies in its own staging directory; a later change
+        // to the original does not reach Slack until it is attached again.
+        let first = Fields { attachments: found.clone(), ..Default::default() };
+        let (ask, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", first).unwrap();
+        let staged = staging_of(&d).unwrap().join(&ask.id);
+        let copies = vec![staged.join("mardi-gras.gif").to_string_lossy().to_string(), staged.join("alt.png").to_string_lossy().to_string()];
+        assert_eq!(ask.attachments, copies);
+        assert_eq!(std::fs::read(&copies[1]).unwrap(), PNG);
+        std::fs::write(d.join("alt.png"), [PNG, b"redrawn"].concat()).unwrap();
+        assert_eq!(std::fs::read(&copies[1]).unwrap(), PNG, "a copy, not the file the session keeps editing");
+
+        // Added again with the same title: new files replace the list (and
+        // the copies), none keeps it, --no-attach clears it.
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", Fields::default()).unwrap();
+        assert_eq!(again.attachments, copies);
+        let one = Fields { attachments: found[..1].to_vec(), ..Default::default() };
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", one).unwrap();
+        assert_eq!(again.attachments, copies[..1].to_vec());
+        assert!(!Path::new(&copies[1]).exists(), "the copy no longer attached is removed");
+        let clear = Fields { clear_attachments: true, ..Default::default() };
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", clear).unwrap();
+        assert!(again.attachments.is_empty() && !staged.exists());
+
+        // Two files of the same name both keep theirs.
+        std::fs::create_dir(d.join("v2")).unwrap();
+        std::fs::write(d.join("v2/alt.png"), [PNG, b"v2"].concat()).unwrap();
+        let both = attachment_paths(&given(&["alt.png", "v2/alt.png"]), &d).unwrap();
+        let (two, _) = add(&d, AskKind::Action, "Pick the alt art", Fields { attachments: both, ..Default::default() }).unwrap();
+        let names: Vec<String> = two.attachments.iter().map(|p| Path::new(p).file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, vec!["alt.png", "alt-2.png"]);
+
+        // The copies are owner-only, and a source is read only as a regular
+        // file, never through a link swapped in after the check.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let copy = Path::new(&two.attachments[0]);
+            assert_eq!(mode(copy), 0o600);
+            for dir in [copy.parent().unwrap(), &staging_of(&d).unwrap(), &staging_root().unwrap()] {
+                assert_eq!(mode(dir), 0o700, "{}", dir.display());
+            }
+            std::os::unix::fs::symlink(d.join("alt.png"), d.join("link.png")).unwrap();
+            let err = stage(&d, &two.id, &[d.join("link.png").to_string_lossy().to_string()]).unwrap_err();
+            assert!(err.contains("regular file"), "{}", err);
+        }
+        // An id from the asks file never names a path.
+        for id in ["../elsewhere", "a/b", "", ".."] {
+            assert!(stage(&d, id, &[]).unwrap_err().contains("is not a plain id"), "{:?}", id);
+        }
+
+        // Copies go with the item: at once when it is removed, 30 days
+        // after it closed otherwise.
+        remove(&d, &two.id).unwrap();
+        assert!(!staging_of(&d).unwrap().join(&two.id).exists());
+        let (kept, _) = add(&d, AskKind::Action, "Check the poster", Fields { attachments: found[..1].to_vec(), ..Default::default() }).unwrap();
+        update(&d, &kept.id, |a| {
+            a.close(AskStatus::Done, None, "window");
+            Ok(())
+        })
+        .unwrap();
+        let asks = load(&d);
+        prune_staged(&d, &asks, chrono::Utc::now() + chrono::TimeDelta::days(29));
+        assert!(staging_of(&d).unwrap().join(&kept.id).exists());
+        prune_staged(&d, &asks, chrono::Utc::now() + chrono::TimeDelta::days(31));
+        assert!(!staging_of(&d).unwrap().join(&kept.id).exists());
+        let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_window_prunes_copies_where_nothing_is_added_again() {
+        let now = chrono::Utc::now();
+        let poster = std::env::temp_dir().join(format!("twapp-poster-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&poster, PNG).unwrap();
+        let source = vec![poster.to_string_lossy().to_string()];
+
+        // A session with an open item and one closed now.
+        let d = dir();
+        let (open, _) = add(&d, AskKind::Decision, "Approve the poster?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let (done, _) = add(&d, AskKind::Action, "Print the poster", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        update(&d, &done.id, |a| {
+            a.close(AskStatus::Done, None, "window");
+            Ok(())
+        })
+        .unwrap();
+        // A session deleted since its item was added.
+        let gone = dir();
+        let (left, _) = add(&gone, AskKind::Decision, "Approve the banner?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let gone_staged = staging_of(&gone).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let sessions = || [staging_of(&d).unwrap(), gone_staged.clone()].into_iter();
+        let none = std::collections::HashSet::new();
+
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(29)), 0);
+        assert!(gone_staged.join(&left.id).exists(), "kept for 30 days: the session may have been renamed");
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(31)), 2);
+        assert!(staging_of(&d).unwrap().join(&open.id).exists(), "an open item keeps its copies");
+        assert!(!staging_of(&d).unwrap().join(&done.id).exists());
+        assert!(!gone_staged.exists(), "a session's directory goes with its last copies");
+
+        // A session whose asks file does not parse is left alone.
+        std::fs::write(path_in(&d), "{ not json").unwrap();
+        assert_eq!(prune_sessions(sessions(), &none, now + chrono::TimeDelta::days(400)), 0);
+        assert!(staging_of(&d).unwrap().join(&open.id).exists());
+        let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+
+        // A session moved by hand: its open item keeps its copies, and adding
+        // it again takes them over into the new place.
+        let before = dir();
+        let (item, _) = add(&before, AskKind::Decision, "Approve the flyer?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let old = staging_of(&before).unwrap();
+        let after = before.with_file_name(format!("{}-moved", before.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&before, &after).unwrap();
+        let both = || [old.clone(), staging_of(&after).unwrap()].into_iter();
+        let kept = kept_copies(std::slice::from_ref(&after), now + chrono::TimeDelta::days(31));
+        assert_eq!(prune_sessions(both(), &kept, now + chrono::TimeDelta::days(31)), 0, "an open item keeps its copies after a move");
+        assert!(old.join(&item.id).exists());
+        let (again, _) = add(&after, AskKind::Decision, "Approve the flyer?", Fields::default()).unwrap();
+        assert!(again.attachments[0].starts_with(&*staging_dir(&after, &item.id).unwrap().to_string_lossy()), "{:?}", again.attachments);
+        assert_eq!(std::fs::read(&again.attachments[0]).unwrap(), PNG);
+        let kept = kept_copies(std::slice::from_ref(&after), now + chrono::TimeDelta::days(31));
+        assert_eq!(prune_sessions(both(), &kept, now + chrono::TimeDelta::days(31)), 1, "the old copies go once nothing names them");
+        assert!(!old.exists() && Path::new(&again.attachments[0]).exists());
+
+        // A moved session whose old copies are gone: adding the item again
+        // still updates it, and the copies stay named, as gone.
+        let lost = dir();
+        let (old_item, _) = add(&lost, AskKind::Decision, "Approve the sticker?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let lost_staged = staging_of(&lost).unwrap();
+        std::fs::remove_file(&old_item.attachments[0]).unwrap();
+        let lost_moved = lost.with_file_name(format!("{}-moved", lost.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&lost, &lost_moved).unwrap();
+        let context = Fields { context: Some("Now in two colours".into()), ..Default::default() };
+        let (refreshed, _) = add(&lost_moved, AskKind::Decision, "Approve the sticker?", context).unwrap();
+        assert_eq!((refreshed.context.as_deref(), refreshed.attachments.clone()), (Some("Now in two colours"), old_item.attachments.clone()));
+        let _ = std::fs::remove_dir_all(&lost_staged);
+        let _ = std::fs::remove_dir_all(&lost_moved);
+
+        // Another live session's copies are never taken over.
+        let other = dir();
+        let (theirs, _) = add(&other, AskKind::Decision, "Approve the logo?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let mine = dir();
+        let (planted, _) = add(&mine, AskKind::Decision, "Approve the logo?", Fields::default()).unwrap();
+        update(&mine, &planted.id, |a| {
+            a.attachments = theirs.attachments.clone();
+            Ok(())
+        })
+        .unwrap();
+        let (same, _) = add(&mine, AskKind::Decision, "Approve the logo?", Fields::default()).unwrap();
+        assert_eq!(same.attachments, theirs.attachments, "left as written, for the engine to refuse");
+        for d in [after, other, mine] {
+            let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        let _ = std::fs::remove_file(&poster);
     }
 
     #[test]

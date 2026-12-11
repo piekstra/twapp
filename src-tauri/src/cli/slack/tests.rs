@@ -17,6 +17,7 @@ fn decision(options: &[&str]) -> Ask {
         command: None,
         after: None,
         reference: None,
+        attachments: Vec::new(),
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,
@@ -109,7 +110,7 @@ fn from(session: &str) -> Origin<'_> {
 fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     let mut ask = decision(&["Small", "<!channel> Large"]);
     ask.context = Some("Fonts & sizes".into());
-    let card = open_card(&ask, from("clock <work>"), OWNER, false);
+    let card = open_card(&ask, from("clock <work>"), OWNER, false, None);
     assert_eq!(card.blocks[0], serde_json::json!({"type": "header", "text": {"type": "plain_text", "text": "Which font?", "emoji": true}}));
     let text = shown(&card);
     assert!(text.starts_with("Which font?\n*Decision*  ·  clock &lt;work&gt;  ·  _Clock &amp; more_  ·  raised <!date^"), "{}", text);
@@ -122,7 +123,7 @@ fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     action.kind = AskKind::Action;
     action.command = Some("twapp install-gui ```x```".into());
     action.after = Some("the build".into());
-    let text = shown(&open_card(&action, from("s"), OWNER, false));
+    let text = shown(&open_card(&action, from("s"), OWNER, false, None));
     assert!(text.contains("\n```twapp install-gui '''x'''```\n*After*\nthe build\n"), "{}", text);
     assert!(text.ends_with("react with :white_check_mark: or reply \"done\" once it is done."));
 }
@@ -139,32 +140,32 @@ fn actions(card: &Card) -> Vec<(String, String)> {
 #[test]
 fn a_card_carries_buttons_that_answer_it_while_the_listener_takes_clicks() {
     let ask = decision(&["Small", "Large"]);
-    let card = open_card(&ask, from("s"), OWNER, true);
+    let card = open_card(&ask, from("s"), OWNER, true, None);
     assert_eq!(actions(&card), vec![("twapp_pick_1".to_string(), "1. Small".to_string()), ("twapp_pick_2".to_string(), "2. Large".to_string())]);
     assert!(shown(&card).ends_with("pick an option, or reply in this thread (a number picks that option). The first answer counts."));
-    assert!(actions(&open_card(&ask, from("s"), OWNER, false)).is_empty());
-    assert!(actions(&open_card(&decision(&[]), from("s"), OWNER, true)).is_empty(), "a decision without options is answered in the thread");
+    assert!(actions(&open_card(&ask, from("s"), OWNER, false, None)).is_empty());
+    assert!(actions(&open_card(&decision(&[]), from("s"), OWNER, true, None)).is_empty(), "a decision without options is answered in the thread");
 
     let mut action = decision(&[]);
     action.kind = AskKind::Action;
-    let card = open_card(&action, from("s"), OWNER, true);
+    let card = open_card(&action, from("s"), OWNER, true, None);
     assert_eq!(actions(&card), vec![("twapp_done".to_string(), "Done".to_string())]);
     assert!(shown(&card).ends_with("press Done, react with :white_check_mark: or reply \"done\" once it is done."));
 
     let options: Vec<String> = (1..=35).map(|i| format!("option {}", i)).collect();
     let many = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
-    let card = open_card(&many, from("s"), OWNER, true);
+    let card = open_card(&many, from("s"), OWNER, true, None);
     let blocks: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["type"] == "actions").collect();
     assert_eq!(blocks.iter().map(|b| b["elements"].as_array().unwrap().len()).collect::<Vec<_>>(), vec![25, 5]);
     assert_eq!(card.over_limits(), None);
     let mut long = decision(&["x"]);
     long.options[0] = "y".repeat(500);
-    let card = open_card(&long, from("s"), OWNER, true);
+    let card = open_card(&long, from("s"), OWNER, true, None);
     assert_eq!(actions(&card)[0].1.chars().count(), 75, "a button's label is cut to Block Kit's 75");
     assert_eq!(card.over_limits(), None);
     assert_ne!(blocks[0]["block_id"], blocks[1]["block_id"]);
 
-    let values: Vec<String> = open_card(&ask, from("s"), OWNER, true).blocks.iter().filter(|b| b["type"] == "actions").flat_map(|b| b["elements"].as_array().unwrap().iter()).map(|e| e["value"].as_str().unwrap().to_string()).collect();
+    let values: Vec<String> = open_card(&ask, from("s"), OWNER, true, None).blocks.iter().filter(|b| b["type"] == "actions").flat_map(|b| b["elements"].as_array().unwrap().iter()).map(|e| e["value"].as_str().unwrap().to_string()).collect();
     assert_eq!(values, vec![option_key("Small"), option_key("Large")], "a button's value names its option");
     assert_eq!(clicked(&ask, "twapp_pick_2", &option_key("Large")).as_deref(), Some("Large"));
     assert_eq!(clicked(&ask, "twapp_pick_2", &option_key("Small")), None, "the option at that place is not the one the button showed");
@@ -319,7 +320,7 @@ fn a_card_keeps_within_block_kits_limits() {
     ask.title = "t".repeat(400);
     ask.context = Some(long.clone());
     ask.options[0] = long.clone();
-    let card = open_card(&ask, from("s"), OWNER, false);
+    let card = open_card(&ask, from("s"), OWNER, false, None);
     assert_eq!(card.blocks[0]["text"]["text"].as_str().unwrap().chars().count(), HEADER_CHARS);
     let sections: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["fields"].is_array()).collect();
     assert_eq!(sections.len(), OPTION_SECTIONS);
@@ -349,9 +350,9 @@ fn an_answered_option_at_the_length_limit_stays_within_it() {
         })
         .collect();
     let mut ask = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
-    assert_eq!(open_card(&ask, from("s"), OWNER, false).over_limits(), None);
+    assert_eq!(open_card(&ask, from("s"), OWNER, false, None).over_limits(), None);
     ask.close(AskStatus::Done, Some(&near), "slack");
-    let card = closed_card(Some(&ask), ask.kind, None, from("s"), OWNER);
+    let card = closed_card(Some(&ask), ask.kind, None, from("s"), OWNER, None);
     assert_eq!(card.over_limits(), None);
     let fields: Vec<&str> = card.blocks.iter().filter_map(|b| b["fields"].as_array()).flatten().map(|f| f["text"].as_str().unwrap()).collect();
     assert!(fields[11].starts_with(":white_check_mark: *12.* xxx"));
@@ -427,7 +428,7 @@ fn a_closed_card_shows_the_answer_who_gave_it_and_where() {
     let mut ask = decision(&["Small", "Large"]);
     ask.close(AskStatus::Done, Some("Large"), "slack");
     ask.source = Some(format!("slack:{} https://example.slack.com/archives/C0TEST0001/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001", OWNER));
-    let card = closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER);
+    let card = closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER, None);
     let text = shown(&card);
     assert!(text.starts_with(":white_check_mark: Which font?\n"), "{}", text);
     assert!(text.contains("\n*1.* Small\n:white_check_mark: *2.* Large\n*Answer:* Large\nAnswered by <@U0OWNER001> in Slack <!date^"), "{}", text);
@@ -435,16 +436,16 @@ fn a_closed_card_shows_the_answer_who_gave_it_and_where() {
     assert!(card.text.ends_with("Answer: Large"), "{}", card.text);
 
     ask.source = Some("slack:U0OWNER001 https://example.slack.com/p1|<!channel>".into());
-    assert!(!shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER)).contains("<!channel>"), "a link that would break out is left out");
+    assert!(!shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER, None)).contains("<!channel>"), "a link that would break out is left out");
 
     ask.closed_by = Some("user".into());
-    assert!(shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER)).contains(&format!("Answered by <@{}> in twapp", OWNER)));
+    assert!(shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER, None)).contains(&format!("Answered by <@{}> in twapp", OWNER)));
     ask.close(AskStatus::Dropped, Some("not needed"), "agent");
-    let text = shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER));
+    let text = shown(&closed_card(Some(&ask), AskKind::Decision, None, from("s"), OWNER, None));
     assert!(text.starts_with(":heavy_minus_sign: Which font?") && text.contains("*Dropped:* not needed\nDropped in the session"), "{}", text);
     assert!(!text.contains(":white_check_mark: *2.*"), "a dropped decision marks no option");
 
-    let card = closed_card(None, AskKind::Action, Some("Install the build"), from("s"), OWNER);
+    let card = closed_card(None, AskKind::Action, Some("Install the build"), from("s"), OWNER, None);
     assert_eq!(shown(&card).lines().next(), Some(":heavy_minus_sign: Install the build"));
     assert!(shown(&card).ends_with("The session removed this action."));
 }
@@ -504,6 +505,10 @@ impl Slack for &FakeSlack {
     }
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         self.call(format!("reply {} {} {}", to.channel, ts, text))
+    }
+    fn attach(&self, to: &Target, ts: &str, files: &[String], comment: &str) -> Result<(), CallError> {
+        let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+        self.call(format!("attach {} {} [{}] {}", to.channel, ts, names.join(" "), comment))
     }
     fn clicks(&self, _to: &Target, since: &str) -> Result<Vec<Click>, CallError> {
         // A local read: not one of the calls the tests count.
@@ -590,6 +595,34 @@ impl World {
     }
     fn ask(&self, id: &str) -> Ask {
         asks::load(Path::new(&self.session)).into_iter().find(|a| a.id == id).unwrap()
+    }
+    /// A file the session made, with these contents.
+    fn file(&self, name: &str, contents: &[u8]) -> String {
+        let into = self.dir.join("made");
+        std::fs::create_dir_all(&into).unwrap();
+        let path = into.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path.to_string_lossy().to_string()
+    }
+    /// Attach the files as `add --attach` does: twapp's copies, which it
+    /// returns.
+    fn attach(&self, id: &str, files: &[&String]) -> Vec<String> {
+        let sources: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let staged = asks::stage(Path::new(&self.session), id, &sources).unwrap();
+        self.list(id, &staged);
+        staged
+    }
+    /// Write the item's list of files as is, as anything in the session
+    /// directory can.
+    fn list(&self, id: &str, files: &[String]) {
+        asks::update(Path::new(&self.session), id, |a| {
+            a.attachments = files.to_vec();
+            Ok(())
+        })
+        .unwrap();
+    }
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("state/slack.log")).unwrap_or_default()
     }
 }
 
@@ -726,6 +759,173 @@ fn an_answer_the_sessions_wait_takes_is_not_sent_again() {
     assert!(world.state().posts.iter().all(|p| p.deliver.is_none()));
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains(&format!("decision {} in {}: the session's wait took the answer", taken.id, world.session)), "{}", log);
+}
+
+/// The first bytes of a PNG, which is all `asks::media_kind` reads.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[test]
+fn an_items_files_are_uploaded_into_its_thread_once_and_again_when_changed() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let art = world.file("mardi-gras.gif", b"GIF89a frame one");
+    let alt = world.file("alt.png", &[PNG, b"one"].concat());
+    let ask = world.add(AskKind::Decision, "Approve the Mardi Gras art?", &["Yes", "Redo it"]);
+    world.attach(&ask.id, &[&art, &alt]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    let text = slack.text(&ts);
+    assert!(text.contains(":paperclip: In the thread: mardi-gras.gif") && text.contains(":hourglass_flowing_sand: Being uploaded into the thread: alt.png"), "one file per pass: {}", text);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(slack.text(&ts).contains(":paperclip: In the thread: mardi-gras.gif, alt.png"), "the card says so once they are: {}", slack.text(&ts));
+    let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).cloned().collect::<Vec<_>>();
+    assert_eq!(
+        attaches(),
+        vec![
+            format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts),
+            format!("attach C0TEST0001 {} [alt.png] File for this decision: alt.png", ts)
+        ]
+    );
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches().len(), 2, "uploaded once");
+
+    // The session changes the art and attaches it again: only that file
+    // goes up again. A copy gone before its upload, and a file that is no
+    // picture, are each noted once and never uploaded. So are two paths
+    // written into the list by hand: a key outside twapp's copies, and a
+    // copy made for another item.
+    world.file("mardi-gras.gif", b"GIF89a frame one, then two");
+    let gone = world.file("gone.png", PNG);
+    let notes = world.file("notes.txt", b"plain text");
+    let mut list = world.attach(&ask.id, &[&art, &alt, &gone, &notes]);
+    std::fs::remove_file(&list[2]).unwrap();
+    let key = world.dir.join("id_ed25519");
+    std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
+    list.push(key.to_string_lossy().to_string());
+    let poster = world.file("poster.png", PNG);
+    list.extend(asks::stage(Path::new(&world.session), "0ther1d", &[poster]).unwrap());
+    world.list(&ask.id, &list);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches()[2], format!("attach C0TEST0001 {} [mardi-gras.gif] File for this decision: mardi-gras.gif", ts));
+    assert_eq!(attaches().len(), 3);
+    let log = world.log();
+    assert_eq!(log.matches("the file is gone").count(), 1, "{}", log);
+    assert_eq!(log.matches("not a copy twapp made when this item was added").count(), 2, "{}", log);
+    assert!(log.contains(&format!("cannot attach {} to decision {} from {}: not a copy", key.display(), ask.id, world.session)), "{}", log);
+    assert_eq!(log.matches("notes.txt to decision").count(), 1, "{}", log);
+    assert!(log.contains("not a picture (PNG, JPEG, GIF, WebP) or a video"), "{}", log);
+    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: gone.png, notes.txt, id_ed25519, poster.png"), "{}", slack.text(&ts));
+
+    // Answered: nothing more is uploaded.
+    world.file("alt.png", &[PNG, b"redrawn"].concat());
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "1".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.ask(&ask.id).is_open());
+    world.attach(&ask.id, &[&art, &alt]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches().len(), 3);
+}
+
+#[test]
+fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let shot = world.file("screenshot.png", PNG);
+    let ask = world.add(AskKind::Action, "Check the new layout", &[]);
+    world.attach(&ask.id, &[&shot]);
+    *slack.fail_on.borrow_mut() = Some("attach".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: get upload URL: missing_scope".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    assert_eq!(state.posts.len(), 1, "the card is posted all the same");
+    assert_eq!(
+        state.posts[0].attach_error.as_deref(),
+        Some("uploading screenshot.png: slck messages send exited with 1: Error: get upload URL: missing_scope")
+    );
+    assert!(state.posts[0].attached.is_empty() && state.posts[0].attaching.is_empty());
+    assert!(state.routes["studio"].error.is_none(), "an upload never fails the route");
+    assert!(world.log().contains("trying again in 10 minutes"), "{}", world.log());
+    let ts = state.posts[0].ts.clone();
+    assert!(slack.text(&ts).contains(":warning: Not in the thread, see them in the twapp window: screenshot.png"), "{}", slack.text(&ts));
+
+    // Another item on the route is still posted, and the upload waits.
+    let other = world.add(AskKind::Decision, "Ship it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().posts.len(), 2);
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 1);
+
+    *slack.fail.borrow_mut() = None;
+    engine.attach_failed.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count(), 2);
+    assert_eq!((post.attach_error, post.attached.len()), (None, 1));
+    assert!(slack.text(&ts).contains(":paperclip: In the thread: screenshot.png"), "{}", slack.text(&ts));
+
+    // A failure whose files are then gone leaves no error behind.
+    let flow = world.file("flow.png", PNG);
+    let copies = world.attach(&other.id, &[&flow]);
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: ratelimited".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.state().posts[1].attach_error.is_some());
+    std::fs::remove_file(&copies[0]).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().posts[1].attach_error, None, "nothing is left to upload");
+    assert_eq!(world.log().matches("flow.png to decision").count(), 1, "{}", world.log());
+}
+
+#[test]
+fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let shot = world.file("layout.png", PNG);
+    let ask = world.add(AskKind::Action, "Check the new layout", &[]);
+    world.attach(&ask.id, &[&shot]);
+    *slack.fail_on.borrow_mut() = Some("attach".into());
+    *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not finish within 61s".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.attaching.len(), post.attached.len(), post.attach_error), (1, 0, None));
+    assert!(
+        slack.text(&post.ts).contains(":grey_question: May be in the thread (the upload did not confirm; `twapp slack resume` sends it again): layout.png"),
+        "{}",
+        slack.text(&post.ts)
+    );
+    *slack.fail.borrow_mut() = None;
+    engine.tick(&world.host, chrono::Utc::now());
+    let attaches = || slack.calls.borrow().iter().filter(|c| c.starts_with("attach ")).count();
+    assert_eq!(attaches(), 1);
+
+    // The window quit during an upload: the record made before the call
+    // keeps it from being made again.
+    let second = world.file("second.png", &[PNG, b"two"].concat());
+    let copies = world.attach(&ask.id, &[&shot, &second]);
+    let mut state = world.state();
+    state.posts[0].attaching.push(attachment_key(&copies[1]).unwrap());
+    save_state(&world.dir.join("state/state.json"), &state).unwrap();
+    let mut restarted = world.engine(&slack);
+    restarted.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches(), 1);
+    assert!(slack.text(&post.ts).contains("sends it again): layout.png, second.png"), "{}", slack.text(&post.ts));
+
+    // `twapp slack resume` sends both again, one per pass.
+    world.resume("studio");
+    restarted.tick(&world.host, chrono::Utc::now());
+    restarted.tick(&world.host, chrono::Utc::now());
+    assert_eq!(attaches(), 3);
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.attaching.len(), post.attached.len()), (0, 2));
+    assert!(slack.text(&post.ts).contains(":paperclip: In the thread: layout.png, second.png"), "{}", slack.text(&post.ts));
 }
 
 #[test]
@@ -1019,6 +1219,9 @@ fn a_reply_link_is_made_from_its_threads() {
         title: None,
         from: None,
         stuck_since: None,
+        attached: Vec::new(),
+        attaching: Vec::new(),
+        attach_error: None,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -1217,6 +1420,7 @@ fn slck_round_trip() {
         command: None,
         after: None,
         reference: None,
+        attachments: Vec::new(),
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,
@@ -1229,7 +1433,7 @@ fn slck_round_trip() {
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
-    let posted = Slck.post(&to, &open_card(&ask, from, &owner, false)).unwrap();
+    let posted = Slck.post(&to, &open_card(&ask, from, &owner, false, None)).unwrap();
     println!("posted {:?}", posted);
     assert!(posted.permalink.as_deref().is_some_and(|l| l.starts_with("https://")));
     let thread = Slck.replies(&to, &posted.ts, None).unwrap();
@@ -1245,5 +1449,5 @@ fn slck_round_trip() {
     println!("reply link {}", link);
     ask.close(AskStatus::Done, Some("Large"), "slack");
     ask.source = Some(format!("slack:{} {}", owner, link));
-    Slck.update(&to, &posted.ts, &closed_card(Some(&ask), AskKind::Decision, None, from, &owner)).unwrap();
+    Slck.update(&to, &posted.ts, &closed_card(Some(&ask), AskKind::Decision, None, from, &owner, None)).unwrap();
 }
