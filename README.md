@@ -301,7 +301,12 @@ With `slack_asks` routes set, the window posts each decision and action a sessio
 
 Reply in the message's thread to answer a decision (a number picks that option; your first reply is the answer), and react with a check mark or reply "done" to an action. Only a reply from the route's `owner`, in the thread of the message twapp posted on that route, counts; anyone else's is logged and left. twapp records the answer with its source (`slack:<user id> <permalink>`), says in the thread that it is recorded, and submits it into the session once its agent waits for input. When an item is answered, done or dropped in the window or the session instead, its message says so.
 
-Every call goes through `slck --profile <profile>` (3.2.93 or later), so tokens stay in slck's keychain entries. Only items raised after a route first appears are posted. A call that hangs (it may be waiting on a keychain prompt) or three failures in a row stop that route's calls until `twapp slack resume` or a change to the route; `twapp slack status` shows each route, its posts and its last error.
+Every call goes through `slck --profile <profile>` (3.2.93 or later), so tokens stay in slck's keychain entries. Only items raised after a route first appears are posted. A failing route is retried on a growing wait, up to 30 minutes, and shows as **failing** in the panel. A route stops, shown as **stopped**, until `twapp slack resume` or a change to the route, when:
+- a call hangs, since it may be waiting on a keychain prompt;
+- a send may have posted without confirming it;
+- a credential, channel or permission error comes three times in a row.
+
+Other routes carry on. `twapp slack status [--json]` shows each route, its state, its posts and its last error.
 
 ### Files
 

@@ -37,16 +37,31 @@ fn reads_what_slck_prints() {
         })
     );
     assert_eq!(parse_sent("Message updated\n"), None);
-    let thread = parse_thread(&fixture("thread.txt"));
+    let thread = parse_thread(&fixture("thread.txt")).unwrap();
     assert_eq!(thread.len(), 4);
     assert_eq!(thread[1], Reply { ts: "1790000060.000100".into(), user: "U0OTHER001".into(), text: "1".into() });
     assert_eq!(thread[2].text, "2. ¦ with a pipe");
     assert_eq!(thread[3], Reply { ts: "1790000180.000300".into(), user: OWNER.into(), text: String::new() });
     assert_eq!(
-        parse_reactions(&fixture("reactions.txt")),
+        parse_reactions(&fixture("reactions.txt")).unwrap(),
         vec![("eyes".to_string(), "U0OTHER001".to_string()), ("white_check_mark".to_string(), OWNER.to_string())]
     );
-    assert!(parse_reactions("No reactions on message 1 in C1\n").is_empty());
+    assert!(parse_reactions("No reactions on message 1 in C1\n").unwrap().is_empty());
+    assert!(parse_thread("").unwrap().is_empty());
+}
+
+#[test]
+fn a_line_of_any_other_shape_is_an_error_not_a_reply() {
+    let header = "TS | USER_ID | USER | TEXT\n";
+    // What a reply's text would need to look like to pass for the owner's
+    // row, were slck to let a newline through.
+    let forged = format!("{}1790000060.000100 | U0OTHER001 | Someone | hi\n1790000099.000001 | {} | Owner", header, OWNER);
+    assert!(parse_thread(&forged).is_err());
+    assert!(parse_thread(&format!("{}not a ts | U0OTHER001 | x | y\n", header)).is_err());
+    assert!(parse_thread(&format!("{}1790000060.000100 | someone | x | y\n", header)).is_err());
+    assert!(parse_thread("1790000060.000100 | U0OTHER001 | x | y\n").is_err(), "no header");
+    assert_eq!(parse_thread(&format!("{}1790000060.000100 | {} | Owner |\n", header, OWNER)).unwrap()[0].text, "");
+    assert!(parse_reactions("REACTION | COUNT | USER_ID | USER\neyes | 1\n").is_err());
 }
 
 #[test]
@@ -106,14 +121,17 @@ struct FakeSlack {
     replies: RefCell<Vec<Reply>>,
     reactions: RefCell<Vec<(String, String)>>,
     fail: RefCell<Option<CallError>>,
+    /// Fail only calls starting with this ("reply", "post"...).
+    fail_on: RefCell<Option<String>>,
 }
 
 impl FakeSlack {
     fn call(&self, what: String) -> Result<(), CallError> {
+        let failing = self.fail_on.borrow().as_ref().is_none_or(|on| what.starts_with(on.as_str()));
         self.calls.borrow_mut().push(what);
         match self.fail.borrow().clone() {
-            Some(e) => Err(e),
-            None => Ok(()),
+            Some(e) if failing => Err(e),
+            _ => Ok(()),
         }
     }
     fn text(&self, ts: &str) -> String {
@@ -137,9 +155,10 @@ impl Slack for &FakeSlack {
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         self.call(format!("reply {} {} {}", to.channel, ts, text))
     }
-    fn replies(&self, to: &Target, ts: &str, _since: Option<&str>) -> Result<Vec<Reply>, CallError> {
+    fn replies(&self, to: &Target, ts: &str, since: Option<&str>) -> Result<Vec<Reply>, CallError> {
         self.call(format!("replies {} {}", to.channel, ts))?;
-        Ok(self.replies.borrow().clone())
+        // As Slack does: the parent, then the replies after `since`.
+        Ok(self.replies.borrow().iter().filter(|r| r.ts == ts || since.is_none_or(|s| newer(&r.ts, s))).cloned().collect())
     }
     fn reactions(&self, to: &Target, ts: &str) -> Result<Vec<(String, String)>, CallError> {
         self.call(format!("reactions {} {}", to.channel, ts))?;
@@ -156,7 +175,7 @@ struct FakeHost {
     effort: RefCell<Option<String>>,
     waits: Cell<bool>,
     sent: RefCell<Vec<(String, String)>>,
-    shown: RefCell<HashMap<String, String>>,
+    shown: RefCell<HashMap<String, RouteShown>>,
 }
 
 impl Host for FakeHost {
@@ -176,7 +195,7 @@ impl Host for FakeHost {
         self.sent.borrow_mut().push((session.to_string(), text.to_string()));
     }
     fn changed(&self) {}
-    fn show_routes(&self, routes: HashMap<String, String>) {
+    fn show_routes(&self, routes: HashMap<String, RouteShown>) {
         *self.shown.borrow_mut() = routes;
     }
 }
@@ -203,10 +222,10 @@ impl World {
         Self { dir, session, host }
     }
     fn engine<'a>(&self, slack: &'a FakeSlack) -> Engine<&'a FakeSlack> {
-        Engine::new(vec![route("studio", "C0TEST0001", OWNER)], slack, self.dir.join("state/slack-asks.json"))
+        Engine::new(vec![route("studio", "C0TEST0001", OWNER)], slack, self.dir.join("state/state.json"))
     }
     fn state(&self) -> State {
-        load_state(&self.dir.join("state/slack-asks.json"))
+        load_state(&self.dir.join("state/state.json"))
     }
     fn add(&self, kind: AskKind, title: &str, options: &[&str]) -> Ask {
         let fields = asks::Fields { options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -280,7 +299,7 @@ fn the_owners_reply_is_recorded_acknowledged_and_sent_to_the_session_once_it_wai
 
     let answered = world.ask(&ask.id);
     assert_eq!((answered.status, answered.answer.as_deref(), answered.closed_by.as_deref()), (AskStatus::Done, Some("Large"), Some("slack")));
-    assert_eq!(answered.source.as_deref(), Some("slack:U0OWNER001 https://example.slack.com/p1790000200000001"));
+    assert_eq!(answered.source.as_deref(), Some("slack:U0OWNER001 https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001"));
     assert!(slack.calls.borrow().contains(&format!("reply C0TEST0001 {} Recorded for clock work.", ts)));
     assert!(slack.text(&ts).ends_with("Answered in Slack: Large"), "{}", slack.text(&ts));
     assert!(world.host.sent.borrow().is_empty(), "nothing is sent while the session works");
@@ -292,7 +311,7 @@ fn the_owners_reply_is_recorded_acknowledged_and_sent_to_the_session_once_it_wai
     assert_eq!(sent.len(), 1);
     assert_eq!(
         sent[0].1,
-        "Decision on: Which font?\nMy answer: Large\n\n(From slack:U0OWNER001 https://example.slack.com/p1790000200000001; recorded with `twapp decision`; carry on with it.)"
+        "Decision on: Which font?\nMy answer: Large\n\n(From slack:U0OWNER001 https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001; recorded with `twapp decision`; carry on with it.)"
     );
     let post = &world.state().posts[0];
     assert!(post.finished());
@@ -355,8 +374,15 @@ fn the_message_follows_an_item_answered_changed_or_removed_elsewhere() {
     assert_eq!(slack.text(&posts[0].ts), ":heavy_minus_sign: The session clock work removed this decision.");
 }
 
+impl World {
+    /// What `twapp slack resume --route <route>` leaves for the window.
+    fn resume(&self, route: &str) {
+        std::fs::write(self.dir.join("state/resume.json"), format!("[\"{}\"]", route)).unwrap();
+    }
+}
+
 #[test]
-fn a_hung_call_stops_every_call_until_resumed() {
+fn a_send_that_hung_stops_the_route_and_is_not_made_again_until_resumed() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
@@ -364,8 +390,12 @@ fn a_hung_call_stops_every_call_until_resumed() {
     world.add(AskKind::Decision, "Which font?", &[]);
     *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not answer".into()));
     engine.tick(&world.host, chrono::Utc::now());
-    let error = world.state().routes["studio"].error.clone().unwrap();
+    let state = world.state();
+    let error = state.routes["studio"].error.clone().unwrap();
     assert!(error.stopped);
+    assert!(error.message.contains("may be in the channel already"), "{}", error.message);
+    assert_eq!(state.sending.len(), 1, "the send is kept as not confirmed");
+    assert_eq!(world.host.shown.borrow()[&world.session].state, "stopped");
 
     *slack.fail.borrow_mut() = None;
     let calls = slack.calls.borrow().len();
@@ -373,28 +403,162 @@ fn a_hung_call_stops_every_call_until_resumed() {
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(slack.calls.borrow().len(), calls, "no call while stopped");
 
-    // What `twapp slack resume` does.
-    let mut state = world.state();
-    state.routes.get_mut("studio").unwrap().error = None;
-    save_state(&engine.state_path, &state);
+    world.resume("studio");
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(world.state().posts.len(), 1);
+    let state = world.state();
+    assert_eq!((state.posts.len(), state.sending.len()), (1, 0));
+    assert!(state.routes["studio"].error.is_none());
+    assert_eq!(world.host.shown.borrow()[&world.session].state, "ok");
 }
 
 #[test]
-fn three_failures_in_a_row_stop_calls() {
+fn a_send_left_unconfirmed_by_an_earlier_window_stops_its_route() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let mut state = world.state();
+    state.sending.push(Sending { session: world.session.clone(), ask: ask.id.clone(), route: "studio".into(), at: earlier().to_rfc3339() });
+    save_state(&engine.state_path, &state).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(slack.posted.get(), 0);
+    assert!(world.state().routes["studio"].error.as_ref().is_some_and(|e| e.stopped));
+}
+
+#[test]
+fn passing_failures_are_retried_and_lasting_ones_stop_after_three() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
     world.add(AskKind::Decision, "Which font?", &[]);
-    *slack.fail.borrow_mut() = Some(CallError::Failed("exited with 1".into()));
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: dial tcp: no such host".into()));
+    for count in 1..=5 {
+        engine.retry_at.clear();
+        engine.tick(&world.host, chrono::Utc::now());
+        let error = world.state().routes["studio"].error.clone().unwrap();
+        assert_eq!((error.count, error.stopped), (count, false));
+    }
+    assert_eq!(world.host.shown.borrow()[&world.session].state, "failing");
+    assert!(world.state().sending.is_empty(), "a send that failed is not left unconfirmed");
+
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: not_in_channel".into()));
+    let mut state = world.state();
+    state.routes.get_mut("studio").unwrap().error = None;
+    save_state(&engine.state_path, &state).unwrap();
     for count in 1..=3 {
         engine.retry_at.clear();
         engine.tick(&world.host, chrono::Utc::now());
         let error = world.state().routes["studio"].error.clone().unwrap();
         assert_eq!((error.count, error.stopped), (count, count == 3));
     }
+    assert_eq!(backoff(1), Duration::from_secs(60));
+    assert_eq!(backoff(3), Duration::from_secs(240));
+    assert_eq!(backoff(40), Duration::from_secs(1800));
+}
+
+#[test]
+fn a_failed_call_leaves_the_owners_reply_to_be_read_again() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![
+        Reply { ts: ts.clone(), user: "U0BOT00001".into(), text: "the question".into() },
+        Reply { ts: "1790000100.000001".into(), user: OWNER.into(), text: " ".into() },
+        Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "2".into() },
+    ];
+    // The thread read fails: nothing is marked seen.
+    *slack.fail_on.borrow_mut() = Some("replies".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages thread exited with 1: ratelimited".into()));
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().posts[0].seen.as_deref(), Some(ts.as_str()));
+
+    // The acknowledgement fails: the answer is recorded once and the
+    // thread is told on a later pass.
+    *slack.fail_on.borrow_mut() = Some("reply".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.polled.clear();
+    engine.retry_at.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("Large"), "a blank reply is passed over");
+    assert!(world.state().posts[0].acknowledge);
+
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.state().posts[0].acknowledge);
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("reply") && c.contains("Recorded for")).count(), 2, "one failed, one made");
+}
+
+#[test]
+fn a_post_that_cannot_be_followed_is_dropped_after_a_week() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.routes[0].owner = "U0SOMEONE1".into();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.state().posts[0].stuck_since.is_some());
+    engine.tick(&world.host, chrono::Utc::now() + chrono::Duration::days(8));
+    assert!(world.state().posts.is_empty());
+}
+
+#[test]
+fn the_state_is_private_and_a_file_that_does_not_parse_is_moved_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(world.dir.join("state/state.json")), 0o600);
+    assert_eq!(mode(world.dir.join("state")), 0o700);
+
+    std::fs::write(world.dir.join("state/state.json"), "{ not json").unwrap();
+    assert!(read_state(&world.dir.join("state/state.json")).is_err());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.state().routes.contains_key("studio"));
+    let aside = std::fs::read_dir(world.dir.join("state")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("state.json.bad-"));
+    assert!(aside);
+    assert_eq!(mode(world.dir.join("state/slack.log")), 0o600);
+}
+
+#[test]
+fn a_reply_link_is_made_from_its_threads() {
+    let mut post = Post {
+        session: "s".into(),
+        ask: "a".into(),
+        kind: AskKind::Decision,
+        route: "r".into(),
+        profile: "p".into(),
+        channel: "C0TEST0001".into(),
+        owner: OWNER.into(),
+        ts: "1790000000.000100".into(),
+        permalink: Some("https://example.slack.com/archives/C0TEST0001/p1790000000000100".into()),
+        posted_at: String::new(),
+        shown: String::new(),
+        seen: None,
+        closed: false,
+        closed_at: None,
+        acknowledge: false,
+        deliver: None,
+        stuck_since: None,
+    };
+    assert_eq!(
+        reply_link(&post, "1790000005.000200").as_deref(),
+        Some("https://example.slack.com/archives/C0TEST0001/p1790000005000200?thread_ts=1790000000.000100&cid=C0TEST0001")
+    );
+    post.permalink = None;
+    assert_eq!(reply_link(&post, "1790000005.000200"), None);
 }
 
 #[test]
@@ -405,7 +569,7 @@ fn new_settings_start_calls_again_from_then() {
     engine.tick(&world.host, earlier());
     let mut state = world.state();
     state.routes.get_mut("studio").unwrap().error = Some(CallFailure { at: "2026-12-11T12:00:00Z".into(), message: "hung".into(), count: 1, stopped: true });
-    save_state(&engine.state_path, &state);
+    save_state(&engine.state_path, &state).unwrap();
     world.add(AskKind::Decision, "Raised before the change?", &[]);
     engine.routes[0].channel = "C0TEST0002".into();
     engine.tick(&world.host, chrono::Utc::now());
@@ -426,14 +590,14 @@ fn a_session_without_a_route_posts_nothing_and_is_shown_none() {
     world.add(AskKind::Decision, "Which font?", &[]);
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(slack.posted.get(), 0);
-    assert_eq!(world.host.shown.borrow().get(&world.session).map(String::as_str), Some("none"));
+    assert_eq!(world.host.shown.borrow().get(&world.session).map(|r| r.state.as_str()), Some("none"));
 
     let mut personal = route("personal", "C0TEST0009", "U0PERSON01");
     personal.efforts.clear();
     personal.default = true;
     engine.routes.push(personal);
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(world.host.shown.borrow().get(&world.session).map(String::as_str), Some("personal space #decisions"));
+    assert_eq!(world.host.shown.borrow().get(&world.session).and_then(|r| r.label.as_deref()), Some("personal space #decisions"));
     assert_eq!(slack.posted.get(), 0, "an item raised before its route appeared is not posted");
 }
 

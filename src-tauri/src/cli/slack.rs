@@ -18,14 +18,19 @@
 //!
 //! Every call goes through `slck --profile <profile>`, whose keychain entry
 //! holds the bot token. A call that does not return within `CALL_TIMEOUT`
-//! may be waiting on a keychain prompt nobody is there to answer, so the
-//! route's calls stop at once rather than raise prompt after prompt; three
-//! failures in a row stop them too. `twapp slack resume`, or a change to the
-//! route, starts them again. Other routes carry on.
+//! may be waiting on a keychain prompt nobody is there to answer, and a send
+//! that hung or printed no ts may have posted anyway, so either stops the
+//! route at once rather than raise prompt after prompt or post twice. A
+//! credential, channel or permission error stops it after three in a row.
+//! Any other failure (the network, a rate limit) is retried on a growing
+//! wait, up to 30 minutes. `twapp slack resume`, or a change to the route,
+//! starts a stopped route again; other routes carry on meanwhile.
 //!
-//! State: `~/.local/state/twapp/slack-asks.json` (each route's start and
-//! last error, and what was posted where) and `slack-asks.log` beside it
-//! (every post, answer and ignored reply).
+//! State lives in `~/.local/state/twapp/slack/` (owner-only): `state.json`
+//! (each route's start and last error, the posts, and sends not yet
+//! confirmed), `slack.log` (every post, answer and ignored reply), and
+//! `resume.json`, where `twapp slack resume` leaves its request for the
+//! window, which alone writes `state.json`.
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -43,12 +48,17 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_RECENT: Duration = Duration::from_secs(60);
 const POLL_LATER: Duration = Duration::from_secs(5 * 60);
 const RECENT: chrono::Duration = chrono::Duration::days(1);
-/// After a failed call, the wait before the route's next one.
-const BACKOFF: Duration = Duration::from_secs(5 * 60);
-/// Failed calls in a row that stop a route's calls.
+/// After a failed call, the first wait before the route's next one; it
+/// doubles with each failure in a row, up to `BACKOFF_MOST`.
+const BACKOFF: Duration = Duration::from_secs(60);
+const BACKOFF_MOST: Duration = Duration::from_secs(30 * 60);
+/// Credential, channel or permission errors in a row that stop a route.
 const STOP_AFTER: u32 = 3;
 /// How long a closed post is kept.
 const KEEP: chrono::Duration = chrono::Duration::days(30);
+/// How long a post that cannot be followed (its session's asks do not
+/// parse, or its route is gone) is kept.
+const KEEP_STUCK: chrono::Duration = chrono::Duration::days(7);
 /// How long a session's repositories are kept before they are read again.
 const REPOS_FOR: Duration = Duration::from_secs(10 * 60);
 const CONTEXT_CHARS: usize = 2000;
@@ -63,6 +73,18 @@ pub struct State {
     pub routes: BTreeMap<String, RouteState>,
     #[serde(default)]
     pub posts: Vec<Post>,
+    /// Sends begun and not confirmed. One left from an earlier pass may have
+    /// posted, so its item is not posted again until the route is resumed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sending: Vec<Sending>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sending {
+    pub session: String,
+    pub ask: String,
+    pub route: String,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -74,6 +96,18 @@ pub struct RouteState {
     pub since: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CallFailure>,
+}
+
+impl RouteState {
+    /// `ok`, `failing` (calls fail and are retried) or `stopped` (until
+    /// `twapp slack resume`).
+    pub fn condition(&self) -> &'static str {
+        match &self.error {
+            None => "ok",
+            Some(e) if e.stopped => "stopped",
+            Some(_) => "failing",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +150,10 @@ pub struct Post {
     /// The message telling the session the answer, until it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// Since when it cannot be followed: its session's asks do not parse,
+    /// or its route was removed or changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck_since: Option<String>,
 }
 
 impl Post {
@@ -134,38 +172,99 @@ impl Post {
     }
 }
 
+pub fn state_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".local/state/twapp/slack")
+}
+
 pub fn state_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".local/state/twapp/slack-asks.json")
+    state_dir().join("state.json")
 }
 
 fn log_path_for(state: &Path) -> PathBuf {
-    state.with_file_name("slack-asks.log")
+    state.with_file_name("slack.log")
 }
 
-pub fn load_state(path: &Path) -> State {
-    std::fs::read_to_string(path).ok().and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default()
+fn resume_path_for(state: &Path) -> PathBuf {
+    state.with_file_name("resume.json")
 }
 
-fn save_state(path: &Path, state: &State) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+/// The state as the CLI reads it: an error for a file that does not parse.
+pub fn read_state(path: &Path) -> Result<State, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(format!("reading {}: {}", path.display(), e)),
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} does not parse: {}", path.display(), e)),
     }
-    let json = serde_json::to_string_pretty(state).unwrap_or_default();
-    if let Err(e) = super::fsutil::write_atomic(path, json) {
-        log::warn!("saving {}: {}", path.display(), e);
+}
+
+/// The state as the window reads it. A file that does not parse is moved
+/// aside (`state.json.bad-<seconds>`) and logged, and posting starts afresh:
+/// each route from now, so nothing raised before is posted again.
+fn load_state(path: &Path) -> State {
+    match read_state(path) {
+        Ok(state) => state,
+        Err(e) => {
+            let aside = path.with_file_name(format!("state.json.bad-{}", chrono::Utc::now().timestamp()));
+            let moved = std::fs::rename(path, &aside).map(|_| format!("moved to {}", aside.display())).unwrap_or_else(|m| format!("not moved: {}", m));
+            log::warn!("slack asks: {} ({})", e, moved);
+            log_line(path, &format!("{}; {}", e, moved));
+            State::default()
+        }
     }
+}
+
+/// Make the private state directory: owner-only, as the watch state is.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+fn save_state(path: &Path, state: &State) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    private_dir(dir).map_err(|e| format!("making {}: {}", dir.display(), e))?;
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    super::fsutil::write_atomic_private(path, json).map_err(|e| format!("saving {}: {}", path.display(), e))
 }
 
 fn log_line(path: &Path, line: &str) {
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path_for(path)) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let log = log_path_for(path);
+    if let Some(dir) = log.parent() {
+        let _ = private_dir(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(log) {
         let _ = writeln!(file, "{} {}", chrono::Utc::now().to_rfc3339(), line);
     }
 }
 
+/// Ask the window to start these routes' calls again.
+pub fn request_resume(routes: &[String]) -> Result<(), String> {
+    let path = resume_path_for(&state_path());
+    let mut wanted: Vec<String> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for route in routes {
+        if !wanted.contains(route) {
+            wanted.push(route.clone());
+        }
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    private_dir(dir).map_err(|e| format!("making {}: {}", dir.display(), e))?;
+    super::fsutil::write_atomic_private(&path, serde_json::to_string(&wanted).unwrap_or_default()).map_err(|e| format!("saving {}: {}", path.display(), e))
+}
+
+/// The routes `twapp slack resume` asked for, taken once.
+fn take_resume(state: &Path) -> Vec<String> {
+    let path = resume_path_for(state);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
 /// The Slack message of each posted item in a session, by ask id.
 pub fn permalinks(session: &str) -> HashMap<String, String> {
-    load_state(&state_path())
+    read_state(&state_path())
+        .unwrap_or_default()
         .posts
         .into_iter()
         .filter(|p| p.session == session)
@@ -407,17 +506,67 @@ pub fn says_done(reply: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallError {
-    /// No answer within `CALL_TIMEOUT`.
+    /// No answer within `CALL_TIMEOUT`: perhaps a keychain prompt.
     Hung(String),
+    /// It may have done its work, as a send that printed no ts.
+    Unsure(String),
     Failed(String),
+    /// twapp could not keep its own state.
+    Local(String),
 }
 
 impl CallError {
     fn message(&self) -> &str {
         match self {
-            Self::Hung(m) | Self::Failed(m) => m,
+            Self::Hung(m) | Self::Unsure(m) | Self::Failed(m) | Self::Local(m) => m,
         }
     }
+}
+
+/// How a failure is handled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Trouble {
+    /// Stop the route now: a keychain prompt, a send that may have posted,
+    /// or state twapp cannot keep.
+    Stop,
+    /// It will not pass by itself (credentials, the channel, permissions):
+    /// stop after `STOP_AFTER` in a row.
+    Lasting,
+    /// Retry on a growing wait.
+    Passing,
+}
+
+fn trouble(error: &CallError) -> Trouble {
+    let lower = error.message().to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    match error {
+        CallError::Hung(_) | CallError::Unsure(_) | CallError::Local(_) => Trouble::Stop,
+        _ if has(&["keychain", "keyring", "user interaction is not allowed", "no bot or user token"]) => Trouble::Stop,
+        _ if has(&[
+            "invalid_auth",
+            "not_authed",
+            "account_inactive",
+            "token_revoked",
+            "token_expired",
+            "channel_not_found",
+            "not_in_channel",
+            "missing_scope",
+            "is_archived",
+            "restricted_action",
+            "unknown flag",
+            "unknown command",
+        ]) =>
+        {
+            Trouble::Lasting
+        }
+        _ => Trouble::Passing,
+    }
+}
+
+/// The wait after `count` failures in a row: one minute, doubling, at most
+/// 30 minutes.
+fn backoff(count: u32) -> Duration {
+    BACKOFF.saturating_mul(1u32 << count.saturating_sub(1).min(10)).min(BACKOFF_MOST)
 }
 
 /// Where a call goes: the profile picks the workspace.
@@ -459,6 +608,34 @@ pub trait Slack {
     fn permalink(&self, to: &Target, ts: &str) -> Result<String, CallError>;
 }
 
+/// A session's route as the window shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteShown {
+    /// The route's name; none when no route matches the session.
+    pub route: Option<String>,
+    /// "Workspace #channel".
+    pub label: Option<String>,
+    /// `ok`, `failing` (its calls fail and are retried), `stopped` (until
+    /// `twapp slack resume`), or `none`.
+    pub state: String,
+    /// The route's last error, while failing or stopped.
+    pub error: Option<String>,
+}
+
+impl RouteShown {
+    pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>) -> Self {
+        match route {
+            None => Self { route: None, label: None, state: "none".into(), error: None },
+            Some(route) => Self {
+                route: Some(route.name.clone()),
+                label: Some(route.label()),
+                state: state.map_or("ok", RouteState::condition).to_string(),
+                error: state.and_then(|s| s.error.as_ref()).map(|e| e.message.clone()),
+            },
+        }
+    }
+}
+
 /// The window's side.
 pub trait Host {
     /// The sessions in the window.
@@ -472,8 +649,8 @@ pub trait Host {
     fn send(&self, session: &str, text: &str);
     /// Asks changed: show them again.
     fn changed(&self);
-    /// Each session's route as it is shown: "Workspace #channel", or "none".
-    fn show_routes(&self, routes: HashMap<String, String>);
+    /// Each session's route, as the panel and `twapp status` show it.
+    fn show_routes(&self, routes: HashMap<String, RouteShown>);
 }
 
 // --- The engine ----------------------------------------------------------------
@@ -499,12 +676,26 @@ impl<S: Slack> Engine<S> {
         Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new() }
     }
 
+    fn save(&mut self, state: &State) -> Result<(), CallError> {
+        save_state(&self.state_path, state).map_err(CallError::Local)
+    }
+
     /// One pass: post new items to their session's route, read the threads
-    /// that are due, record answers, bring messages up to date and send
-    /// answers to sessions that wait for input.
+    /// that are due, record answers, bring messages up to date, send answers
+    /// to sessions that wait for input, and show each session its route.
     pub fn tick(&mut self, host: &dyn Host, now: chrono::DateTime<chrono::Utc>) {
         let mut state = load_state(&self.state_path);
         let mut changed = false;
+        for name in take_resume(&self.state_path) {
+            if let Some(entry) = state.routes.get_mut(&name) {
+                entry.error = None;
+            }
+            // Sends it left unconfirmed are made again.
+            state.sending.retain(|s| s.route != name);
+            self.retry_at.remove(&name);
+            log_line(&self.state_path, &format!("route {} resumed", name));
+            changed = true;
+        }
         for route in &self.routes {
             let settings = route.settings();
             let entry = state.routes.entry(route.name.clone()).or_insert_with(|| {
@@ -515,34 +706,70 @@ impl<S: Slack> Engine<S> {
                 // Changed settings make it another route: start again from
                 // now, with calls allowed.
                 *entry = RouteState { settings, since: now.to_rfc3339(), error: None };
+                state.sending.retain(|s| s.route != route.name);
+                self.retry_at.remove(&route.name);
                 changed = true;
             }
-            // `twapp slack resume` clears the error, and with it the wait.
-            if entry.error.is_none() {
-                self.retry_at.remove(&route.name);
+        }
+        // A send left unconfirmed by an earlier pass (the window quit while
+        // making it) may have posted: stop its route rather than post again.
+        for sending in state.sending.clone() {
+            if let Some(entry) = state.routes.get_mut(&sending.route).filter(|e| !e.error.as_ref().is_some_and(|f| f.stopped)) {
+                entry.error = Some(CallFailure {
+                    at: now.to_rfc3339(),
+                    message: format!(
+                        "twapp stopped while posting item {} from {}, so it may be in the channel already; check, then run `twapp slack resume --route {}` to post it",
+                        sending.ask, sending.session, sending.route
+                    ),
+                    count: 1,
+                    stopped: true,
+                });
+                changed = true;
             }
         }
         if changed {
-            save_state(&self.state_path, &state);
+            if let Err(e) = save_state(&self.state_path, &state) {
+                log::warn!("slack asks: {}", e);
+            }
         }
         let mut calls = Calls::default();
-        self.pass(&mut state, host, &mut calls, now);
+        let route_of = self.pass(&mut state, host, &mut calls, now);
+        let mut changed = false;
         for name in calls.ok.difference(&calls.failed) {
-            if let Some(entry) = state.routes.get_mut(name) {
-                if entry.error.take().is_some() {
-                    changed = true;
-                }
+            if let Some(entry) = state.routes.get_mut(name).filter(|e| e.error.as_ref().is_some_and(|f| !f.stopped)) {
+                entry.error = None;
+                changed = true;
             }
         }
         // A closed post is kept a while, even with an answer its session
-        // never took: the session may be gone.
+        // never took: the session may be gone. One that cannot be followed
+        // is dropped sooner.
         let before = state.posts.len();
+        let older = |at: Option<&str>, age: chrono::Duration| {
+            at.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now - at.with_timezone(&chrono::Utc) > age)
+        };
+        let path = self.state_path.clone();
         state.posts.retain(|p| {
-            !p.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now - at.with_timezone(&chrono::Utc) > KEEP)
+            let stuck = !p.closed && older(p.stuck_since.as_deref(), KEEP_STUCK);
+            if stuck {
+                log_line(&path, &format!("dropped post {} {} from {}: it could not be followed for {} days", p.kind.noun(), p.ask, p.session, KEEP_STUCK.num_days()));
+            }
+            !stuck && !older(p.closed_at.as_deref(), KEEP)
         });
         if changed || state.posts.len() != before {
-            save_state(&self.state_path, &state);
+            if let Err(e) = save_state(&self.state_path, &state) {
+                log::warn!("slack asks: {}", e);
+            }
         }
+        host.show_routes(
+            route_of
+                .into_iter()
+                .map(|(session, route)| {
+                    let shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)));
+                    (session, shown)
+                })
+                .collect(),
+        );
     }
 
     /// Whether the route's calls wait: stopped, or after a failure.
@@ -556,12 +783,19 @@ impl<S: Slack> Engine<S> {
         calls.failed.insert(route.to_string());
         let Some(entry) = state.routes.get_mut(route) else { return };
         let count = entry.error.as_ref().map_or(0, |f| f.count) + 1;
-        let stopped = matches!(error, CallError::Hung(_)) || count >= STOP_AFTER;
+        let stopped = match trouble(&error) {
+            Trouble::Stop => true,
+            Trouble::Lasting => count >= STOP_AFTER,
+            Trouble::Passing => false,
+        };
         log::warn!("slack asks, route {}: {}", route, error.message());
         log_line(&self.state_path, &format!("route {} call failed{}: {}", route, if stopped { ", stopped" } else { "" }, error.message()));
         entry.error = Some(CallFailure { at: now.to_rfc3339(), message: error.message().to_string(), count, stopped });
-        save_state(&self.state_path, state);
-        self.retry_at.insert(route.to_string(), Instant::now() + BACKOFF);
+        self.retry_at.insert(route.to_string(), Instant::now() + backoff(count));
+        if let Err(e) = save_state(&self.state_path, state) {
+            // The failure stays in memory: the wait above still holds.
+            log::warn!("slack asks: {}", e);
+        }
     }
 
     fn repos(&mut self, session: &str) -> Vec<String> {
@@ -575,8 +809,10 @@ impl<S: Slack> Engine<S> {
         repos
     }
 
-    fn pass(&mut self, state: &mut State, host: &dyn Host, calls: &mut Calls, now: chrono::DateTime<chrono::Utc>) {
+    /// Returns each session's route.
+    fn pass(&mut self, state: &mut State, host: &dyn Host, calls: &mut Calls, now: chrono::DateTime<chrono::Utc>) -> HashMap<String, Option<SlackRoute>> {
         let hosted: Vec<String> = host.sessions();
+        let mut names: HashMap<String, String> = HashMap::new();
         let mut route_of: HashMap<String, Option<SlackRoute>> = HashMap::new();
         for session in &hosted {
             let name = host.name(session);
@@ -584,20 +820,21 @@ impl<S: Slack> Engine<S> {
             let repos = self.repos(session);
             let facts = SessionFacts { dir: session, name: &name, effort: effort.as_deref(), repos: &repos };
             route_of.insert(session.clone(), route_for(&self.routes, &facts).cloned());
+            names.insert(session.clone(), name);
         }
-        host.show_routes(
-            route_of
-                .iter()
-                .map(|(s, r)| (s.clone(), r.as_ref().map(SlackRoute::label).unwrap_or_else(|| "none".to_string())))
-                .collect(),
-        );
         let mut sessions: BTreeSet<String> = hosted.iter().cloned().collect();
         sessions.extend(state.posts.iter().filter(|p| !p.finished()).map(|p| p.session.clone()));
         for session in sessions {
             let dir = PathBuf::from(&session);
+            let name = names.get(&session).cloned().unwrap_or_else(|| host.name(&session));
             // A file that does not parse is left alone, not read as empty.
-            let Ok(asks) = asks::load_for_update(&dir) else { continue };
-            let name = host.name(&session);
+            let asks = match asks::load_for_update(&dir) {
+                Ok(asks) => asks,
+                Err(e) => {
+                    self.mark_stuck(state, &session, None, now, &e);
+                    continue;
+                }
+            };
             if let Some(route) = route_of.get(&session).cloned().flatten() {
                 self.post_new(state, &session, &name, &asks, &route, calls, now);
             }
@@ -607,6 +844,12 @@ impl<S: Slack> Engine<S> {
                 }
                 let ask = asks.iter().find(|a| a.id == state.posts[index].ask).cloned();
                 let route = state.posts[index].route_in(&self.routes).cloned();
+                if route.is_none() {
+                    let ask_id = state.posts[index].ask.clone();
+                    self.mark_stuck(state, &session, Some(&ask_id), now, "its route was removed or changed");
+                } else if state.posts[index].stuck_since.take().is_some() {
+                    let _ = save_state(&self.state_path, state);
+                }
                 let usable = route.as_ref().filter(|r| !self.waits(state, &r.name, calls));
                 match self.follow(state, index, &dir, ask, &name, usable, host, now) {
                     Ok(true) => {
@@ -623,6 +866,23 @@ impl<S: Slack> Engine<S> {
                 }
             }
         }
+        route_of
+    }
+
+    /// Note when the session's unfinished posts (or one of them) stopped
+    /// being followable, once.
+    fn mark_stuck(&mut self, state: &mut State, session: &str, ask: Option<&str>, now: chrono::DateTime<chrono::Utc>, why: &str) {
+        let mut marked = false;
+        for post in state.posts.iter_mut().filter(|p| p.session == session && !p.finished() && ask.is_none_or(|a| a == p.ask)) {
+            if post.stuck_since.is_none() {
+                post.stuck_since = Some(now.to_rfc3339());
+                log_line(&self.state_path, &format!("cannot follow {} {} from {}: {}", post.kind.noun(), post.ask, session, why));
+                marked = true;
+            }
+        }
+        if marked {
+            let _ = save_state(&self.state_path, state);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -637,12 +897,26 @@ impl<S: Slack> Engine<S> {
             let new = ask.is_open()
                 && matches!(ask.kind, AskKind::Decision | AskKind::Action)
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
-                && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id);
+                && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
+                && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
             if !new || self.waits(state, &route.name, calls) {
                 continue;
             }
+            // Recorded before the send, so a window that quits during it
+            // leaves a trace instead of posting the item again.
+            state.sending.push(Sending { session: session.to_string(), ask: ask.id.clone(), route: route.name.clone(), at: now.to_rfc3339() });
+            if let Err(e) = self.save(state) {
+                state.sending.pop();
+                self.fail(state, &route.name, e, calls, now);
+                continue;
+            }
             let text = open_text(ask, name, &route.owner);
-            match self.slack.post(&Target::from(route), &text) {
+            let result = self.slack.post(&Target::from(route), &text);
+            let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
+            if !unsure {
+                state.sending.retain(|s| !(s.session == session && s.ask == ask.id));
+            }
+            match result {
                 Ok(posted) => {
                     calls.ok.insert(route.name.clone());
                     log_line(&self.state_path, &format!("posted {} {} from {} to route {} as {}", ask.kind.noun(), ask.id, session, route.name, posted.ts));
@@ -663,10 +937,26 @@ impl<S: Slack> Engine<S> {
                         closed_at: None,
                         acknowledge: false,
                         deliver: None,
+                        stuck_since: None,
                     });
-                    save_state(&self.state_path, state);
+                    if let Err(e) = self.save(state) {
+                        self.fail(state, &route.name, e, calls, now);
+                    }
                 }
-                Err(e) => self.fail(state, &route.name, e, calls, now),
+                Err(e) => {
+                    let e = if unsure {
+                        CallError::Unsure(format!(
+                            "{}; item {} from {} may be in the channel already: check, then run `twapp slack resume --route {}` to post it",
+                            e.message(),
+                            ask.id,
+                            session,
+                            route.name
+                        ))
+                    } else {
+                        e
+                    };
+                    self.fail(state, &route.name, e, calls, now);
+                }
             }
         }
     }
@@ -694,7 +984,7 @@ impl<S: Slack> Engine<S> {
                 if self.due(&post, now) {
                     called = true;
                     let answered = self.read_thread(state, index, dir, open, &to)?;
-                    save_state(&self.state_path, state);
+                    self.save(state)?;
                     if let Some(answered) = answered {
                         ask = Some(answered);
                         host.changed();
@@ -710,26 +1000,31 @@ impl<S: Slack> Engine<S> {
                 called = true;
                 self.slack.update(&to, &post.ts, &text)?;
                 state.posts[index].shown = digest(&text);
-                save_state(&self.state_path, state);
+                self.save(state)?;
             }
             if closed && !state.posts[index].closed {
                 state.posts[index].closed = true;
                 state.posts[index].closed_at = Some(now.to_rfc3339());
-                save_state(&self.state_path, state);
+                self.save(state)?;
             }
             if state.posts[index].acknowledge {
                 called = true;
                 self.slack.reply(&to, &post.ts, &format!("Recorded for {}.", escape(name)))?;
                 state.posts[index].acknowledge = false;
-                save_state(&self.state_path, state);
+                self.save(state)?;
             }
         }
         if let Some(message) = state.posts[index].deliver.clone() {
             if host.waits_for_input(&post.session) {
+                // Taken off the list first: an answer is better sent once
+                // than twice.
+                state.posts[index].deliver = None;
+                if let Err(e) = self.save(state) {
+                    state.posts[index].deliver = Some(message);
+                    return Err(e);
+                }
                 host.send(&post.session, &message);
                 log_line(&self.state_path, &format!("sent the answer to {} {} to {}", post.kind.noun(), post.ask, post.session));
-                state.posts[index].deliver = None;
-                save_state(&self.state_path, state);
             }
         }
         Ok(called)
@@ -747,32 +1042,41 @@ impl<S: Slack> Engine<S> {
     }
 
     /// Read the thread for the owner's answer and record the first one.
-    /// Returns the item as recorded.
+    /// Returns the item as recorded. The newest reply seen moves past a
+    /// reply only once it is handled, so a call that fails on the way leaves
+    /// it to be read again.
     fn read_thread(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, to: &Target) -> Result<Option<Ask>, CallError> {
         let post = state.posts[index].clone();
         let mut replies: Vec<Reply> = self
             .slack
             .replies(to, &post.ts, post.seen.as_deref())?
             .into_iter()
-            .filter(|r| r.ts != post.ts && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| newer(&r.ts, &post.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
-            state.posts[index].seen = Some(reply.ts.clone());
-            if reply.user != post.owner {
-                log_line(&self.state_path, &format!("ignored a reply from {} on {} {} in {}", reply.user, ask.kind.noun(), ask.id, post.session));
+            let skip = if reply.user != post.owner {
+                Some(format!("ignored a reply from {}", reply.user))
+            } else if reply.text.trim().is_empty() {
+                Some("ignored a reply with no text".to_string())
+            } else if ask.kind != AskKind::Decision && !says_done(&reply.text) {
+                Some("a reply that does not say done".to_string())
+            } else {
+                None
+            };
+            if let Some(skip) = skip {
+                log_line(&self.state_path, &format!("{} on {} {} in {}", skip, ask.kind.noun(), ask.id, post.session));
+                state.posts[index].seen = Some(reply.ts.clone());
                 continue;
             }
-            let answer = match ask.kind {
-                AskKind::Decision => pick(ask, &reply.text),
-                _ if says_done(&reply.text) => String::new(),
-                _ => {
-                    log_line(&self.state_path, &format!("a reply on action {} in {} does not say done", ask.id, post.session));
-                    continue;
-                }
+            let answer = if ask.kind == AskKind::Decision { pick(ask, &reply.text) } else { String::new() };
+            let link = match reply_link(&post, &reply.ts) {
+                Some(link) => link,
+                None => self.slack.permalink(to, &reply.ts)?,
             };
-            let link = self.slack.permalink(to, &reply.ts)?;
-            return Ok(self.record(state, index, dir, ask, &answer, &link));
+            let recorded = self.record(state, index, dir, ask, &answer, &link);
+            state.posts[index].seen = Some(reply.ts.clone());
+            return Ok(recorded);
         }
         if ask.kind == AskKind::Action {
             let checked = self.slack.reactions(to, &post.ts)?.into_iter().any(|(name, user)| user == post.owner && CHECK_MARKS.contains(&name.as_str()));
@@ -812,6 +1116,16 @@ impl<S: Slack> Engine<S> {
             }
         }
     }
+}
+
+/// A reply's permalink, made from its thread's: Slack's form is the
+/// parent's link with the reply's ts, `thread_ts` and `cid` (what
+/// `chat.getPermalink` returns), so no call can fail between reading an
+/// answer and recording it.
+fn reply_link(post: &Post, reply_ts: &str) -> Option<String> {
+    let parent = post.permalink.as_deref()?;
+    let (base, last) = parent.rsplit_once('/')?;
+    last.starts_with('p').then(|| format!("{}/p{}?thread_ts={}&cid={}", base, reply_ts.replace('.', ""), post.ts, post.channel))
 }
 
 /// A Slack ts (`<seconds>.<microseconds>`) in order: compared as numbers, not
@@ -863,6 +1177,10 @@ impl Slck {
                 break status;
             }
             if started.elapsed() > CALL_TIMEOUT {
+                // SAFETY: kill(2) takes plain integers and touches no memory.
+                // The child was spawned with `process_group(0)`, so its pid is
+                // its process group id, and the negated id signals that group
+                // only: slck and anything it started. A pid fits in an i32.
                 unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
                 let _ = child.kill();
                 let _ = child.wait();
@@ -895,7 +1213,9 @@ impl Slck {
 impl Slack for Slck {
     fn post(&self, to: &Target, text: &str) -> Result<Posted, CallError> {
         let out = self.run(to, &["messages", "send", &to.channel, "-", "--no-unfurl", "--permalink"], Some(text))?;
-        parse_sent(&out).ok_or_else(|| CallError::Failed(format!("slck messages send printed no ts: {}", out.trim())))
+        // It exited cleanly, so the message was most likely posted: an
+        // output twapp cannot read must not lead to posting it again.
+        parse_sent(&out).ok_or_else(|| CallError::Unsure(format!("slck messages send exited cleanly but printed no ts: {}", out.trim())))
     }
 
     fn update(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
@@ -911,11 +1231,11 @@ impl Slack for Slck {
         if let Some(since) = since {
             args.extend(["--since", since]);
         }
-        Ok(parse_thread(&self.run(to, &args, None)?))
+        parse_thread(&self.run(to, &args, None)?).map_err(CallError::Failed)
     }
 
     fn reactions(&self, to: &Target, ts: &str) -> Result<Vec<(String, String)>, CallError> {
-        Ok(parse_reactions(&self.run(to, &["messages", "reactions", &to.channel, ts, "-o", "table"], None)?))
+        parse_reactions(&self.run(to, &["messages", "reactions", &to.channel, ts, "-o", "table"], None)?).map_err(CallError::Failed)
     }
 
     fn permalink(&self, to: &Target, ts: &str) -> Result<String, CallError> {
@@ -935,33 +1255,67 @@ pub fn parse_sent(out: &str) -> Option<Posted> {
     Some(Posted { ts, permalink })
 }
 
-/// `messages thread -o table`: a `TS | USER_ID | USER | TEXT` header, then
-/// one row per message. A cell holds no `|` (slck writes it as `¦`), so the
-/// row splits on the separators.
-pub fn parse_thread(out: &str) -> Vec<Reply> {
-    out.lines()
-        .filter(|l| !l.starts_with("TS | "))
-        .filter_map(|line| {
-            let mut cells = line.splitn(4, " | ");
-            let ts = cells.next()?.trim();
-            let user = cells.next()?.trim();
-            let _name = cells.next()?;
-            let text = cells.next().unwrap_or("").trim();
-            ts.split_once('.')?.0.parse::<u64>().ok()?;
-            Some(Reply { ts: ts.to_string(), user: user.to_string(), text: text.to_string() })
+/// `messages thread -o table` (slck 3.2.93 and later): a
+/// `TS | USER_ID | USER | TEXT` header, then one row per message. slck
+/// removes control characters from every cell and writes a newline as a
+/// space and `|` as `¦` (`sanitizeSearchCell`), so a message is exactly one
+/// line and its cells split on the separators: text in a reply cannot pass
+/// for another row. A line of any other shape is an error, not skipped, since
+/// the author's id decides whether a reply answers anything.
+pub fn parse_thread(out: &str) -> Result<Vec<Reply>, String> {
+    let mut lines = out.lines().filter(|l| !l.trim().is_empty());
+    match lines.next() {
+        None => return Ok(Vec::new()),
+        Some(header) if header.trim_end() == "TS | USER_ID | USER | TEXT" => {}
+        Some(other) => return Err(format!("slck messages thread printed no table header: {}", crate::summary::truncate_chars(other, 120))),
+    }
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.splitn(4, " | ").collect();
+            let row = match cells.as_slice() {
+                [ts, user, _name, text] => Some((*ts, *user, *text)),
+                // A message with no text ends in "| " and may lose its space.
+                [ts, user, name] => name.strip_suffix(" |").map(|_| (*ts, *user, "")),
+                _ => None,
+            };
+            match row {
+                Some((ts, user, text)) if is_ts(ts) && is_user(user) => Ok(Reply { ts: ts.to_string(), user: user.to_string(), text: text.trim().to_string() }),
+                _ => Err(format!("slck messages thread printed a line twapp cannot read: {}", crate::summary::truncate_chars(line, 120))),
+            }
         })
         .collect()
 }
 
-/// `messages reactions -o table`: `REACTION | COUNT | USER_ID | USER` rows.
-pub fn parse_reactions(out: &str) -> Vec<(String, String)> {
-    out.lines()
-        .filter(|l| !l.starts_with("REACTION | "))
-        .filter_map(|line| {
-            let cells: Vec<&str> = line.splitn(4, " | ").map(str::trim).collect();
-            (cells.len() == 4 && cells[2] != "-").then(|| (cells[0].to_string(), cells[2].to_string()))
-        })
-        .collect()
+/// `messages reactions -o table`: a `REACTION | COUNT | USER_ID | USER`
+/// header and rows, or a line saying there are none. Rows with no user id
+/// ("+N more") are left out.
+pub fn parse_reactions(out: &str) -> Result<Vec<(String, String)>, String> {
+    let mut lines = out.lines().filter(|l| !l.trim().is_empty());
+    match lines.next() {
+        None => return Ok(Vec::new()),
+        Some(first) if first.starts_with("No reactions") => return Ok(Vec::new()),
+        Some(header) if header.trim_end() == "REACTION | COUNT | USER_ID | USER" => {}
+        Some(other) => return Err(format!("slck messages reactions printed no table header: {}", crate::summary::truncate_chars(other, 120))),
+    }
+    let mut reactions = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.splitn(4, " | ").map(str::trim).collect();
+        match cells.as_slice() {
+            [_, _, "-", _] => {}
+            [name, _, user, _] if is_user(user) => reactions.push((name.to_string(), user.to_string())),
+            _ => return Err(format!("slck messages reactions printed a line twapp cannot read: {}", crate::summary::truncate_chars(line, 120))),
+        }
+    }
+    Ok(reactions)
+}
+
+fn is_ts(text: &str) -> bool {
+    text.split_once('.').is_some_and(|(s, m)| !s.is_empty() && !m.is_empty() && s.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()))
+}
+
+/// A Slack user or bot id, or `-` for a message posted with none.
+fn is_user(text: &str) -> bool {
+    text == "-" || (text.len() >= 2 && text.starts_with(['U', 'W', 'B']) && text.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
 }
 
 // --- CLI -----------------------------------------------------------------------
@@ -971,11 +1325,16 @@ pub enum SlackCommands {
     /// Show the session's route: the Slack workspace and channel its decisions and actions go to, or none
     Route {
         #[arg(long)]
+        json: bool,
+        #[arg(long)]
         dir: Option<String>,
     },
-    /// Show every route, what is posted and waiting, and each route's last error
-    Status,
-    /// Start a route's calls again after they stopped on an error (every route without --route)
+    /// Show every route with its state and last error, and what is posted and waiting
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a stopped or failing route's calls again (every such route without --route)
     Resume {
         #[arg(long)]
         route: Option<String>,
@@ -983,35 +1342,78 @@ pub enum SlackCommands {
 }
 
 /// The route of the session in `dir`, as the window finds it.
-pub fn route_of_dir(dir: &Path, effort: Option<&str>) -> Option<SlackRoute> {
-    let routes = super::config::get_slack_routes();
+pub fn route_of_dir(routes: &[SlackRoute], dir: &Path, effort: Option<&str>) -> Option<SlackRoute> {
     let key = crate::gui::hub::session_key(&dir.to_string_lossy());
     let name = super::session::read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
     let repos = repos_of(Path::new(&key));
-    route_for(&routes, &SessionFacts { dir: &key, name: &name, effort, repos: &repos }).cloned()
+    route_for(routes, &SessionFacts { dir: &key, name: &name, effort, repos: &repos }).cloned()
+}
+
+#[derive(Serialize)]
+struct RouteJson<'a> {
+    #[serde(flatten)]
+    route: &'a SlackRoute,
+    label: String,
+    state: &'static str,
+    since: Option<&'a str>,
+    error: Option<&'a CallFailure>,
+}
+
+fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
+    let entry = state.routes.get(&route.name);
+    RouteJson {
+        route,
+        label: route.label(),
+        state: entry.map_or("ok", RouteState::condition),
+        since: entry.map(|e| e.since.as_str()),
+        error: entry.and_then(|e| e.error.as_ref()),
+    }
 }
 
 pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<String>) -> i32 {
     let path = state_path();
+    let routes = super::config::get_slack_routes();
+    let state = match read_state(&path) {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
+    };
     match command {
-        SlackCommands::Route { dir } => {
+        SlackCommands::Route { json, dir } => {
             let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            if super::config::get_slack_routes().is_empty() {
-                println!("Slack: none (config.yaml sets no slack_asks routes)");
+            let route = if routes.is_empty() { None } else { route_of_dir(&routes, &dir, effort(&dir).as_deref()) };
+            if json {
+                let value = route.as_ref().map(|r| route_json(r, &state));
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
                 return 0;
             }
-            match route_of_dir(&dir, effort(&dir).as_deref()) {
+            match route {
                 Some(route) => {
-                    println!("Slack: {}", route.label());
+                    let entry = state.routes.get(&route.name);
+                    let condition = entry.map_or("ok", RouteState::condition);
+                    println!("Slack: {}{}", route.label(), if condition == "ok" { String::new() } else { format!(" ({})", condition) });
                     println!("  route {}: slck profile {}, channel {}, answers from {} only", route.name, route.profile, route.channel, route.owner);
+                    if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
+                        println!("  {}", error.message);
+                    }
                 }
+                None if routes.is_empty() => println!("Slack: none (config.yaml sets no slack_asks routes)"),
                 None => println!("Slack: none"),
             }
             0
         }
-        SlackCommands::Status => {
-            let routes = super::config::get_slack_routes();
-            let state = load_state(&path);
+        SlackCommands::Status { json } => {
+            if json {
+                let value = serde_json::json!({
+                    "routes": routes.iter().map(|r| route_json(r, &state)).collect::<Vec<_>>(),
+                    "posts": state.posts,
+                    "sending": state.sending,
+                });
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+                return 0;
+            }
             if routes.is_empty() {
                 println!("Off: config.yaml sets no slack_asks routes.");
             }
@@ -1029,13 +1431,16 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     println!("  starts once the window reads it");
                     continue;
                 };
-                println!("  posting items raised since {}", entry.since);
+                println!("  {}, posting items raised since {}", entry.condition(), entry.since);
                 if let Some(error) = &entry.error {
-                    println!("  {} {}: {}", if error.stopped { "stopped on" } else { "last error" }, error.at, error.message);
+                    println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {
                         println!("  `twapp slack resume --route {}` once the cause is cleared", route.name);
                     }
                 }
+            }
+            for sending in &state.sending {
+                println!("Not confirmed: item {} from {} on route {}, since {}", sending.ask, sending.session, sending.route, sending.at);
             }
             let open: Vec<&Post> = state.posts.iter().filter(|p| !p.closed || p.deliver.is_some()).collect();
             if !open.is_empty() {
@@ -1055,19 +1460,27 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
             0
         }
         SlackCommands::Resume { route } => {
-            let mut state = load_state(&path);
-            let mut resumed = Vec::new();
-            for (name, entry) in state.routes.iter_mut() {
-                if route.as_deref().is_none_or(|r| r == name) && entry.error.take().is_some() {
-                    resumed.push(name.clone());
+            if let Some(name) = &route {
+                if !routes.iter().any(|r| &r.name == name) {
+                    let known: Vec<&str> = routes.iter().map(|r| r.name.as_str()).collect();
+                    eprintln!("Error: no route named {} (routes: {})", name, if known.is_empty() { "none".to_string() } else { known.join(", ") });
+                    return 1;
                 }
             }
-            if resumed.is_empty() {
-                println!("Nothing to resume.");
-            } else {
-                save_state(&path, &state);
-                println!("Calls start again within a minute: {}.", resumed.join(", "));
+            let held = |name: &str| state.routes.get(name).is_some_and(|e| e.error.is_some()) || state.sending.iter().any(|s| s.route == name);
+            let wanted: Vec<String> = routes.iter().map(|r| r.name.clone()).filter(|n| route.as_ref().is_none_or(|r| r == n)).filter(|n| held(n)).collect();
+            if wanted.is_empty() {
+                match route {
+                    Some(name) => println!("{} is not stopped or failing.", name),
+                    None => println!("No route is stopped or failing."),
+                }
+                return 0;
             }
+            if let Err(e) = request_resume(&wanted) {
+                eprintln!("Error: {}", e);
+                return 1;
+            }
+            println!("Asked the window to start calls again on {}; it does within 20 seconds while it runs.", wanted.join(", "));
             0
         }
     }

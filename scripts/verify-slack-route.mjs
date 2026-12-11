@@ -22,9 +22,11 @@ const withRoute = slack => {
   return snapshot;
 };
 
+const label = 'A workspace with a long name #decisions-for-developer-tools';
 const cases = [
-  ['routed', withRoute('A workspace with a long name #decisions-for-developer-tools'), 'A workspace with a long name #decisions-for-developer-tools'],
-  ['none', withRoute('none'), 'None'],
+  ['routed', withRoute({ route: 'dev', label, state: 'ok', error: null }), label],
+  ['stopped', withRoute({ route: 'dev', label, state: 'stopped', error: 'slck messages thread did not answer within 30s' }), label],
+  ['none', withRoute({ route: null, label: null, state: 'none', error: null }), 'None'],
   ['off', withRoute(undefined), null],
 ];
 
@@ -75,6 +77,12 @@ try {
     }
     if (shown !== null) {
       assert.equal(await line.locator('.panel-slack-value').getAttribute('title'), name === 'none' ? 'No route matches this session' : shown);
+      const state = line.locator('.panel-slack-state');
+      assert.equal(await state.count(), name === 'stopped' ? 1 : 0);
+      if (name === 'stopped') {
+        assert.equal(await state.textContent(), 'stopped');
+        assert.match(await state.getAttribute('title'), /twapp slack resume --route dev/);
+      }
     }
     // The effort row and the Slack line under it, with some of the panel around them.
     const rows = await page.locator('.panel-effort').evaluateAll(els => {

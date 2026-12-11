@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::cli::slack::{state_path, Engine, Host, Slck};
+use crate::cli::slack::{state_path, Engine, Host, RouteShown, Slck};
 
 /// How often new items are posted and due threads read.
 const TICK: Duration = Duration::from_secs(20);
@@ -39,7 +39,7 @@ impl Host for Window<'_> {
         self.0.emit_changed();
     }
 
-    fn show_routes(&self, routes: HashMap<String, String>) {
+    fn show_routes(&self, routes: HashMap<String, RouteShown>) {
         self.0.set_slack_routes(&routes);
     }
 }

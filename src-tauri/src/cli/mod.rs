@@ -1866,22 +1866,33 @@ fn cmd_status(json: bool) -> i32 {
     0
 }
 
-/// Which Slack workspace and channel each session's decisions and actions
-/// go to, while `slack_asks` routes are set.
+/// Which Slack route each session's decisions and actions go to, and the
+/// route's state, while `slack_asks` routes are set.
 fn print_slack_routes(sessions: &[serde_json::Value]) {
-    let mut by_route: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut by_route: std::collections::BTreeMap<(String, String), Vec<String>> = std::collections::BTreeMap::new();
     for s in sessions {
-        if let Some(route) = s.get("slack").and_then(|v| v.as_str()) {
-            let name = s.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            by_route.entry(route.to_string()).or_default().push(name);
-        }
+        let Some(slack) = s.get("slack").filter(|v| v.is_object()) else { continue };
+        let field = |k: &str| slack.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let head = match slack.get("route").and_then(|v| v.as_str()) {
+            None => "none".to_string(),
+            Some(route) => {
+                let state = field("state");
+                let mut head = format!("{} ({})", route, field("label"));
+                if state != "ok" {
+                    head.push_str(&format!(", {}: {}", state, field("error")));
+                }
+                head
+            }
+        };
+        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        by_route.entry((if head == "none" { "~".into() } else { head.clone() }, head)).or_default().push(name);
     }
     if by_route.is_empty() {
         return;
     }
     println!("SLACK");
-    for (route, names) in by_route {
-        println!("  {}: {}", route, names.join(", "));
+    for ((_, head), names) in by_route {
+        println!("  {}: {}", head, names.join(", "));
     }
 }
 

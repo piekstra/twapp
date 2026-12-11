@@ -481,7 +481,29 @@ export default function SessionPanel({
       {session.slack && (
         <div className="panel-effort panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
           <span className="eyebrow">Slack</span>
-          <span className={`panel-slack-value${session.slack === "none" ? " empty" : ""}`} title={session.slack === "none" ? "No route matches this session" : session.slack}>{session.slack === "none" ? "None" : session.slack}</span>
+          {session.slack.route ? (
+            <>
+              <span className="panel-slack-value" title={session.slack.label ?? session.slack.route}>
+                {session.slack.label ?? session.slack.route}
+              </span>
+              {session.slack.state !== "ok" && (
+                <span
+                  className={`panel-slack-state ${session.slack.state}`}
+                  title={
+                    session.slack.state === "stopped"
+                      ? `Stopped: ${session.slack.error ?? ""} Run twapp slack resume --route ${session.slack.route} once it is cleared.`
+                      : `Calls fail and are retried: ${session.slack.error ?? ""}`
+                  }
+                >
+                  {session.slack.state}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="panel-slack-value empty" title="No route matches this session">
+              None
+            </span>
+          )}
         </div>
       )}
 

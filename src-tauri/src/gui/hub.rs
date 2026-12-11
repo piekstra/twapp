@@ -213,9 +213,9 @@ pub struct SessionView {
     /// The key of the session whose agent started this one, which the list
     /// shows it under.
     pub started_by: Option<String>,
-    /// The Slack route its decisions and actions go to: "Workspace
-    /// #channel", or "none". Unset while no `slack_asks` route is set.
-    pub slack: Option<String>,
+    /// The Slack route its decisions and actions go to, with the route's
+    /// state. Unset while no `slack_asks` route is set.
+    pub slack: Option<crate::cli::slack::RouteShown>,
 }
 
 #[derive(Serialize, Clone)]
@@ -466,9 +466,9 @@ struct HubSession {
     /// Memory and CPU of every process under the session's live terminals,
     /// main or not, as of the last refresh. `None` when none is live.
     resources: Option<Resources>,
-    /// The Slack route its decisions and actions go to ("Workspace
-    /// #channel", or "none"), while `slack_asks` routes are set.
-    slack: Option<String>,
+    /// The Slack route its decisions and actions go to, while
+    /// `slack_asks` routes are set.
+    slack: Option<crate::cli::slack::RouteShown>,
 }
 
 impl HubSession {
@@ -1186,7 +1186,7 @@ impl Hub {
 
     /// Record each session's Slack route, as `cli::slack` found it; a
     /// session left out has none shown. Tells the frontend when one changed.
-    pub fn set_slack_routes(&self, routes: &HashMap<String, String>) {
+    pub fn set_slack_routes(&self, routes: &HashMap<String, crate::cli::slack::RouteShown>) {
         let changed = {
             let mut inner = self.inner.lock();
             let mut changed = false;
