@@ -340,13 +340,22 @@ agents when to use each. A follow-up's title is refused past
 started for it; the detail goes in `--context`.
 
 `--attach <file>` (decisions and actions, repeatable) records files the user
-needs to see: `attachment_paths` resolves each from the current directory to
-an absolute path and refuses a missing path, a directory, more than
-`ATTACH_MOST` (10) files or one past `ATTACH_BYTES` (20 MB). Adding the item
-again with `--attach` replaces the list; without it, the list stays. The
-window shows them under the item's context, a picture as a thumbnail (read
-with `read_file_base64`, pixel art drawn sharp) and any other file by its
-type, and a click opens one in the file preview.
+needs to see: `attachment_paths` resolves each from the current directory and
+refuses a missing path, a directory, more than `ATTACH_MOST` (10) files, one
+past `ATTACH_BYTES` (20 MB), and anything that is not a picture or a video.
+`media_kind` decides that from the file's first bytes (PNG, JPEG, GIF, WebP,
+MP4 or MOV, WebM), whatever its name, so a key or a credentials file cannot
+leave the machine as an attachment. `add` copies each file into
+`~/.local/state/twapp/attachments/<session>/<item id>/` (`staging_root`; the
+session part is a digest of its directory) and records the copies, so what
+the user approves is what the agent attached, not a file it kept editing.
+Two files of the same name get `-2`, `-3` and so on. Adding the item again
+with `--attach` replaces the list and the copies; without it, the list stays;
+`--no-attach` clears it. `add` and `remove` prune the copies of items that
+are gone, or closed for 30 days. The window shows the files under the item's
+context, a picture as a thumbnail (read with `read_file_base64`, pixel art
+drawn sharp) and a video by its type, and a click opens one in the file
+preview.
 
 Every write of an asks file (`add`, `update`, `remove`) holds
 `~/.local/state/twapp/asks.lock` while it reads, changes and saves, since the
@@ -429,7 +438,10 @@ in `config.yaml` sets at least one route.
   - the context, cut at 2000 characters;
   - the options numbered as fields, ten per section and at most thirty;
   - an action's command, After and Ref;
-  - the names of the item's attached files, which are in the thread;
+  - the item's attached files by where they stand (`files_line`): in the
+    thread, being uploaded, maybe there (an upload that did not confirm), or
+    not there and to be seen in the twapp window (gone, refused, failed, or
+    the item closed first), so the card never names files the thread lacks;
   - a footer saying how to answer, mentioning the owner.
 
   The card's plain `text`, which notifications show, names the kind, the
@@ -493,17 +505,29 @@ in `config.yaml` sets at least one route.
   answer follows, with who gave it and where: the owner's mention and a link
   to the reply in Slack, the owner in twapp, or the session. A removed item's
   card keeps its title.
-- **Attachments.** While the item is open, each pass uploads the attached
-  files its thread does not have yet, as one reply ("Files for this
-  decision: …") through `slck messages send --thread <ts> --file <path>`,
-  allowed `UPLOAD_TIMEOUT` (180 seconds). The post keeps each file uploaded
-  as `<path>|<size>|<modified>` in `attached`, so a repeated `add` with a
-  changed or new file uploads only that one. A file gone before its upload
-  is logged once and kept as `<path>|missing`. A failed upload (no
-  `files:write` scope, say) never fails the route: the post keeps it in
-  `attach_error`, which `twapp slack status` prints, and the upload is tried
-  again after `ATTACH_RETRY` (10 minutes). One that hung or may have
-  finished is not made again, so a file is never uploaded twice.
+- **Attachments.** While the item is open, each pass first uploads the
+  attached files its thread does not have yet, as one reply ("Files for
+  this decision: …") through `slck messages send --thread <ts> --file
+  <path>`, allowed `UPLOAD_TIMEOUT` (180 seconds), then updates the card, so
+  the card says where they are in the same pass. Before an upload,
+  `uploadable` checks each file again: it must be one of `add`'s copies
+  under `staging_root`, still a picture or a video within the limit, since
+  anything in the session directory can write its asks file. A file it
+  refuses, or one gone before its upload, is logged once and kept as
+  `<path>|refused` or `<path>|missing`. The upload is recorded in
+  `attaching` before the call; a confirmed one moves to `attached` as
+  `<path>|<size>|<modified>`, so a repeated `add` with a changed or new file
+  uploads only that one. One that hung, may have finished, or was under way
+  when the window quit stays in `attaching` and is never made again; the
+  card says it may be in the thread and `twapp slack status` lists it. A
+  failed upload (no `files:write` scope, say) never fails the route: the
+  post keeps it in `attach_error`, which `twapp slack status` prints and
+  which is cleared once nothing is left to upload, and the upload is tried
+  again after `ATTACH_RETRY` (10 minutes).
+
+  Going back to a release without attachments drops `attached` and
+  `attaching` from `state.json` at its next save, since nothing versions the
+  state; upgrading again then uploads each open item's files once more.
 - **Upgrading to cards.** A post from v0.6.226 holds the digest of its
   message text, never a card's, so the first pass after the upgrade edits
   each open post once, into a card. Those posts have no stored title or

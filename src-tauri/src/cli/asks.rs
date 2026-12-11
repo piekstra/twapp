@@ -78,8 +78,9 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// Files the user needs to see to decide or act (a design, a screenshot,
-    /// a preview), as absolute paths: shown in the window and uploaded into
-    /// the item's Slack thread.
+    /// a preview): pictures and videos, as twapp's own copies made when the
+    /// item was added (see `staging_root`). Shown in the window and uploaded
+    /// into the item's Slack thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
     #[serde(default)]
@@ -255,12 +256,121 @@ pub struct Fields {
     pub command: Option<String>,
     pub after: Option<String>,
     pub reference: Option<String>,
-    /// Paths as given; `add` checks them and makes them absolute.
+    /// Files checked by `attachment_paths`; `add` copies them into the
+    /// item's staging directory and records the copies, replacing any it
+    /// had. None keep the item's files.
     pub attachments: Vec<String>,
+    /// Remove the item's files.
+    pub clear_attachments: bool,
 }
 
-/// The files to attach, each an existing file within `ATTACH_BYTES`, as
-/// absolute paths (a relative one from `base`), each once.
+/// What a file is, from its first bytes: only pictures and videos can be
+/// attached, so a credential or a document never leaves the machine as one,
+/// whatever its name.
+pub fn media_kind(path: &Path) -> Result<&'static str, String> {
+    use std::io::Read;
+    let mut head = [0u8; 12];
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let n = file.read(&mut head).map_err(|e| e.to_string())?;
+    let head = &head[..n];
+    let kind = if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "PNG"
+    } else if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        "JPEG"
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        "GIF"
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        "WebP"
+    } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        "MP4 or MOV"
+    } else if head.len() >= 8 && matches!(&head[4..8], b"moov" | b"mdat" | b"wide") {
+        // An older QuickTime movie, which starts with one of these atoms.
+        "MOV"
+    } else if head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        "WebM"
+    } else {
+        return Err("not a picture (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM)".into());
+    };
+    Ok(kind)
+}
+
+/// Where `add` keeps its copies of attached files, one directory per session
+/// and item. The Slack engine uploads only files in here.
+pub fn staging_root() -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join("twapp-tests/attachments"));
+    }
+    let home = dirs::home_dir().ok_or("no home directory to keep attachments in")?;
+    Ok(home.join(".local/state/twapp/attachments"))
+}
+
+/// A session's staging directory.
+fn staging_of(dir: &Path) -> Result<PathBuf, String> {
+    use sha2::Digest;
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let digest: String = sha2::Sha256::digest(key.to_string_lossy().as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect();
+    Ok(staging_root()?.join(digest))
+}
+
+/// Copy the files into the item's staging directory, each under its own
+/// name (another of the same name gets a number), leaving a copy alone when
+/// its bytes are the same so it is not uploaded again, and removing copies
+/// no longer attached. Returns the copies' paths.
+fn stage(dir: &Path, id: &str, sources: &[String]) -> Result<Vec<String>, String> {
+    let into = staging_of(dir)?.join(id);
+    std::fs::create_dir_all(&into).map_err(|e| format!("creating {}: {}", into.display(), e))?;
+    let mut staged: Vec<String> = Vec::new();
+    for source in sources {
+        let name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let mut target = into.join(&name);
+        let mut n = 2;
+        while staged.contains(&target.to_string_lossy().to_string()) {
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((stem, ext)) => (stem.to_string(), format!(".{}", ext)),
+                None => (name.clone(), String::new()),
+            };
+            target = into.join(format!("{}-{}{}", stem, n, ext));
+            n += 1;
+        }
+        let bytes = std::fs::read(source).map_err(|e| format!("cannot attach {}: {}", source, e))?;
+        if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+            super::fsutil::write_atomic(&target, &bytes).map_err(|e| format!("copying {}: {}", source, e))?;
+        }
+        staged.push(target.to_string_lossy().to_string());
+    }
+    if let Ok(entries) = std::fs::read_dir(&into) {
+        for entry in entries.flatten() {
+            if !staged.contains(&entry.path().to_string_lossy().to_string()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    if staged.is_empty() {
+        let _ = std::fs::remove_dir(&into);
+    }
+    Ok(staged)
+}
+
+/// How long the copies of a closed item's files are kept.
+const STAGED_KEEP: chrono::TimeDelta = chrono::TimeDelta::days(30);
+
+/// Remove the copies of items that are gone or closed for `STAGED_KEEP`.
+fn prune_staged(dir: &Path, asks: &[Ask], now: chrono::DateTime<chrono::Utc>) {
+    let Ok(root) = staging_of(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        let keep = asks.iter().find(|a| a.id == id).is_some_and(|a| {
+            a.is_open() || a.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) < STAGED_KEEP)
+        });
+        if !keep {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The files to attach, each an existing picture or video within
+/// `ATTACH_BYTES`, as absolute paths (a relative one from `base`), each once.
 pub fn attachment_paths(paths: &[String], base: &Path) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
     for given in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
@@ -278,6 +388,7 @@ pub fn attachment_paths(paths: &[String], base: &Path) -> Result<Vec<String>, St
                 ATTACH_BYTES / (1024 * 1024)
             ));
         }
+        media_kind(&real).map_err(|why| format!("cannot attach {}: {}; attach a preview (a PNG or GIF) and put a link to the file in --context", given, why))?;
         let real = real.to_string_lossy().to_string();
         if !found.contains(&real) {
             found.push(real);
@@ -328,15 +439,20 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options;
             }
-            if !fields.attachments.is_empty() {
-                existing.attachments = fields.attachments;
+            if fields.clear_attachments {
+                stage(dir, &existing.id, &[])?;
+                existing.attachments = Vec::new();
+            } else if !fields.attachments.is_empty() {
+                existing.attachments = stage(dir, &existing.id, &fields.attachments)?;
             }
             existing.updated_at = Some(now);
             (existing.clone(), false)
         }
         None => {
+            let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+            let attachments = if fields.attachments.is_empty() { Vec::new() } else { stage(dir, &id, &fields.attachments)? };
             let ask = Ask {
-                id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+                id,
                 kind,
                 title,
                 context: fields.context.filter(|c| !c.trim().is_empty()),
@@ -344,7 +460,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
                 reference: fields.reference.filter(|r| !r.trim().is_empty()),
-                attachments: fields.attachments,
+                attachments,
                 status: AskStatus::Open,
                 created_at: now,
                 updated_at: None,
@@ -360,6 +476,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
         }
     };
     save(dir, &asks)?;
+    prune_staged(dir, &asks, chrono::Utc::now());
     Ok((ask, new))
 }
 
@@ -451,7 +568,11 @@ fn remove_locked(dir: &Path, id: &str) -> Result<(), String> {
     asks.retain(|a| !a.id.starts_with(id));
     match before - asks.len() {
         0 => Err(format!("no item {}", id)),
-        1 => save(dir, &asks),
+        1 => {
+            save(dir, &asks)?;
+            prune_staged(dir, &asks, chrono::Utc::now());
+            Ok(())
+        }
         _ => Err(format!("{} matches more than one item", id)),
     }
 }
@@ -479,11 +600,16 @@ pub enum AskCommands {
         /// Ticket, PR or URL it is about
         #[arg(long = "ref")]
         reference: Option<String>,
-        /// A file the user needs to see: a design, a screenshot, a preview
-        /// (decisions and actions; repeat for each, at most 10 of 20 MB).
-        /// Shown in the window and uploaded into the item's Slack thread.
+        /// A picture or video the user needs to see: a design, a screenshot,
+        /// a preview (decisions and actions; repeat for each, at most 10 of
+        /// 20 MB). twapp keeps a copy, shows it in the window and uploads it
+        /// into the item's Slack thread. Adding the item again with --attach
+        /// replaces its files; without it, they stay.
         #[arg(long = "attach")]
         attachments: Vec<String>,
+        /// Remove the item's files (when adding it again)
+        #[arg(long, conflicts_with = "attachments")]
+        no_attach: bool,
         #[arg(long)]
         dir: Option<String>,
     },
@@ -529,7 +655,9 @@ pub enum AskCommands {
     /// Wait until it is answered, done or dropped (in the window, in Slack or
     /// by the agent), then print what happened and exit. Run it in the
     /// background: its exit brings the answer into the session even while
-    /// the session works, and the window then does not send it again.
+    /// the session works, and the window then does not send it again. Exits
+    /// 1 on its timeout, when the item is removed, or when its session has
+    /// ended (the window then sends the answer).
     Wait {
         id: String,
         /// Give up after this many minutes (exits 1; the item stays open)
@@ -574,19 +702,19 @@ fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, dir } => {
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
             if kind != AskKind::Action && (command.is_some() || after.is_some()) {
                 return Err("--command and --after are for actions".into());
             }
-            if kind == AskKind::Followup && !attachments.is_empty() {
+            if kind == AskKind::Followup && (!attachments.is_empty() || no_attach) {
                 return Err("--attach is for decisions and actions".into());
             }
             let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach })?;
             super::hub_link::notify_changed();
             println!("{}", ask.id);
             if !new {
@@ -862,11 +990,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
     #[test]
-    fn attachments_are_existing_files_within_the_limits_kept_by_absolute_path() {
+    fn attachments_are_pictures_or_videos_within_the_limits_and_twapp_keeps_copies() {
         let d = dir();
         std::fs::write(d.join("mardi-gras.gif"), b"GIF89a").unwrap();
-        std::fs::write(d.join("alt.png"), b"png").unwrap();
+        std::fs::write(d.join("alt.png"), PNG).unwrap();
+        std::fs::write(d.join("id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----").unwrap();
+        std::fs::write(d.join("renamed.png"), "a token, renamed").unwrap();
         std::fs::create_dir(d.join("folder")).unwrap();
         let real = d.canonicalize().unwrap();
         let given = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -874,25 +1006,67 @@ mod tests {
         assert_eq!(found, vec![real.join("mardi-gras.gif").to_string_lossy().to_string(), real.join("alt.png").to_string_lossy().to_string()], "relative to the base, each once");
         assert!(attachment_paths(&given(&["gone.png"]), &d).unwrap_err().starts_with("cannot attach gone.png: "));
         assert_eq!(attachment_paths(&given(&["folder"]), &d).unwrap_err(), "cannot attach folder: not a file");
+        for secret in ["id_ed25519", "renamed.png"] {
+            let err = attachment_paths(&given(&[secret]), &d).unwrap_err();
+            assert!(err.contains("not a picture (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM)"), "{}", err);
+        }
         let big = std::fs::File::create(d.join("big.mov")).unwrap();
         big.set_len(ATTACH_BYTES + 1).unwrap();
         assert!(attachment_paths(&given(&["big.mov"]), &d).unwrap_err().contains("21 MB, past the 20 MB limit; attach a preview"));
         let many: Vec<String> = (0..=ATTACH_MOST).map(|i| {
             let name = format!("f{}.png", i);
-            std::fs::write(d.join(&name), b"png").unwrap();
+            std::fs::write(d.join(&name), PNG).unwrap();
             name
         }).collect();
         assert_eq!(attachment_paths(&many, &d).unwrap_err(), "at most 10 files can be attached to one item (11 given)");
 
-        // Added again with the same title: new files replace the list, none keeps it.
+        // The item gets copies in its own staging directory; a later change
+        // to the original does not reach Slack until it is attached again.
         let first = Fields { attachments: found.clone(), ..Default::default() };
         let (ask, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", first).unwrap();
-        assert_eq!(ask.attachments.len(), 2);
+        let staged = staging_of(&d).unwrap().join(&ask.id);
+        let copies = vec![staged.join("mardi-gras.gif").to_string_lossy().to_string(), staged.join("alt.png").to_string_lossy().to_string()];
+        assert_eq!(ask.attachments, copies);
+        assert_eq!(std::fs::read(&copies[1]).unwrap(), PNG);
+        std::fs::write(d.join("alt.png"), [PNG, b"redrawn"].concat()).unwrap();
+        assert_eq!(std::fs::read(&copies[1]).unwrap(), PNG, "a copy, not the file the session keeps editing");
+
+        // Added again with the same title: new files replace the list (and
+        // the copies), none keeps it, --no-attach clears it.
         let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", Fields::default()).unwrap();
-        assert_eq!(again.attachments, found);
+        assert_eq!(again.attachments, copies);
         let one = Fields { attachments: found[..1].to_vec(), ..Default::default() };
         let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", one).unwrap();
-        assert_eq!(again.attachments, found[..1].to_vec());
+        assert_eq!(again.attachments, copies[..1].to_vec());
+        assert!(!Path::new(&copies[1]).exists(), "the copy no longer attached is removed");
+        let clear = Fields { clear_attachments: true, ..Default::default() };
+        let (again, _) = add(&d, AskKind::Decision, "Approve the Mardi Gras art?", clear).unwrap();
+        assert!(again.attachments.is_empty() && !staged.exists());
+
+        // Two files of the same name both keep theirs.
+        std::fs::create_dir(d.join("v2")).unwrap();
+        std::fs::write(d.join("v2/alt.png"), [PNG, b"v2"].concat()).unwrap();
+        let both = attachment_paths(&given(&["alt.png", "v2/alt.png"]), &d).unwrap();
+        let (two, _) = add(&d, AskKind::Action, "Pick the alt art", Fields { attachments: both, ..Default::default() }).unwrap();
+        let names: Vec<String> = two.attachments.iter().map(|p| Path::new(p).file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, vec!["alt.png", "alt-2.png"]);
+
+        // Copies go with the item: at once when it is removed, 30 days
+        // after it closed otherwise.
+        remove(&d, &two.id).unwrap();
+        assert!(!staging_of(&d).unwrap().join(&two.id).exists());
+        let (kept, _) = add(&d, AskKind::Action, "Check the poster", Fields { attachments: found[..1].to_vec(), ..Default::default() }).unwrap();
+        update(&d, &kept.id, |a| {
+            a.close(AskStatus::Done, None, "window");
+            Ok(())
+        })
+        .unwrap();
+        let asks = load(&d);
+        prune_staged(&d, &asks, chrono::Utc::now() + chrono::TimeDelta::days(29));
+        assert!(staging_of(&d).unwrap().join(&kept.id).exists());
+        prune_staged(&d, &asks, chrono::Utc::now() + chrono::TimeDelta::days(31));
+        assert!(!staging_of(&d).unwrap().join(&kept.id).exists());
+        let _ = std::fs::remove_dir_all(staging_of(&d).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 
