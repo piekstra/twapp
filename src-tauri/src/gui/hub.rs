@@ -213,6 +213,9 @@ pub struct SessionView {
     /// The key of the session whose agent started this one, which the list
     /// shows it under.
     pub started_by: Option<String>,
+    /// The Slack route its decisions and actions go to: "Workspace
+    /// #channel", or "none". Unset while no `slack_asks` route is set.
+    pub slack: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -463,6 +466,9 @@ struct HubSession {
     /// Memory and CPU of every process under the session's live terminals,
     /// main or not, as of the last refresh. `None` when none is live.
     resources: Option<Resources>,
+    /// The Slack route its decisions and actions go to ("Workspace
+    /// #channel", or "none"), while `slack_asks` routes are set.
+    slack: Option<String>,
 }
 
 impl HubSession {
@@ -489,6 +495,7 @@ impl HubSession {
             launch_kind: None,
             context_check: None,
             resources: None,
+            slack: None,
         }
     }
 
@@ -591,6 +598,7 @@ impl HubSession {
             epic: linked.and_then(|t| t.epic),
             forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
             started_by: data.as_ref().and_then(|d| d.started_by.clone()),
+            slack: self.slack.clone(),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
             archive_note: crate::cli::archive::load(Path::new(&self.key)).map(|a| a.note.unwrap_or_default()),
@@ -879,6 +887,8 @@ impl Hub {
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
         std::thread::spawn(move || super::watch::watch_loop(watcher));
+        let slack = Arc::clone(&hub);
+        std::thread::spawn(move || super::slack::slack_loop(slack));
         let pulls = Arc::clone(&hub);
         std::thread::spawn(move || super::pulls::pull_loop(pulls));
         let journal = Arc::clone(&hub);
@@ -1167,6 +1177,43 @@ impl Hub {
             .filter(|s| s.lane.lane != Lane::Parked)
             .map(|s| s.key.clone())
             .collect()
+    }
+
+    /// The effort a session is in.
+    pub fn effort_of(&self, key: &str) -> Option<String> {
+        self.inner.lock().sessions.iter().find(|s| s.key == key).and_then(|s| s.effort.as_ref().map(|e| e.name.clone()))
+    }
+
+    /// Record each session's Slack route, as `cli::slack` found it; a
+    /// session left out has none shown. Tells the frontend when one changed.
+    pub fn set_slack_routes(&self, routes: &HashMap<String, String>) {
+        let changed = {
+            let mut inner = self.inner.lock();
+            let mut changed = false;
+            for session in inner.sessions.iter_mut() {
+                let route = routes.get(&session.key).cloned();
+                if session.slack != route {
+                    session.slack = route;
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.emit_changed();
+        }
+    }
+
+    /// Whether a session's agent waits for input with nothing typed in it, so
+    /// a message submitted now starts its next turn. Unlike
+    /// `idle_out_of_view`, the session in view and parked ones count: an
+    /// answer the user gave elsewhere is wanted there too.
+    pub fn waits_for_input(&self, key: &str) -> bool {
+        self.inner
+            .lock()
+            .sessions
+            .iter()
+            .any(|s| s.key == key && s.status.state == State::YourTurn && s.main_running() && !s.draft)
     }
 
     /// Paste a blocker's update into its session's main tab, as the panel's

@@ -478,6 +478,13 @@ export default function SessionPanel({
         </datalist>
       </div>
 
+      {session.slack && (
+        <div className="panel-effort panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
+          <span className="eyebrow">Slack</span>
+          <span className={`panel-slack-value${session.slack === "none" ? " empty" : ""}`} title={session.slack === "none" ? "No route matches this session" : session.slack}>{session.slack === "none" ? "None" : session.slack}</span>
+        </div>
+      )}
+
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">
           <Chevron open={summaryOpen} />

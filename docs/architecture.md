@@ -358,6 +358,57 @@ started for it; the detail goes in `--context`.
 - **Journal.** A day's facts include the items raised or closed that day,
   with decisions' answers, and decisions still open when it ended.
 
+## Decisions and actions in Slack
+
+`cli/slack.rs` posts decisions and actions to Slack and takes their answers
+from there, run by `gui/slack.rs` every 20 seconds while `slack_asks.routes`
+in `config.yaml` sets at least one route.
+
+- **Routes.** Each route names a `slck` profile (which picks the
+  workspace), a channel id and its owner's user id, and matches sessions by
+  effort, repository, directory or name patterns (`*` matches anything,
+  case-insensitive; a repository pattern without `/` matches the name alone).
+  `route_for` takes the first route that matches, else the `default: true`
+  route, else none. Repositories come from the git config of the session
+  directory and of each directory directly inside it (a worktree's `.git`
+  file is followed), read again every ten minutes. The window keeps each
+  session's route label (`SessionView.slack`) for the panel and `twapp
+  status`; `twapp slack route` computes the same from the CLI.
+- **Posting.** A decision or action is posted once, to its session's route,
+  when it is open and was raised after the route first appeared (each route
+  keeps its own start in the state file, and a change to its profile,
+  channel or owner starts it again). The message names the session, the
+  title, the context (cut at 2000 characters), the options numbered, an
+  action's command and condition, and how to answer, mentioning the owner.
+  Agent text is escaped (`&`, `<`, `>`), so it cannot mention anyone or form
+  a link.
+- **Answers.** A post's thread is read every minute for a day, then every
+  five minutes, from the newest reply already seen. Only a reply whose user
+  id is the owner of the route the item was posted on counts, read with that
+  route's profile in its channel; others are logged to `slack-asks.log`. The
+  owner's first reply answers a decision (a number or an option's words pick
+  that option); "done" or a check mark reaction finishes an action. The
+  answer is recorded with `closed_by: slack` and `source: slack:<user id>
+  <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
+  (which quotes the source) is pasted and submitted into the session once
+  `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
+  nothing is typed. The session in view and parked sessions count. A post
+  whose route was removed or changed is not read again.
+- **Closing.** Each pass compares the text a post should show with the
+  SHA-256 of what it shows: an item changed by a repeated `add` updates the
+  message, and one answered, done, dropped or removed in the window or the
+  session replaces it with how and where it ended.
+- **Failures.** Every call is `slck --profile <profile>` with a 30-second
+  limit, one second apart. A call past the limit may be waiting on a
+  keychain prompt with nobody there, so that route's calls stop at once;
+  three failures in a row stop them too, with five minutes between tries
+  before that. Other routes carry on. `twapp slack resume [--route]` or a
+  change to the route clears the stop.
+- **State.** `~/.local/state/twapp/slack-asks.json` holds each route's
+  settings, start and last error, and each post's route, message ts and
+  permalink, the newest reply seen, and an answer waiting for its session.
+  Closed posts are dropped after 30 days.
+
 ## History of deleted sessions
 
 A session's yak log, asks, blockers and notes are the record the Yaks report

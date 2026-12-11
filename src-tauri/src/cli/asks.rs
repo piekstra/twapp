@@ -80,9 +80,14 @@ pub struct Ask {
     /// A decision's answer, or a note on how an action or follow-up ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
-    /// Who closed it: `user` (the window) or `agent` (the CLI).
+    /// Who closed it: `user` (the window), `agent` (the CLI) or `slack`
+    /// (the user's reply or reaction in Slack).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by: Option<String>,
+    /// Where an answer given outside the window came from: for Slack,
+    /// `slack:<user id> <permalink of the reply>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Ask {
@@ -95,17 +100,21 @@ impl Ask {
         self.closed_at = Some(chrono::Utc::now().to_rfc3339());
         self.answer = answer.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
         self.closed_by = Some(by.to_string());
+        self.source = None;
     }
 
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
+        let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         match (self.kind, self.status) {
             (AskKind::Decision, _) => format!(
-                "Decision on: {}\nMy answer: {}\n\n(Recorded with `twapp decision`; carry on with it.)",
+                "Decision on: {}\nMy answer: {}\n\n({}recorded with `twapp decision`; carry on with it.)",
                 self.title,
-                self.answer.as_deref().unwrap_or("")
+                self.answer.as_deref().unwrap_or(""),
+                from
             ),
+            (AskKind::Action, _) if self.source.is_some() => format!("Done: {}\n\n({}recorded with `twapp action`.)", self.title, from),
             (AskKind::Action, _) => format!("Done: {}", self.title),
             (AskKind::Followup, AskStatus::Dropped) => format!("Dropped the follow-up: {}", self.title),
             (AskKind::Followup, _) => format!("Done: {}", self.title),
@@ -218,6 +227,7 @@ pub fn add(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(As
                 closed_at: None,
                 answer: None,
                 closed_by: None,
+                source: None,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -344,6 +354,9 @@ fn print_ask(a: &Ask) {
     if let Some(answer) = &a.answer {
         println!("          {}: {}", if a.kind == AskKind::Decision { "answer" } else { "note" }, answer);
     }
+    if let Some(source) = &a.source {
+        println!("          from: {}", source);
+    }
 }
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
@@ -374,7 +387,14 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             } else if asks.is_empty() {
                 println!("No {}s{}.", kind.noun(), if all { "" } else { " open" });
             } else {
-                asks.iter().for_each(print_ask);
+                let dir = resolve_dir(dir.as_deref());
+                let in_slack = super::slack::permalinks(&crate::gui::hub::session_key(&dir.to_string_lossy()));
+                for ask in &asks {
+                    print_ask(ask);
+                    if let Some(link) = in_slack.get(&ask.id) {
+                        println!("          in Slack: {}", link);
+                    }
+                }
             }
             Ok(())
         }

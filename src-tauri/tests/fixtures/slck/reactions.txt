@@ -1,0 +1,4 @@
+REACTION | COUNT | USER_ID | USER
+eyes | 1 | U0OTHER001 | Someone else
+white_check_mark | 2 | U0OWNER001 | Owner Name
+white_check_mark | 2 | - | +1 more

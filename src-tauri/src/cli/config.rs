@@ -199,6 +199,115 @@ pub fn get_wake_sessions() -> bool {
         .unwrap_or(true)
 }
 
+/// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
+/// and channel the decisions and actions of the sessions it matches go to,
+/// and the one person whose replies there answer them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SlackRoute {
+    pub name: String,
+    /// The workspace's name, as sessions are shown it. The `slck` profile is
+    /// what picks the workspace.
+    pub workspace: String,
+    /// The `slck` profile whose bot token posts and reads.
+    pub profile: String,
+    /// The channel id.
+    pub channel: String,
+    /// The channel's name, as sessions are shown it.
+    pub channel_name: Option<String>,
+    /// The Slack user id, in that workspace, of the one person whose replies
+    /// count.
+    pub owner: String,
+    /// Catches every session no other route matches.
+    pub default: bool,
+    /// Patterns for the session's effort, repositories (`owner/repo`, or
+    /// `repo` for the name alone), directory and name; `*` matches anything.
+    pub efforts: Vec<String>,
+    pub repos: Vec<String>,
+    pub directories: Vec<String>,
+    pub names: Vec<String>,
+}
+
+impl SlackRoute {
+    /// "Workspace #channel".
+    pub fn label(&self) -> String {
+        format!("{} #{}", self.workspace, self.channel_name.as_deref().unwrap_or(&self.channel))
+    }
+
+    /// The settings a post was made under: one changed means another route.
+    pub fn settings(&self) -> String {
+        format!("{} {} {}", self.profile, self.channel, self.owner)
+    }
+}
+
+/// The routes of `slack_asks:` in `config.yaml`, in order. None when the
+/// section is missing or turned off with `enabled: false`.
+pub fn get_slack_routes() -> Vec<SlackRoute> {
+    let Ok(content) = std::fs::read_to_string(config_file()) else {
+        return Vec::new();
+    };
+    serde_yaml::from_str::<serde_yaml::Value>(&content).map(|y| parse_slack_routes(&y)).unwrap_or_default()
+}
+
+/// Routes missing a name, profile, channel or owner, turned off with
+/// `enabled: false`, or named twice are left out; so is every default after
+/// the first.
+fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
+    let Some(section) = yaml.get("slack_asks") else {
+        return Vec::new();
+    };
+    if section.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+        return Vec::new();
+    }
+    let Some(list) = section.get("routes").and_then(|v| v.as_sequence()) else {
+        return Vec::new();
+    };
+    let mut routes: Vec<SlackRoute> = Vec::new();
+    for entry in list {
+        if entry.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        let field = |name: &str| {
+            entry
+                .get(name)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let patterns = |name: &str| -> Vec<String> {
+            match entry.get(name) {
+                Some(serde_yaml::Value::String(one)) => vec![one.trim().to_string()],
+                Some(serde_yaml::Value::Sequence(list)) => list.iter().filter_map(|v| v.as_str()).map(|v| v.trim().to_string()).collect(),
+                _ => Vec::new(),
+            }
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect()
+        };
+        let (Some(name), Some(profile), Some(channel), Some(owner)) = (field("name"), field("profile"), field("channel"), field("owner")) else {
+            continue;
+        };
+        if routes.iter().any(|r| r.name == name) {
+            continue;
+        }
+        let default = entry.get("default").and_then(|v| v.as_bool()) == Some(true) && !routes.iter().any(|r| r.default);
+        routes.push(SlackRoute {
+            workspace: field("workspace").unwrap_or_else(|| name.clone()),
+            name,
+            profile,
+            channel,
+            channel_name: field("channel_name").map(|c| c.trim_start_matches('#').to_string()),
+            owner,
+            default,
+            efforts: patterns("efforts"),
+            repos: patterns("repos"),
+            directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
+            names: patterns("names"),
+        });
+    }
+    routes
+}
+
 /// A chat channel the user shares with other people's agents, from the
 /// `relays:` list in `config.yaml`. One session, the relay, reads and posts
 /// in it for every session; see the twapp skill.
@@ -579,6 +688,42 @@ mod update_tests {
         assert!(parse_for_update(path, "work_directory: ~/Dev\ntheme: [broken").is_err());
         assert!(parse_for_update(path, "   \n").unwrap().is_mapping());
         assert!(parse_for_update(path, "theme: dark\n").unwrap().is_mapping());
+    }
+}
+
+#[cfg(test)]
+mod slack_routes_tests {
+    use super::parse_slack_routes;
+
+    fn parse(text: &str) -> Vec<super::SlackRoute> {
+        parse_slack_routes(&serde_yaml::from_str(text).unwrap())
+    }
+
+    #[test]
+    fn reads_each_route_with_its_patterns() {
+        let routes = parse(
+            "slack_asks:\n  routes:\n    - name: studio\n      workspace: Studio\n      profile: studio\n      channel: C0123\n      channel_name: '#decisions'\n      owner: U0456\n      repos: [owner/app, tool-cli]\n      efforts: Studio*\n      directories: ['~/Dev/studio*']\n    - name: personal\n      default: true\n      profile: me\n      channel: C0789\n      owner: U0999\n",
+        );
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].label(), "Studio #decisions");
+        assert_eq!(routes[0].repos, vec!["owner/app", "tool-cli"]);
+        assert_eq!(routes[0].efforts, vec!["Studio*"]);
+        assert!(routes[0].directories[0].ends_with("/Dev/studio*") && !routes[0].directories[0].starts_with('~'));
+        assert!(!routes[0].default && routes[1].default);
+        assert_eq!(routes[1].label(), "personal #C0789");
+    }
+
+    #[test]
+    fn leaves_out_routes_that_are_off_incomplete_or_repeated() {
+        let route = "      profile: p\n      channel: C1\n      owner: U1\n";
+        let text = format!(
+            "slack_asks:\n  routes:\n    - name: a\n      default: true\n{r}    - name: a\n{r}    - name: b\n      default: true\n{r}    - name: c\n      enabled: false\n{r}    - name: d\n      profile: p\n      channel: C1\n",
+            r = route
+        );
+        let routes = parse(&text);
+        assert_eq!(routes.iter().map(|r| (r.name.as_str(), r.default)).collect::<Vec<_>>(), vec![("a", true), ("b", false)]);
+        assert!(parse(&format!("slack_asks:\n  enabled: false\n  routes:\n    - name: a\n{}", route)).is_empty());
+        assert!(parse("theme: dark\n").is_empty());
     }
 }
 

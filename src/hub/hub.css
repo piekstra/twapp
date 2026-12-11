@@ -3575,6 +3575,23 @@ kbd {
   color: var(--text-3);
 }
 
+.panel-slack {
+  margin-top: -6px;
+}
+
+.panel-slack-value {
+  font: 500 12px var(--font-ui);
+  color: var(--text-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-slack-value.empty {
+  color: var(--text-3);
+}
+
 .panel-effort-input {
   flex: 1;
   font: 12px var(--font-ui);

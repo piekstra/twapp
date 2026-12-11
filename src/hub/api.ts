@@ -194,6 +194,8 @@ export interface SessionView {
   ticket?: { title: string; status: string; url?: string | null } | null;
   /** The effort the user put the session in, or one "Find related" found. */
   effort?: { name: string; source: "user" | "auto" } | null;
+  /** The Slack route its decisions and actions go to ("Workspace #channel", or "none"); unset while config.yaml sets no slack_asks routes. */
+  slack?: string | null;
   epic?: string | null;
   /** The session id this one was forked from. */
   forked_from?: string | null;
