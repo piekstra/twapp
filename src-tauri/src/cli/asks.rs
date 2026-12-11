@@ -9,11 +9,14 @@
 //!
 //! Agents record them with `twapp decision|action|followup`; the window lists
 //! them per session and across sessions, and sends an answer back to the
-//! session for the user to submit. They live in `.twapp-asks.json`.
+//! session for the user to submit. `wait`, run in the background, gives the
+//! session the outcome as soon as it is recorded, wherever it was given,
+//! while the session works on. They live in `.twapp-asks.json`.
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = ".twapp-asks.json";
 const TITLE_CHARS: usize = 300;
@@ -88,6 +91,14 @@ pub struct Ask {
     /// `slack:<user id> <permalink of the reply>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// When a `wait` started waiting on it, so an answer given in Slack is
+    /// left to that wait for a moment before the window sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_at: Option<String>,
+    /// When a `wait` gave the session the outcome, so the window does not
+    /// send it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<String>,
 }
 
 impl Ask {
@@ -101,13 +112,17 @@ impl Ask {
         self.answer = answer.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
         self.closed_by = Some(by.to_string());
         self.source = None;
+        self.delivered_at = None;
     }
 
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
+        let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
         match (self.kind, self.status) {
+            (AskKind::Decision, AskStatus::Dropped) => format!("Dropped the decision: {}{}", self.title, note),
+            (AskKind::Action, AskStatus::Dropped) => format!("Dropped the action: {}{}", self.title, note),
             (AskKind::Decision, _) => format!(
                 "Decision on: {}\nMy answer: {}\n\n({}recorded with `twapp decision`; carry on with it.)",
                 self.title,
@@ -228,6 +243,8 @@ pub fn add(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<(As
                 answer: None,
                 closed_by: None,
                 source: None,
+                waited_at: None,
+                delivered_at: None,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -250,6 +267,41 @@ pub fn update(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(), 
     let updated = asks[index].clone();
     save(dir, &asks)?;
     Ok(updated)
+}
+
+/// How often `wait` rereads the asks file: a local read, so a short one.
+const WAIT_POLL: Duration = Duration::from_secs(2);
+
+/// Block until the item is answered, done or dropped, wherever that
+/// happens (the window, Slack, the agent), and return the text the session
+/// would be sent. Marks it delivered, so the window does not send it again.
+pub fn wait(dir: &Path, id: &str, timeout: Option<Duration>) -> Result<String, String> {
+    wait_every(dir, id, timeout, WAIT_POLL)
+}
+
+fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration) -> Result<String, String> {
+    let started = Instant::now();
+    let ask = update(dir, id, |a| {
+        a.waited_at = Some(chrono::Utc::now().to_rfc3339());
+        Ok(())
+    })?;
+    loop {
+        let now = load_for_update(dir)?
+            .into_iter()
+            .find(|a| a.id == ask.id)
+            .ok_or_else(|| format!("{} {} was removed", ask.kind.noun(), ask.id))?;
+        if !now.is_open() {
+            update(dir, &now.id, |a| {
+                a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+                Ok(())
+            })?;
+            return Ok(now.message());
+        }
+        if timeout.is_some_and(|t| started.elapsed() >= t) {
+            return Err(format!("still open: {} {} \"{}\"", now.kind.noun(), now.id, now.title));
+        }
+        std::thread::sleep(every);
+    }
 }
 
 pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
@@ -328,6 +380,18 @@ pub enum AskCommands {
         #[arg(long)]
         dir: Option<String>,
     },
+    /// Wait until it is answered, done or dropped (in the window, in Slack or
+    /// by the agent), then print what happened and exit. Run it in the
+    /// background: its exit brings the answer into the session even while
+    /// the session works, and the window then does not send it again.
+    Wait {
+        id: String,
+        /// Give up after this many minutes (exits 1; the item stays open)
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        dir: Option<String>,
+    },
 }
 
 fn resolve_dir(dir: Option<&str>) -> PathBuf {
@@ -374,6 +438,13 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             println!("{}", ask.id);
             if !new {
                 eprintln!("Updated the open {} with the same title.", kind.noun());
+            } else if kind != AskKind::Followup {
+                eprintln!(
+                    "When your work waits on it, run `twapp {} wait {}` in the background: it exits with the {} once the user gives it, in the window or in Slack.",
+                    kind_command(kind),
+                    ask.id,
+                    if kind == AskKind::Decision { "answer" } else { "outcome" }
+                );
             }
             Ok(())
         }
@@ -416,6 +487,11 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             super::hub_link::notify_changed();
             Ok(())
         }
+        AskCommands::Wait { id, timeout, dir } => {
+            let text = wait(&resolve_dir(dir.as_deref()), &id, timeout.map(|m| Duration::from_secs(m * 60)))?;
+            println!("{}", text);
+            Ok(())
+        }
     })();
     match result {
         Ok(()) => 0,
@@ -423,6 +499,14 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             eprintln!("Error: {}", e);
             1
         }
+    }
+}
+
+fn kind_command(kind: AskKind) -> &'static str {
+    match kind {
+        AskKind::Decision => "decision",
+        AskKind::Action => "action",
+        AskKind::Followup => "followup",
     }
 }
 
@@ -469,6 +553,61 @@ mod tests {
         assert_ne!(reopened.id, first.id);
         assert_eq!(open_asks(&d).len(), 2);
         assert!(load(&d).iter().find(|a| a.id == first.id).unwrap().message().contains("My answer: Yes"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wait_returns_the_answer_given_elsewhere_and_marks_it_delivered() {
+        let d = dir();
+        let fields = Fields { options: vec!["Go now".into(), "Later".into()], ..Default::default() };
+        let (ask, _) = add(&d, AskKind::Decision, "Move the tools to the new certificate?", fields).unwrap();
+        let (dir2, id) = (d.clone(), ask.id.clone());
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            update(&dir2, &id, |a| {
+                a.close(AskStatus::Done, Some("Go now"), "slack");
+                a.source = Some("slack:U0OWNER001 https://example.slack.com/archives/C0TEST0001/p1".into());
+                Ok(())
+            })
+            .unwrap();
+        });
+        let text = wait_every(&d, &ask.id[..4], Some(Duration::from_secs(10)), Duration::from_millis(20)).unwrap();
+        answer.join().unwrap();
+        assert_eq!(
+            text,
+            "Decision on: Move the tools to the new certificate?\nMy answer: Go now\n\n(From slack:U0OWNER001 https://example.slack.com/archives/C0TEST0001/p1; recorded with `twapp decision`; carry on with it.)"
+        );
+        let after = load(&d).into_iter().find(|a| a.id == ask.id).unwrap();
+        assert!(after.waited_at.is_some() && after.delivered_at.is_some());
+
+        // Closed before the wait starts: it returns at once.
+        let (done, _) = add(&d, AskKind::Action, "Install the build", Fields::default()).unwrap();
+        update(&d, &done.id, |a| {
+            a.close(AskStatus::Dropped, Some("not needed"), "user");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(wait_every(&d, &done.id, None, Duration::from_millis(20)).unwrap(), "Dropped the action: Install the build\nNote: not needed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wait_gives_up_after_its_timeout_or_when_the_item_goes() {
+        let d = dir();
+        let (ask, _) = add(&d, AskKind::Decision, "Which font?", Fields::default()).unwrap();
+        let err = wait_every(&d, &ask.id, Some(Duration::from_millis(50)), Duration::from_millis(10)).unwrap_err();
+        assert!(err.starts_with("still open: decision"), "{}", err);
+        assert!(load(&d)[0].is_open() && load(&d)[0].delivered_at.is_none());
+
+        let (dir2, id) = (d.clone(), ask.id.clone());
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            remove(&dir2, &id).unwrap();
+        });
+        let err = wait_every(&d, &ask.id, Some(Duration::from_secs(10)), Duration::from_millis(20)).unwrap_err();
+        gone.join().unwrap();
+        assert!(err.ends_with("was removed"), "{}", err);
+        assert_eq!(wait_every(&d, "nothing", None, Duration::from_millis(10)).unwrap_err(), "no item nothing");
         let _ = std::fs::remove_dir_all(&d);
     }
 

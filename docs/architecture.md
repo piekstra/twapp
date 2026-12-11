@@ -339,6 +339,14 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
+`twapp decision|action|followup wait <id>` marks the item `waited_at`, rereads
+the file every two seconds, and once the item is closed (answered, done or
+dropped, by anyone) marks it `delivered_at` and prints `Ask::message`. An
+agent runs it in the background, so its exit brings the outcome into a
+session that is still working; the window pastes only into a session whose
+turn has ended. The add command says so on stderr for a new decision or
+action.
+
 - **Window.** The panel's For you line counts a session's open items and
   opens them in the session details dialog; the
   rail shows a one-line count (a single decision by its question); the
@@ -419,7 +427,11 @@ in `config.yaml` sets at least one route.
   <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
-  nothing is typed. The session in view and parked sessions count. A post
+  nothing is typed. The session in view and parked sessions count. An
+  answer the session's `wait` took (`delivered_at`) is not sent; one whose
+  item a `wait` started on (`waited_at`) is left to it for `WAIT_FIRST` (10
+  seconds) after it was recorded, then sent as usual, since the wait may
+  have ended. A post
   whose route was removed or changed is not read again.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>

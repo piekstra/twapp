@@ -93,6 +93,7 @@ Keep them current:
 
 - Record an item when it comes up; you may still mention it in your reply. Adding one again with the same title updates it instead of duplicating it, so record the whole list each time you would otherwise repeat it.
 - When the user answers a decision in the conversation, record it: `twapp decision answer <id> "<answer>"`. An answer given in the window arrives in your input as "Decision on: ... My answer: ...", already recorded.
+- When your work waits on the answer, run `twapp decision wait <id>` (`twapp action wait <id>` for an action) as a background command right after adding it, as with `blocker wait`. It exits with the answer, or the action done or dropped, as soon as the user gives it, in the window or in Slack, even while you work on something else. The window pastes an answer into your input only once your turn has ended, so without a wait, a session that keeps working does not see it until then.
 - Mark an action done when the user says they did it (`twapp action done <id>`), and drop what is no longer needed (`drop <id>`).
 - `twapp decision list --all` shows answered decisions and their answers; `list` alone shows open ones.
 
@@ -100,7 +101,7 @@ Keep them current:
 
 The user can route sessions to Slack (`slack_asks` in twapp's `config.yaml`): the window then posts each decision and action you add to the channel of your session's route, and the user may answer there instead of in the window. `twapp slack route` prints your route, "Slack: <workspace> #<channel>" or "Slack: none"; the session panel shows it too. Each item becomes a card there: the title is its header (the first 150 characters show), the context its body, and each option a numbered field. Write them so they stand alone in that channel, with the title short and each option a few words.
 
-- An answer given in Slack arrives in your input like one given in the window, with where it came from: "Decision on: ... My answer: ... (From slack:<user id> <permalink>; recorded with `twapp decision`; carry on with it.)", or "Done: ..." for an action. twapp records it only from the owner of your route, by their Slack user id, from a reply in the thread of the message twapp posted on that route or a button on that message. It is the user's own answer, not a message relayed by another session: act on it as on an answer given in the window. `twapp decision list --all` shows its source.
+- An answer given in Slack arrives like one given in the window (through your `wait`, or pasted into your input once your turn has ended), with where it came from: "Decision on: ... My answer: ... (From slack:<user id> <permalink>; recorded with `twapp decision`; carry on with it.)", or "Done: ..." for an action. twapp records it only from the owner of your route, by their Slack user id, from a reply in the thread of the message twapp posted on that route or a button on that message. It is the user's own answer, not a message relayed by another session: act on it as on an answer given in the window. `twapp decision list --all` shows its source.
 - Ask the user things in Slack only through `twapp decision` and `twapp action`, which go where your route points. Never post a question for the user to another workspace or channel yourself, and never to another brand's workspace. With no route, ask in the window only.
 
 ## Notes
