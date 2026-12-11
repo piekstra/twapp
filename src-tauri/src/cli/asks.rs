@@ -575,10 +575,18 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             } else if let Ok(own) = staging_dir(dir, &existing.id) {
                 // The session moved since its files were attached: its copies
                 // are where the old directory's were, which the engine does
-                // not upload from. Take them over.
+                // not upload from. Take over those still there. Only an
+                // explicit --attach fails an add on a file: a copy gone since
+                // stays named, for the window and the engine to show as gone.
                 let outside: Vec<&String> = existing.attachments.iter().filter(|p| !Path::new(p).starts_with(&own)).collect();
                 if !outside.is_empty() && outside.iter().all(|p| moved_copy(p, &existing.id)) {
-                    existing.attachments = stage(dir, &existing.id, &existing.attachments.clone())?;
+                    let (present, gone): (Vec<String>, Vec<String>) = existing.attachments.iter().cloned().partition(|p| Path::new(p).is_file());
+                    if !present.is_empty() {
+                        if let Ok(mut taken) = stage(dir, &existing.id, &present) {
+                            taken.extend(gone);
+                            existing.attachments = taken;
+                        }
+                    }
                 }
             }
             existing.updated_at = Some(now);
@@ -1280,6 +1288,20 @@ mod tests {
         let kept = kept_copies(std::slice::from_ref(&after), now + chrono::TimeDelta::days(31));
         assert_eq!(prune_sessions(both(), &kept, now + chrono::TimeDelta::days(31)), 1, "the old copies go once nothing names them");
         assert!(!old.exists() && Path::new(&again.attachments[0]).exists());
+
+        // A moved session whose old copies are gone: adding the item again
+        // still updates it, and the copies stay named, as gone.
+        let lost = dir();
+        let (old_item, _) = add(&lost, AskKind::Decision, "Approve the sticker?", Fields { attachments: source.clone(), ..Default::default() }).unwrap();
+        let lost_staged = staging_of(&lost).unwrap();
+        std::fs::remove_file(&old_item.attachments[0]).unwrap();
+        let lost_moved = lost.with_file_name(format!("{}-moved", lost.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&lost, &lost_moved).unwrap();
+        let context = Fields { context: Some("Now in two colours".into()), ..Default::default() };
+        let (refreshed, _) = add(&lost_moved, AskKind::Decision, "Approve the sticker?", context).unwrap();
+        assert_eq!((refreshed.context.as_deref(), refreshed.attachments.clone()), (Some("Now in two colours"), old_item.attachments.clone()));
+        let _ = std::fs::remove_dir_all(&lost_staged);
+        let _ = std::fs::remove_dir_all(&lost_moved);
 
         // Another live session's copies are never taken over.
         let other = dir();
