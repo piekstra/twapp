@@ -38,9 +38,17 @@ pub fn read_file(path: String, directory: Option<String>) -> Result<String, Stri
 
 const NOT_TEXT: &str = "Not a text file, so it can't be previewed here.";
 
+/// Reading and encoding a picture takes long enough to hold up the window, so
+/// it runs off the main thread.
 #[tauri::command]
-pub fn read_file_base64(path: String, directory: Option<String>) -> Result<String, String> {
-    let resolved = resolve_path(&path, directory.as_deref());
+pub async fn read_file_base64(path: String, directory: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || file_base64(&path, directory.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn file_base64(path: &str, directory: Option<&str>) -> Result<String, String> {
+    let resolved = resolve_path(path, directory);
     if !resolved.exists() {
         return Err(format!("File not found: {}", resolved.display()));
     }

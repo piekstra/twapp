@@ -367,12 +367,16 @@ export function usageShare(r: UsageReport): string | null {
   return `${pct < 1 ? pct.toFixed(2) : pct.toFixed(1)}%`;
 }
 
-/** An image the agent showed: a file it read, or one with no file (`data`, base64). */
+/** An image the agent showed: the `index`th of a tool call's images. `path` is
+ * the file it read, null for one with no file; `at` is where the transcript
+ * keeps its copy. */
 export interface TurnImage {
   path: string | null;
   media_type: string;
-  data: string | null;
   tool: string;
+  call: string;
+  index: number;
+  at: number;
 }
 
 /** The images of the latest turn that showed any; `latest` is the tool call
@@ -380,12 +384,6 @@ export interface TurnImage {
 export interface TurnImages {
   latest: string;
   images: TurnImage[];
-}
-
-/** `images` is null when the window already holds `latest`'s pictures. */
-export interface TurnImagesReply {
-  latest: string;
-  images: TurnImage[] | null;
 }
 
 export const hubApi = {
@@ -443,7 +441,9 @@ export const hubApi = {
   triage: () => invoke<Triage>("hub_triage"),
   usage: (days = 7) => invoke<UsageReport>("hub_usage", { days }),
   sessionDisk: () => invoke<DiskReport>("hub_session_disk"),
-  turnImages: (key: string, known: string | null) => invoke<TurnImagesReply | null>("hub_turn_images", { key, known }),
+  turnImages: (key: string) => invoke<TurnImages | null>("hub_turn_images", { key }),
+  /** The transcript's copy of an image, as a data URL. */
+  turnImage: (key: string, { at, call, index }: TurnImage) => invoke<string>("hub_turn_image", { key, at, call, index }),
   /** False when a measurement is already running. */
   measureDisk: () => invoke<boolean>("hub_measure_disk"),
   outsideAgents: () => invoke<OutsideAgent[]>("hub_outside_agents"),

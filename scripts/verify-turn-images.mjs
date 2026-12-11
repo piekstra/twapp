@@ -31,13 +31,19 @@ const files = {
   '~/.cache/designs/matcha/preview.png': png([90, 160, 70], [240, 250, 235], (x, y) => y > 5 && y < 13 && x > 3 && x < 12),
 };
 const render = png([200, 40, 60], [20, 20, 30], (x, y) => (x + y) % 4 < 2);
+const file = (path, call) => ({ path, media_type: 'image/png', tool: 'Read', call, index: 0, at: 0 });
 const images = (latest) => ({
   latest,
   images: [
-    { path: '~/.cache/designs/espresso/preview.png', media_type: 'image/png', data: null, tool: 'Read' },
-    { path: '~/.cache/designs/matcha/preview.png', media_type: 'image/png', data: null, tool: 'Read' },
-    { path: null, media_type: 'image/png', data: render, tool: 'mcp__studio__preview' },
+    file('~/.cache/designs/espresso/preview.png', `${latest}-a`),
+    file('~/.cache/designs/matcha/preview.png', `${latest}-b`),
+    { path: null, media_type: 'image/png', tool: 'mcp__studio__preview', call: latest, index: 0, at: 0 },
   ],
+});
+// Drafts deleted once shown: the transcript still holds a copy of each.
+const drafts = (count) => ({
+  latest: `draft-${count - 1}`,
+  images: Array.from({ length: count }, (_, i) => file(`/work/drafts/${i}.png`, `draft-${i}`)),
 });
 
 const browser = await chromium.launch({ headless: true });
@@ -49,20 +55,26 @@ try {
     await page.route('https://api.github.com/**', r => r.abort());
     let current = images('t1');
     await page.exposeFunction('__turn', () => current);
-    await page.addInitScript(({ theme, snapshot, files }) => {
+    await page.addInitScript(({ theme, snapshot, files, render }) => {
       const getContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
         return String(type).startsWith('webgl') ? null : getContext.call(this, type, ...rest);
       };
       const callbacks = {};
       let counter = 0;
+      const listeners = {};
+      // The transcript grew.
+      window.__grow = () => {
+        snapshot.sessions.find(s => s.key === '/work/alpha').status.transcript_len += 1;
+        for (const id of listeners['hub:changed'] ?? []) callbacks[id]?.({ event: 'hub:changed', id, payload: null });
+      };
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
       window.__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
         transformCallback: (cb) => { callbacks[++counter] = cb; return counter; },
         unregisterCallback: () => {},
         invoke: async (cmd, args) => {
-          if (cmd === 'hub_snapshot') return snapshot;
+          if (cmd === 'hub_snapshot') return structuredClone(snapshot);
           if (cmd === 'hub_session_disk') return { running: false, sessions: [] };
           if (cmd === 'hub_outside_agents') return [];
           if (cmd === 'get_theme_preference') return theme;
@@ -71,18 +83,23 @@ try {
           if (cmd === 'get_ticket') return null;
           if (cmd === 'get_font_family_preference') return 'monospace';
           if (cmd === 'plugin:app|version') return '0.0.0';
-          if (cmd === 'plugin:event|listen') return ++counter;
+          if (cmd === 'plugin:event|listen') {
+            (listeners[args.event] ??= []).push(args.handler);
+            return ++counter;
+          }
           if (cmd === 'hub_turn_images') {
             if (args.key !== '/work/alpha') return null;
-            const reply = await window.__turn();
-            window.__asked = [...(window.__asked ?? []), args.known];
-            // A window that holds these pictures is sent the call alone.
-            return args.known === reply.latest ? { latest: reply.latest, images: null } : reply;
+            return window.__turn();
+          }
+          if (cmd === 'hub_turn_image') {
+            window.__copies = [...(window.__copies ?? []), args.call];
+            if (args.call === 'nowhere') throw "The session's transcript no longer holds this image";
+            return `data:image/png;base64,${render}`;
           }
           if (cmd === 'read_file_base64') {
             if (window.__slow === args.path) await new Promise(r => setTimeout(r, 500));
             if (files[args.path]) return files[args.path];
-            throw new Error(`File not found: ${args.path}`);
+            throw `File not found: ${args.path}`;
           }
           if (cmd === 'hub_start') {
             const text = '● The same designs.\r\n\r\n  › [image] ~/.cache/designs/espresso/preview.png (26.3KB)\r\n  › [image] ~/.cache/designs/gone.png (1KB)\r\n';
@@ -92,7 +109,7 @@ try {
           return null;
         },
       };
-    }, { theme, snapshot, files });
+    }, { theme, snapshot, files, render });
 
     await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
     const strip = page.locator('.image-strip');
@@ -174,8 +191,53 @@ try {
     await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
     await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
     await strip.waitFor();
-    const asked = await page.evaluate(() => window.__asked);
-    assert.ok(asked.includes('t1'), 'the window says which pictures it holds');
+
+    // Pictures whose files are gone show the copy the agent saw.
+    const show = async (turn) => {
+      current = turn;
+      await page.locator('.rail-row', { hasText: 'Beta cleanup' }).click();
+      await page.locator('.rail-row', { hasText: 'Alpha research' }).click();
+      await page.waitForFunction((n) => Number(document.querySelector('.image-strip .count')?.textContent) === n, turn.images.length);
+    };
+    const tiles = strip.locator('.image-tile');
+    await show({ latest: 'nowhere', images: [file('/work/drafts/0.png', 'draft-0'), file('/work/drafts/lost.png', 'nowhere')] });
+    await tiles.nth(1).getByText('Not found').waitFor();
+    await tiles.nth(0).locator('img').waitFor();
+    await tiles.nth(0).click();
+    await page.locator('.file-preview-image img').waitFor();
+    assert.equal(await page.locator('.file-preview-note').innerText(), 'File not found: /work/drafts/0.png. This is the copy the agent saw.');
+    assert.equal(await page.locator('.file-preview-error').count(), 0);
+    await page.locator('.file-preview-image img.pixel').waitFor();
+    await page.screenshot({ path: path.join(dir, `gone-${theme}.png`) });
+    await page.keyboard.press('ArrowRight');
+    await page.locator('.file-preview-error').waitFor();
+    assert.equal(await page.locator('.file-preview-note').count(), 0, 'the note goes with its picture');
+    await page.keyboard.press('Escape');
+
+    // A long turn: the row rests on its newest picture and loads what shows.
+    await show(drafts(30));
+    const newest = tiles.last();
+    await newest.locator('img').waitFor();
+    const seen = (tile) => tile.evaluate(el => { const r = el.getBoundingClientRect(), p = el.parentElement.getBoundingClientRect(); return r.left >= p.left - 1 && r.right <= p.right + 1; });
+    assert.ok(await seen(newest), 'the newest picture is in view');
+    assert.ok(!(await page.evaluate(() => window.__copies)).includes('draft-5'), 'a picture far out of view is not loaded');
+    await page.screenshot({ path: path.join(dir, `long-${theme}.png`), clip: { x: 0, y: 420, width: 1280, height: 380 } });
+
+    // One more picture leaves the others as they are.
+    await page.evaluate(() => document.querySelectorAll('.image-tile img').forEach(i => { i.dataset.before = 'yes'; }));
+    const before = await page.locator('.image-tile img[data-before]').count();
+    const added = drafts(31);
+    current = added;
+    const row = strip.locator('.image-strip-row');
+    const settled = page.waitForFunction(() => document.querySelector('.image-strip .count')?.textContent === '31');
+    await page.evaluate(() => window.__grow());
+    await settled;
+    assert.equal(await page.locator('.image-tile img[data-before]').count(), before, 'the pictures already shown are not drawn again');
+    assert.ok(await seen(tiles.last()), 'the row follows the newest picture');
+
+    // Scrolled back, it stays where it was left, and loads what is there.
+    await row.evaluate(el => { el.scrollLeft = 0; });
+    await tiles.first().locator('img').waitFor();
     results.push({ theme, ok: true });
     await context.close();
   }

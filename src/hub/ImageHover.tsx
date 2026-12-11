@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { imageSource } from "./ImageStrip";
+import { readImageFile } from "./pictures";
 import type { ImageHover as Hover } from "./terminals";
 
 const GAP = 14;
@@ -13,7 +13,7 @@ export default function ImageHover({ hover }: { hover: NonNullable<Hover> }) {
   useEffect(() => {
     let live = true;
     setSrc(null);
-    imageSource({ path: hover.path, media_type: "", data: null, tool: "Read" }, null, hover.directory).then(
+    readImageFile(hover.path, hover.directory).then(
       (s) => live && setSrc(s),
       () => live && setSrc(null),
     );
