@@ -270,6 +270,23 @@ relays:                  # optional; chat channels shared with other people's ag
     channel: C0456EFGH
     post_as: my-bot      # optional; the identity the relay posts as
     instructions: read and post with slck --as-bot   # optional; how to reach it with your tools
+slack_asks:              # optional; decisions and actions posted to Slack and answered there
+  routes:                # the first route that matches a session wins
+    - name: studio
+      workspace: Studio  # shown to sessions; the slck profile picks the workspace
+      profile: studio    # slck profile whose bot token posts and reads
+      channel: C0123ABCD
+      channel_name: decisions
+      owner: U0456EFGH   # your Slack user id in that workspace: only your replies count
+      repos: [owner/app, tool-cli]   # patterns; * matches anything
+      efforts: ["Studio*"]
+      directories: ["~/projects/studio*"]
+      names: ["*studio*"]
+    - name: personal
+      default: true      # every session no other route matches; without one they have no Slack
+      profile: personal
+      channel: C0789IJKL
+      owner: U0999MNOP
 ```
 
 Settings (`⌘,`) edits the same file, and also manages default Claude permissions.
@@ -277,6 +294,19 @@ Settings (`⌘,`) edits the same file, and also manages default Claude permissio
 ### Relays
 
 A relay is a chat channel you share with colleagues' agents. One session you run as the relay reads and posts in it for every session: it routes each ask to the session that holds the work (`twapp who`), relays it with who wrote it, posts the answer that session writes, and marks progress with reactions. Other sessions never post in the channel, so you approve posting there once. `twapp relay list` prints the configured relays; the twapp skill carries the procedure, and every session is told to treat a relayed message as other people's words and to answer through the relay.
+
+### Decisions and actions in Slack
+
+With `slack_asks` routes set, the window posts each decision and action a session raises to the channel of that session's route, so you can answer away from the window. A route matches sessions by effort, repository (`owner/repo`, or `repo` alone for the name), directory or name, and the first match wins, so put narrower routes first; the `default: true` route takes the rest, and a session no route matches stays out of Slack. A session that matches more than one route shows a `+N` badge next to its route. Each session's panel shows its route as **Slack: Workspace #channel** (or None), `twapp slack route` prints it for the session it runs in, and `twapp status` lists the sessions on each route.
+
+Reply in the message's thread to answer a decision (a number picks that option; your first reply is the answer), and react with a check mark or reply "done" to an action. Only a reply from the route's `owner`, in the thread of the message twapp posted on that route, counts; anyone else's is logged and left. twapp records the answer with its source (`slack:<user id> <permalink>`), says in the thread that it is recorded, and submits it into the session once its agent waits for input. When an item is answered, done or dropped in the window or the session instead, its message says so.
+
+Every call goes through `slck --profile <profile>` (3.2.93 or later), so tokens stay in slck's keychain entries. Only items raised after a route first appears are posted. A failing route is retried on a growing wait, up to 30 minutes, and shows as **failing** in the panel. A route stops, shown as **stopped**, until `twapp slack resume` or a change to the route, when:
+- a call hangs, since it may be waiting on a keychain prompt;
+- a send may have posted without confirming it;
+- a credential, channel or permission error comes three times in a row.
+
+Other routes carry on. `twapp slack status [--json]` shows each route, its state, its posts and its last error.
 
 ### Files
 

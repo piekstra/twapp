@@ -1,0 +1,5 @@
+TS | USER_ID | USER | TEXT
+1790000000.123456 | U0BOT00001 | Studio bot | :question: *Decision* · clock work *Which font?*
+1790000060.000100 | U0OTHER001 | Someone else | 1
+1790000120.000200 | U0OWNER001 | Owner Name | 2. ¦ with a pipe
+1790000180.000300 | U0OWNER001 | Owner Name | 

@@ -9,6 +9,7 @@ pub mod notes;
 pub mod pulls;
 pub mod sessions;
 pub mod shell_env;
+pub mod slack;
 pub mod tickets;
 pub mod title;
 pub mod types;

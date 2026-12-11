@@ -478,6 +478,43 @@ export default function SessionPanel({
         </datalist>
       </div>
 
+      {session.slack && (
+        <div className="panel-effort panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
+          <span className="eyebrow">Slack</span>
+          {session.slack.route ? (
+            <>
+              <span className="panel-slack-value" title={session.slack.label ?? session.slack.route}>
+                {session.slack.label ?? session.slack.route}
+              </span>
+              {(session.slack.also?.length ?? 0) > 0 && (
+                <span
+                  className="panel-slack-state also"
+                  title={`This session also matches ${session.slack.also!.join(", ")}. The first matching route in config.yaml wins, so its items go to ${session.slack.route}.`}
+                >
+                  +{session.slack.also!.length}
+                </span>
+              )}
+              {session.slack.state !== "ok" && (
+                <span
+                  className={`panel-slack-state ${session.slack.state}`}
+                  title={
+                    session.slack.state === "stopped"
+                      ? `Stopped: ${session.slack.error ?? ""} Run twapp slack resume --route ${session.slack.route} once it is cleared.`
+                      : `Calls fail and are retried: ${session.slack.error ?? ""}`
+                  }
+                >
+                  {session.slack.state}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="panel-slack-value empty" title="No route matches this session">
+              None
+            </span>
+          )}
+        </div>
+      )}
+
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">
           <Chevron open={summaryOpen} />

@@ -95,6 +95,19 @@ export interface Summary {
   tangent?: { title: string; done: boolean } | null;
 }
 
+/** A session's Slack route (`slack_asks` in config.yaml) and its state. */
+export interface SlackRoute {
+  /** The route's name; null when no route matches the session. */
+  route: string | null;
+  /** "Workspace #channel". */
+  label: string | null;
+  /** ok; failing (calls fail and are retried); stopped (until `twapp slack resume`); none. */
+  state: "ok" | "failing" | "stopped" | "none";
+  error: string | null;
+  /** Other routes the session matches too; the first in config.yaml wins. */
+  also?: string[];
+}
+
 /** A tangent the session took away from its main effort. */
 export interface Yak {
   id: string;
@@ -194,6 +207,8 @@ export interface SessionView {
   ticket?: { title: string; status: string; url?: string | null } | null;
   /** The effort the user put the session in, or one "Find related" found. */
   effort?: { name: string; source: "user" | "auto" } | null;
+  /** The Slack route its decisions and actions go to; unset while config.yaml sets no slack_asks routes. */
+  slack?: SlackRoute | null;
   epic?: string | null;
   /** The session id this one was forked from. */
   forked_from?: string | null;

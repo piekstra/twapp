@@ -3575,6 +3575,37 @@ kbd {
   color: var(--text-3);
 }
 
+.panel-slack {
+  margin-top: -6px;
+}
+
+.panel-slack-value {
+  font: 500 12px var(--font-ui);
+  color: var(--text-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-slack-value.empty {
+  color: var(--text-3);
+}
+
+.panel-slack-state {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.panel-slack-state.stopped {
+  color: var(--state-error);
+}
+
 .panel-effort-input {
   flex: 1;
   font: 12px var(--font-ui);

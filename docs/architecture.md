@@ -358,6 +358,105 @@ started for it; the detail goes in `--context`.
 - **Journal.** A day's facts include the items raised or closed that day,
   with decisions' answers, and decisions still open when it ended.
 
+## Decisions and actions in Slack
+
+`cli/slack.rs` posts decisions and actions to Slack and takes their answers
+from there, run by `gui/slack.rs` every 20 seconds while `slack_asks.routes`
+in `config.yaml` sets at least one route.
+
+- **Routes.** Each route names a `slck` profile (which picks the
+  workspace), a channel id and its owner's user id, and matches sessions by
+  effort, repository, directory or name patterns (`*` matches anything,
+  case-insensitive; a repository pattern without `/` matches the name alone).
+  `route_for` takes the first route that matches, else the `default: true`
+  route, else none. Repositories come from the git config of the session
+  directory and of each directory directly inside it (a worktree's `.git`
+  file is followed), read again every ten minutes. The window keeps each
+  session's route (`SessionView.slack`) for the panel and `twapp status`;
+  `twapp slack route` computes the same from the CLI, and shows the route
+  without its state while `state.json` does not parse. A session whose
+  patterns match more than one route, such as a directory holding
+  checkouts of two clients' repositories, posts to the first in
+  `config.yaml`. The others are listed in `also`, which the panel shows as a
+  `+N` badge and `twapp slack route` and `twapp status` print, and the first
+  pass to see it logs it to `slack.log`. Put the narrower route first.
+- **Posting.** A decision or action is posted once, to its session's route,
+  when it is open and was raised after the route first appeared (each route
+  keeps its own start in the state file, and a change to its profile,
+  channel or owner starts it again). The message names the session, the
+  title, the context (cut at 2000 characters), the options numbered, an
+  action's command and condition, and how to answer, mentioning the owner.
+  Agent text is escaped (`&`, `<`, `>`), so it cannot mention anyone or form
+  a link.
+- **Answers.** A post's thread is read every minute for a day, then every
+  five minutes, from the newest reply already seen. Only a reply whose user
+  id is the owner of the route the item was posted on counts, read with that
+  route's profile in its channel; others are logged to `slack.log`. The
+  owner's first reply with text answers a decision (a number or an option's
+  words pick that option); "done" or a check mark reaction finishes an action. The
+  answer is recorded with `closed_by: slack` and `source: slack:<user id>
+  <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
+  (which quotes the source) is pasted and submitted into the session once
+  `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
+  nothing is typed. The session in view and parked sessions count. A post
+  whose route was removed or changed is not read again.
+- **Closing.** Each pass compares the text a post should show with the
+  SHA-256 of what it shows: an item changed by a repeated `add` updates the
+  message, and one answered, done, dropped or removed in the window or the
+  session replaces it with how and where it ended.
+- **Reading slck.** `slck` has no JSON output, so `thread` and
+  `reactions` are read with `-o table`. slck removes control characters
+  from every cell and writes a newline as a space and `|` as `¦`, so a
+  message is exactly one line. The parsers need the header and accept only
+  rows of a ts, a user id and the rest, and any other line fails the call.
+  Reply text therefore cannot pass for another author's row. A send must
+  print `Message sent (ts: …)`.
+- **Answers are not lost.** The newest reply seen moves past a reply only
+  once it is handled, so a read that fails leaves it to be read again. An
+  answer the session's asks file cannot take (it cannot be written) is a
+  failed call: the route shows as failing and the reply is read again on
+  the next try. Only an item closed or removed since it was read moves past
+  its answer unrecorded. A
+  reply's permalink is made from the thread's own, in the form
+  `chat.getPermalink` returns, so no call sits between reading an answer
+  and recording it. The thread is told the answer is recorded, and the
+  session is sent it, on later passes until each succeeds. An answer is
+  taken off the list before it is sent, so it is sent at most once.
+- **Sends are not repeated.** A send is recorded in `sending` before it is
+  made and removed once confirmed, or once it fails with slck exiting in
+  error. Two things leave the record in place and stop the route, with a
+  message to check the channel before resuming:
+  - a send that hung, or exited cleanly with no ts;
+  - a record left over from an earlier pass (the window quit mid-send).
+- **Failures.** Every call is `slck --profile <profile>` with a 30-second
+  limit, one second apart. How a failure is handled depends on its kind:
+  - **Stop at once:** a call past the limit (it may be waiting on a
+    keychain prompt with nobody there), a keychain or credential error, a
+    send that may have posted, or state twapp cannot save.
+  - **Stop after three in a row:** credential, channel or permission errors
+    (`invalid_auth`, `not_in_channel`, `missing_scope` and the like).
+  - **Retry:** anything else (the network, rate limits), on a wait from
+    one minute, doubling, at most 30 minutes.
+
+  A stop holds only its own route. `SessionView.slack` carries the route's
+  name, label, state (`ok`, `failing`, `stopped`, `none`) and last error,
+  which the panel shows as a badge and `twapp status` prints. `twapp slack
+  resume [--route]` leaves its request in `resume.json`, which the window
+  takes on its next pass: it clears the error and makes that route's
+  unconfirmed sends again. A change to the route also clears its stop.
+- **State.** The window alone writes `~/.local/state/twapp/slack/`, a
+  directory only the owner can read. It holds:
+  - `state.json`: each route's settings, start and last error; each post's
+    route, message ts and permalink, the newest reply seen, and an answer
+    waiting for its session; and the unconfirmed sends;
+  - `slack.log`: posts, answers and ignored replies.
+
+  A `state.json` that does not parse is moved aside as
+  `state.json.bad-<seconds>` and logged, and posting starts afresh from
+  then. A post that cannot be followed (its session's asks do not parse, or
+  its route was removed or changed) is dropped after 7 days. Closed posts
+  are dropped after 30 days.
+
 ## History of deleted sessions
 
 A session's yak log, asks, blockers and notes are the record the Yaks report

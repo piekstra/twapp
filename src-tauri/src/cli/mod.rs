@@ -20,6 +20,7 @@ pub mod reports;
 pub mod retired;
 pub mod session;
 pub mod session_attribution;
+pub mod slack;
 pub mod theme;
 pub mod ticket;
 pub mod ticket_history;
@@ -265,6 +266,11 @@ pub enum Commands {
     Relay {
         #[command(subcommand)]
         command: RelayCommands,
+    },
+    /// Decisions and actions posted to Slack and answered there (slack_asks: in config.yaml)
+    Slack {
+        #[command(subcommand)]
+        command: slack::SlackCommands,
     },
     /// Show or set the larger effort the session belongs to in the window
     #[command(after_help = "Examples:\n  twapp effort                       Show this session's effort\n  twapp effort \"Payments integration\"\n  twapp effort --clear")]
@@ -837,6 +843,9 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Suspend { dir, force } => cmd_suspend(dir.as_deref(), force),
         Commands::Wake { dir, background, timeout } => cmd_wake(dir.as_deref(), background, timeout),
         Commands::Relay { command: RelayCommands::List { json } } => relay::cmd_relay_list(json),
+        Commands::Slack { command } => slack::run_command(command, |dir| {
+            hosted_view(&crate::gui::hub::session_key(&dir.to_string_lossy())).and_then(|v| v["effort"]["name"].as_str().map(str::to_string))
+        }),
         Commands::Watch { command } => match command {
             WatchCommands::Sources { json } => watch::cmd_sources(json),
             WatchCommands::Poll { topic, json } => watch::cmd_poll(&topic, json),
@@ -1832,6 +1841,7 @@ fn cmd_status(json: bool) -> i32 {
             print_status_row(s);
         }
     }
+    print_slack_routes(&sessions);
     let completed = snapshot.get("completed").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if !completed.is_empty() {
         println!("COMPLETED QUICK TASKS");
@@ -1854,6 +1864,40 @@ fn cmd_status(json: bool) -> i32 {
         }
     }
     0
+}
+
+/// Which Slack route each session's decisions and actions go to, and the
+/// route's state, while `slack_asks` routes are set.
+fn print_slack_routes(sessions: &[serde_json::Value]) {
+    let mut by_route: std::collections::BTreeMap<(String, String), Vec<String>> = std::collections::BTreeMap::new();
+    for s in sessions {
+        let Some(slack) = s.get("slack").filter(|v| v.is_object()) else { continue };
+        let field = |k: &str| slack.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let head = match slack.get("route").and_then(|v| v.as_str()) {
+            None => "none".to_string(),
+            Some(route) => {
+                let state = field("state");
+                let mut head = format!("{} ({})", route, field("label"));
+                if state != "ok" {
+                    head.push_str(&format!(", {}: {}", state, field("error")));
+                }
+                let also: Vec<&str> = slack.get("also").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+                if !also.is_empty() {
+                    head.push_str(&format!(", also matching {}", also.join(", ")));
+                }
+                head
+            }
+        };
+        let name = s.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        by_route.entry((if head == "none" { "~".into() } else { head.clone() }, head)).or_default().push(name);
+    }
+    if by_route.is_empty() {
+        return;
+    }
+    println!("SLACK");
+    for ((_, head), names) in by_route {
+        println!("  {}: {}", head, names.join(", "));
+    }
 }
 
 fn print_status_row(s: &serde_json::Value) {

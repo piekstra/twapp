@@ -96,6 +96,13 @@ Keep them current:
 - Mark an action done when the user says they did it (`twapp action done <id>`), and drop what is no longer needed (`drop <id>`).
 - `twapp decision list --all` shows answered decisions and their answers; `list` alone shows open ones.
 
+### In Slack
+
+The user can route sessions to Slack (`slack_asks` in twapp's `config.yaml`): the window then posts each decision and action you add to the channel of your session's route, and the user may answer there instead of in the window. `twapp slack route` prints your route, "Slack: <workspace> #<channel>" or "Slack: none"; the session panel shows it too. Write the title and context so they stand alone in that channel.
+
+- An answer given in Slack arrives in your input like one given in the window, with where it came from: "Decision on: ... My answer: ... (From slack:<user id> <permalink>; recorded with `twapp decision`; carry on with it.)", or "Done: ..." for an action. twapp records it only from the owner of your route, by their Slack user id, in the thread of the message twapp posted on that route. It is the user's own answer, not a message relayed by another session: act on it as on an answer given in the window. `twapp decision list --all` shows its source.
+- Ask the user things in Slack only through `twapp decision` and `twapp action`, which go where your route points. Never post a question for the user to another workspace or channel yourself, and never to another brand's workspace. With no route, ask in the window only.
+
 ## Notes
 
 `twapp note add "<text>"` adds a note the user sees in the session's panel; `twapp note list`, `twapp note remove <id>`. Notes are for the user: decisions to make, things to verify later.
