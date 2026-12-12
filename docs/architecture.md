@@ -477,8 +477,8 @@ in `config.yaml` sets at least one route.
   session's name and effort are kept on the post when it is posted
   (`from`), and every later edit names them, so closing a session or moving
   its effort does not edit its cards.
-  `slck messages send --blocks-stdin` takes the blocks, with the text after
-  `--`. `messages update` takes them as `--blocks` on the command line,
+  `slck --profile <profile> messages send --blocks-stdin` takes the blocks,
+  with the text after `--`. `messages update` takes them as `--blocks` on the command line,
   since slck 3.2.93 reads an edit's blocks no other way.
 - **Answers.** A post's thread is read every minute for a day, then every
   five minutes, from the newest reply already seen. Only a reply whose user
@@ -498,8 +498,8 @@ in `config.yaml` sets at least one route.
   whose route was removed or changed is not read again.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
-  -o table`. That command reads the file the profile's `slck watch listen`
-  keeps, so it costs no call to Slack and runs without the pause between
+  -o table`. That command reads the file the profile's
+  `slck --profile <profile> watch listen` keeps, so it costs no call to Slack and runs without the pause between
   calls. While it succeeds, the route's cards carry buttons: one per option
   of a decision (`twapp_pick_<n>`, its value a digest of the option's text,
   in actions blocks of 25), or Done
@@ -527,14 +527,14 @@ in `config.yaml` sets at least one route.
 - **Attachments.** While the item is open, a pass first uploads a file
   Slack does not have yet, then updates the card, so the card shows or names
   it in the same pass. A picture Slack shows in an image block (a PNG, JPEG
-  or GIF; `card_picture`) goes up first, through `slck files upload`
-  (slck 3.2.95 or later), which shares it nowhere and prints its file id.
+  or GIF; `card_picture`) goes up first, through
+  `slck --profile <profile> files upload` (slck 3.2.95 or later), which shares it nowhere and prints its file id.
   The post keeps the id in `pictures` under the file's key, and the card's
   image block shows it by `slack_file`; a changed picture replaces the one
   shown. A picture already in the thread, from a release that put every file
   there, is shown on the card too. Any other file (a WebP, a video) goes
   into the thread as its own reply ("File for this decision: …") through
-  `slck messages send --thread <ts> --file <path>`. Either upload is allowed
+  `slck --profile <profile> messages send --thread <ts> --file <path>`. Either upload is allowed
   a minute plus a second per 128 KiB (`upload_timeout`, about three and a
   half minutes for 20 MB). A pass makes one upload across every post:
   the engine is synchronous, so this bounds how long a slow upload holds up
