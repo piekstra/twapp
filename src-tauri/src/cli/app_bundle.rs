@@ -45,58 +45,105 @@ pub fn clean_bundle_root(app_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Re-sign a .app bundle with the twapp-codesign certificate.
-/// Falls back to ad-hoc signing if the certificate is not found.
-pub fn resign_app_bundle(app_path: &Path) -> Result<(), String> {
-    let result = std::process::Command::new("codesign")
-        .args([
-            "--force",
-            "--deep",
-            "-s",
-            CODESIGN_IDENTITY,
-            &app_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("codesign failed: {}", e))?;
+/// An identity `codesign` can sign the bundle with, in the order they are tried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIdentity {
+    /// What `codesign -s` is given: a name, a SHA-1 hash, or `-` for ad hoc.
+    pub id: String,
+    /// What the output calls it.
+    pub label: String,
+}
 
-    if result.status.success() {
-        println!(
-            "Signed {} (identity: {})",
-            app_path.file_name().unwrap().to_string_lossy(),
-            CODESIGN_IDENTITY
-        );
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        if stderr.to_lowercase().contains("no identity found") {
-            // Fallback to ad-hoc signing
-            println!(
-                "Warning: '{}' certificate not found, using ad-hoc signing.",
-                CODESIGN_IDENTITY
-            );
-            println!("Run 'twapp setup-cert' to create the certificate and stop permission prompts.");
-            let fallback = std::process::Command::new("codesign")
-                .args([
-                    "--force",
-                    "--deep",
-                    "-s",
-                    "-",
-                    &app_path.to_string_lossy(),
-                ])
-                .output()
-                .map_err(|e| format!("codesign fallback failed: {}", e))?;
-            if fallback.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "codesign failed: {}",
-                    String::from_utf8_lossy(&fallback.stderr)
-                ))
-            }
-        } else {
-            Err(format!("codesign failed: {}", stderr))
+/// The identities to try, best first, from what `security find-identity -v -p
+/// codesigning` printed:
+///
+/// 1. `TWAPP_SIGN_IDENTITY`, when set (a name or a SHA-1 hash);
+/// 2. an Apple Development identity: its signature carries a team id, so a
+///    keychain item's grant is tied to the team (`teamid:<team>`) and survives
+///    every later update, with no dialog;
+/// 3. the self-signed `twapp-codesign` certificate (`twapp setup-cert`), whose
+///    grants macOS asks for again after each update;
+/// 4. ad hoc.
+pub fn sign_identities(find_identity: &str, chosen: Option<&str>) -> Vec<SignIdentity> {
+    let mut out = Vec::new();
+    if let Some(id) = chosen.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(SignIdentity {
+            id: id.to_string(),
+            label: id.to_string(),
+        });
+    }
+    for line in find_identity.lines() {
+        // `  5) <40 hex> "Apple Development: Name (TEAMID)"`
+        let mut parts = line.trim().splitn(3, ' ');
+        let (Some(_), Some(hash), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = name.trim().trim_matches('"');
+        if name.starts_with("Apple Development: ")
+            && hash.len() == 40
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            out.push(SignIdentity {
+                id: hash.to_string(),
+                label: name.to_string(),
+            });
+            break;
         }
     }
+    if find_identity.contains(&format!("\"{}\"", CODESIGN_IDENTITY)) {
+        out.push(SignIdentity {
+            id: CODESIGN_IDENTITY.to_string(),
+            label: CODESIGN_IDENTITY.to_string(),
+        });
+    }
+    out.push(SignIdentity {
+        id: "-".to_string(),
+        label: "ad hoc".to_string(),
+    });
+    out
+}
+
+/// Re-sign a .app bundle with the best identity this Mac has (see
+/// [`sign_identities`]), trying the next when one fails.
+pub fn resign_app_bundle(app_path: &Path) -> Result<(), String> {
+    let found = std::process::Command::new("security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let chosen = std::env::var("TWAPP_SIGN_IDENTITY").ok();
+    let mut errors = Vec::new();
+    for identity in sign_identities(&found, chosen.as_deref()) {
+        let result = std::process::Command::new("codesign")
+            .args(["--force", "--deep", "-s", &identity.id])
+            .arg(app_path)
+            .output()
+            .map_err(|e| format!("codesign failed: {}", e))?;
+        if result.status.success() {
+            if identity.id == "-" {
+                println!(
+                    "Warning: no signing identity worked, so {} is signed ad hoc and macOS will ask for its permissions again after every update.",
+                    app_path.display()
+                );
+                println!(
+                    "Add an Apple Development certificate in Xcode, or run 'twapp setup-cert'."
+                );
+            } else {
+                println!(
+                    "Signed {} (identity: {})",
+                    app_path.file_name().unwrap_or_default().to_string_lossy(),
+                    identity.label
+                );
+            }
+            return Ok(());
+        }
+        errors.push(format!(
+            "{}: {}",
+            identity.label,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    Err(format!("codesign failed: {}", errors.join("; ")))
 }
 
 fn legacy_bundle_running(bundle: &Path) -> bool {
@@ -168,7 +215,11 @@ pub fn remove_legacy_instances() -> usize {
                 removed += 1;
             }
         } else if path.to_string_lossy().ends_with(".args.json") {
-            let bundle = path.to_string_lossy().trim_end_matches(".args.json").to_string() + ".app";
+            let bundle = path
+                .to_string_lossy()
+                .trim_end_matches(".args.json")
+                .to_string()
+                + ".app";
             if !std::path::Path::new(&bundle).exists() {
                 let _ = std::fs::remove_file(&path);
             }
@@ -180,7 +231,45 @@ pub fn remove_legacy_instances() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::cwd_from_args;
+    use super::{cwd_from_args, sign_identities};
+
+    const FOUND: &str = "  1) 1111111111111111111111111111111111111111 \"twapp-codesign\"
+  2) 2222222222222222222222222222222222222222 \"pk-cli-codesign\"
+  3) ABCDEF0123456789ABCDEF0123456789ABCDEF01 \"Apple Development: Someone (ABCDE12345)\"
+     3 valid identities found
+";
+
+    fn ids(found: &str, chosen: Option<&str>) -> Vec<String> {
+        sign_identities(found, chosen)
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    }
+
+    #[test]
+    fn the_bundle_is_signed_by_the_team_first_then_the_local_certificate_then_ad_hoc() {
+        assert_eq!(
+            ids(FOUND, None),
+            [
+                "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+                "twapp-codesign",
+                "-"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_identity_named_in_the_environment_is_tried_before_the_rest() {
+        assert_eq!(ids(FOUND, Some("Mine"))[0], "Mine");
+        assert_eq!(ids(FOUND, Some("  ")).len(), 3);
+    }
+
+    #[test]
+    fn with_no_identity_the_bundle_is_signed_ad_hoc() {
+        assert_eq!(ids("     0 valid identities found\n", None), ["-"]);
+        let local_only = "  1) 1111111111111111111111111111111111111111 \"twapp-codesign\"\n";
+        assert_eq!(ids(local_only, None), ["twapp-codesign", "-"]);
+    }
 
     #[test]
     fn reads_the_cwd_from_saved_launch_args() {

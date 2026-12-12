@@ -68,10 +68,10 @@ export PATH="$HOME/.config/twapp/bin:$PATH"
 
 ### Step 2: Sign the app
 
-A local signing certificate keeps macOS from asking for the same permissions again after every update.
+twapp signs its bundle on every install and update. With an Apple Development certificate in the keychain (Xcode, Settings, Accounts, Manage Certificates), the signature carries your team id, so a permission or keychain grant given once holds through every later update. Without one, a local self-signed certificate (`twapp setup-cert`) is the next choice; macOS asks again for some grants after each update signed with it. `TWAPP_SIGN_IDENTITY` (a name or SHA-1 hash) picks another identity.
 
 ```bash
-twapp setup-cert
+twapp setup-cert   # only without an Apple Development certificate
 twapp install-gui ~/.config/twapp/twapp.app
 ```
 
@@ -351,7 +351,7 @@ Other routes carry on. `twapp slack status [--json]` shows each route, its state
 | `twapp permissions list\|add\|remove\|sync` | Default Claude permissions |
 | `twapp models list\|refresh` | Models known for a harness |
 | `twapp install-gui <path>` | Install or update the app bundle |
-| `twapp setup-cert` | Create the local signing certificate |
+| `twapp setup-cert` | Create the local signing certificate, used when there is no Apple Development certificate |
 | `twapp dev-reload` | Rebuild twapp from source and restart the window |
 | `twapp completions <shell>` | Shell completions for zsh, bash or fish |
 
