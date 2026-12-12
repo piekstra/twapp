@@ -1254,6 +1254,7 @@ fn imported_session_data(
         override_terminal_theme: None,
         quick_task: None,
         started_by: None,
+        ungrouped: None,
     }
 }
 

@@ -859,7 +859,15 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   of its group leaves it. Whether a nested row is hidden as stopped, and the
   lane it returns to, follow its own lane. **Show on its own** in a nested
   row's menu or the command palette, `twapp ungroup`, or that drag clears
-  `started_by`.
+  `started_by` and sets `ungrouped`. `twapp group --under <dir>` sets a
+  starter by hand. `twapp group --backfill` (`cli/group.rs`) finds starters
+  for sessions made before `started_by` existed: a Bash call `twapp work
+  --name <name>` in a Claude transcript names a session, and the transcript's
+  conversation id (or, failing that, its working directory) names the session
+  that ran it. A match needs one session of that name made between 2 minutes
+  before and 15 minutes after the call, no starter yet, no `ungrouped` mark,
+  no `--separate` on the call and no loop; a name more than one session or
+  starter fits is reported instead.
 - **Thin bar.** Each sidebar collapses to a strip a few pixels wide with one
   tick per session, colored by what the session needs; a tick selects its
   session and hovering the strip shows the full sidebar over the terminal.

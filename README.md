@@ -344,6 +344,8 @@ Other routes carry on. `twapp slack status [--json]` shows each route, its state
 | `twapp journal [day\|period] [--paragraph]` | Read a concise bullet recap, or its paragraph overview, for a day, week, month, or year |
 | `twapp effort [name\|--clear]` | Show or set the larger effort the session belongs to |
 | `twapp ungroup` | List the session in its own lane instead of under the session that started it |
+| `twapp group --under <dir>` | List the session under another session |
+| `twapp group --backfill [--yes]` | Find the session that started each older session in Claude's transcripts, and with `--yes` list them under it |
 | `twapp delete [--everything] --yes` | Delete the session (without `--yes`, says what it would delete) |
 | `twapp set-session <id>` | Change the session's conversation id |
 | `twapp note add\|list\|remove` | Session notes |
