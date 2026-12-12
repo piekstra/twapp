@@ -269,7 +269,7 @@ relays:                  # optional; chat channels shared with other people's ag
     workspace: T0123ABCD # the Slack team id or domain the channel belongs to
     channel: C0456EFGH
     post_as: my-bot      # optional; the identity the relay posts as
-    instructions: read and post with slck --as-bot   # optional; how to reach it with your tools
+    instructions: read and post with slck --profile work --as-bot   # optional; how to reach it with your tools
 slack_asks:              # optional; decisions and actions posted to Slack and answered there
   routes:                # the first route that matches a session wins
     - name: studio

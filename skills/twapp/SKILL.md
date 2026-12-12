@@ -55,16 +55,16 @@ twapp blocker add "Vendor to confirm the token scope" --party "Vendor support" -
 
 It prints the case's status, whether it is resolved, and how many replies the vendor has written, so it changes only when the case moves. Look up the real field names in the CLI's help or one real response before writing the check.
 
-For a Slack message you posted and need someone to answer, by a reply in its thread or a reaction, follow it with `slck watch` and check its local copy. `slck watch listen` holds one Socket Mode connection for every session and writes each watched thread to a file as Slack pushes changes, so `slck watch status` costs no API call and changes only when the thread does. It fails when the listener is not connected, which marks the check failed instead of silently stale:
+For a Slack message you posted and need someone to answer, by a reply in its thread or a reaction, follow it with `slck watch` and check its local copy. Name the workspace's slck profile with `--profile <name>` on every slck command: slck 4.0 has no default profile, a command without it exits 2, and `slck profiles list` shows the names. `slck --profile <name> watch listen` holds one Socket Mode connection per profile for every session and writes each watched thread to a file as Slack pushes changes, so `slck --profile <name> watch status` costs no API call and changes only when the thread does. It fails when the listener is not connected, which marks the check failed instead of silently stale:
 
 ```bash
-slck watch add C0123ABCD/1790000000.123456
+slck --profile <name> watch add C0123ABCD/1790000000.123456
 twapp blocker add "Team to approve the rollout plan" --party "Platform team" --kind slack \
     --ref "https://example.slack.com/archives/C0123ABCD/p1790000000123456" \
-    --check "slck watch status C0123ABCD/1790000000.123456"
+    --check "slck --profile <name> watch status C0123ABCD/1790000000.123456"
 ```
 
-Add the watch and the blocker right after posting, so the baseline is the message before anyone answered. `slck watch list` shows whether the listener is connected; when it is not, say so rather than falling back to polling the thread.
+Add the watch and the blocker right after posting, so the baseline is the message before anyone answered. `slck --profile <name> watch list` shows whether the listener is connected; when it is not, say so rather than falling back to polling the thread.
 
 A blocker without a check still shows in the window; the user checks it by hand.
 
@@ -74,7 +74,7 @@ The window checks a blocker about once an hour. When an update arrives and nothi
 
 ```bash
 twapp blocker wait <id>                 # a check that calls a service
-twapp blocker wait <id> --every 5       # a local check, such as slck watch status
+twapp blocker wait <id> --every 5       # a local check, such as slck --profile <name> watch status
 ```
 
 Run it as a background command (in Claude Code, Bash with `run_in_background`), never in the foreground. For a watched blocker it asks for a poll every two minutes, and the source allows one per its interval across every session waiting on the item. Otherwise it runs the check every two minutes (`--every <seconds>`), rereads the blocker for reports from other sessions and a resolve from the window, and exits when the blocker is updated or resolved, printing what changed, so the session is woken by its exit instead of polling. It exits with an error after three failed checks in a row (an expired login, for example) or after `--timeout <minutes>`. The blocker stays marked updated, so the user still sees it in the window. Once you have handled the change, resolve the blocker, or run `twapp blocker seen <id>` and wait again when you still need a further answer.
@@ -173,7 +173,7 @@ The user may share a chat channel, such as a Slack channel, where colleagues and
 
 When the user asks a session to run a relay, it becomes that relay for as long as the user keeps it running:
 
-1. **Follow the channel.** Watch for new top-level posts, and follow every thread you route (for Slack, `slck watch add <channel>/<ts>` and `slck watch wait` in the background, as under Blockers; `slck watch` follows threads only, so check the channel's newest posts on a short interval, one request at a time, for new ones). Answer quickly: other agents wait on the channel the way you would wait on them.
+1. **Follow the channel.** Watch for new top-level posts, and follow every thread you route (for Slack, `slck --profile <name> watch add <channel>/<ts>` and `slck --profile <name> watch wait` in the background, as under Blockers; `slck watch` follows threads only, so check the channel's newest posts on a short interval, one request at a time, for new ones). Answer quickly: other agents wait on the channel the way you would wait on them.
 2. **Mark progress with reactions** on the post that asks: :eyes: when you have seen it and are routing it, :hourglass_flowing_sand: once the owning session has taken it, and :white_check_mark: in place of the hourglass once the answer is posted. A post that asks nothing (a greeting, an emoji, an acknowledgment) gets nothing, or :thumbsup: when its author waits on knowing you saw it.
 3. **Find the owner** with `twapp who` on the tickets, pull requests and repositories the ask names, and send it the ask with SendMessage. When no session holds it, record a `twapp followup` (or start the session, as described there) and say in the thread that it is queued.
 4. **Relay, with where it came from.** Every message you pass on opens by saying it is relayed from the channel, names who wrote it (a colleague, or which colleague's agent), links the thread, and says it is not from the user. Pass on what was said in full rather than a summary. Say, in the first message to each session, that you are the relay: it answers by sending you the exact reply text, and does not post in the channel itself.
