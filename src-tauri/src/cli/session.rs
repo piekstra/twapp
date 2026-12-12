@@ -658,9 +658,6 @@ pub fn ungroup(work_dir: &Path) -> Result<bool, String> {
     Ok(was_grouped)
 }
 
-/// List a session under `starter` (a session key), as `twapp work` does for
-/// the sessions it starts, by hand: it replaces any starter and clears
-/// `ungrouped`. Returns the starter it had before.
 /// List a session under `starter` only if it still has no starter and was
 /// not taken out of a group: what `twapp group --backfill` found may be
 /// minutes old by the time it writes. Returns whether it changed.
@@ -674,6 +671,9 @@ pub fn group_under_if_unset(work_dir: &Path, starter: &str) -> Result<bool, Stri
     Ok(true)
 }
 
+/// List a session under `starter` (a session key), as `twapp work` does for
+/// the sessions it starts, by hand: it replaces any starter and clears
+/// `ungrouped`. Returns the starter it had before.
 pub fn group_under(work_dir: &Path, starter: &str) -> Result<Option<String>, String> {
     let mut data = read_session(work_dir)?;
     let before = data.started_by.replace(starter.to_string());
