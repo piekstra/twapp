@@ -468,6 +468,9 @@ struct FakeSlack {
     /// Refuse this many cards that show pictures, as Slack refuses a file
     /// it has not finished processing.
     refuse_pictures: Cell<u32>,
+    /// Refuse every card showing one of these files, as Slack refuses one
+    /// it cannot show.
+    refuse_files: RefCell<Vec<String>>,
     /// What the listener holds; none means no listener runs.
     clicks: RefCell<Option<Vec<Click>>>,
 }
@@ -502,6 +505,9 @@ impl Slack for &FakeSlack {
         self.call(format!("update {} {}", to.channel, ts))?;
         if self.refuse_cards.get() && card.blocks.len() > 1 {
             return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks".into()));
+        }
+        if card.blocks.iter().any(|b| b["slack_file"]["id"].as_str().is_some_and(|id| self.refuse_files.borrow().iter().any(|f| f == id))) {
+            return Err(CallError::Failed("slck messages update exited with 1: Error: invalid_blocks [invalid slack file]".into()));
         }
         if self.refuse_pictures.get() > 0 && card.blocks.iter().any(|b| b["type"] == "image") {
             self.refuse_pictures.set(self.refuse_pictures.get() - 1);
@@ -940,13 +946,15 @@ fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
     assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"]);
     assert_eq!(world.log().matches("the card is shown without them for now").count(), 2, "{}", world.log());
 
-    // A second picture Slack refuses every time: after three passes it goes
-    // into the thread, even across a new engine (the window restarted, or
-    // the routes changed), and the picture the card showed stays.
+    // A second picture Slack refuses every time: the card keeps showing the
+    // first meanwhile, and after three passes the second goes into the
+    // thread, even across a new engine (the window restarted, or the routes
+    // changed).
     let gate = world.file("gate.png", PNG);
     world.attach(&ask.id, &[&art, &gate]);
-    slack.refuse_pictures.set(99);
+    slack.refuse_files.borrow_mut().push("F2".into());
     engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"], "never a card without the picture it showed");
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.state().posts[0].picture_refusals, 2, "one refusal a pass, from the pass that uploads it, kept on the post");
     let mut engine = world.engine(&slack);
@@ -955,12 +963,31 @@ fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
     }
     let post = world.state().posts[0].clone();
     assert_eq!((post.pictures.len(), post.not_on_card.len(), post.shown_pictures.clone()), (1, 1, vec!["F1".to_string()]), "{:?}", post);
-    slack.refuse_pictures.set(0);
-    engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"], "the picture it showed stays on the card");
     assert!(slack.calls.borrow().iter().any(|c| c == &format!("attach C0TEST0001 {} [gate.png] File for this decision: gate.png", ts)), "{:?}", slack.calls.borrow());
     assert!(slack.text(&ts).contains(":paperclip: In the thread: gate.png"), "{}", slack.text(&ts));
-    assert!(world.log().contains("Slack refused the new pictures on the card for decision"), "{}", world.log());
+    assert!(world.log().contains("Slack refused 1 of the pictures on the card for decision"), "{}", world.log());
+
+    // The picture shown before goes bad (its file deleted in Slack), and the
+    // card next changes: it goes without the picture, then the picture goes
+    // into the thread, and the card is not sent again on every pass.
+    slack.refuse_files.borrow_mut().push("F1".into());
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.context = Some("Now with a brass handle".into());
+        Ok(())
+    })
+    .unwrap();
+    for _ in 0..4 {
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    let post = world.state().posts[0].clone();
+    assert!(post.pictures.is_empty() && post.not_on_card.len() == 2, "{:?}", post);
+    let updates = || slack.calls.borrow().iter().filter(|c| c.starts_with("update ")).count();
+    let before = updates();
+    for _ in 0..3 {
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    assert_eq!(updates(), before, "the loop ends");
 }
 
 #[test]

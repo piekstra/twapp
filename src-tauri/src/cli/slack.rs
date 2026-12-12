@@ -730,6 +730,12 @@ impl Card {
         self.blocks.iter().filter_map(|b| b["slack_file"]["id"].as_str().map(str::to_string)).collect()
     }
 
+    /// The card with only those of its pictures in `ids`.
+    fn keeping_pictures(&self, ids: &[String]) -> Card {
+        let keep = |b: &serde_json::Value| b["type"] != "image" || b["slack_file"]["id"].as_str().is_some_and(|id| ids.iter().any(|k| k == id));
+        Card { text: self.text.clone(), blocks: self.blocks.iter().filter(|b| keep(b)).cloned().collect() }
+    }
+
     /// The card without its pictures, for when Slack will not show them.
     fn without_pictures(&self) -> Card {
         Card { text: self.text.clone(), blocks: self.blocks.iter().filter(|b| b["type"] != "image").cloned().collect() }
@@ -1679,37 +1685,57 @@ impl<S: Slack> Engine<S> {
                 match self.slack.update(&to, &post.ts, &sent) {
                     Err(e) if refuses_card(&e) && sent.has_pictures() => {
                         // Slack would not take the card with its pictures:
-                        // one still being processed, say. It goes without
-                        // them. Only when Slack takes that is a picture the
-                        // cause: the full card is tried again on the next
-                        // pass, until `PICTURE_TRIES`; then the pictures the
-                        // card never showed go into the thread, and those it
-                        // showed stay.
-                        let bare = sent.without_pictures();
-                        let pictures_refused = match self.slack.update(&to, &post.ts, &bare) {
-                            Err(e) if refuses_card(&e) => {
-                                log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));
-                                self.slack.update(&to, &post.ts, &bare.plain())?;
-                                false
-                            }
-                            other => other.map(|_| true)?,
-                        };
-                        let entry = &mut state.posts[index];
-                        if pictures_refused {
-                            entry.picture_refusals += 1;
-                            if entry.picture_refusals >= PICTURE_TRIES {
-                                let new: Vec<String> = entry.pictures.iter().filter(|(_, id)| !entry.shown_pictures.contains(id)).map(|(k, _)| k.clone()).collect();
-                                log_line(&self.state_path, &format!("Slack refused the new pictures on the card for {} {} times ({}); {} go into its thread", what, entry.picture_refusals, e.message(), new.len()));
-                                entry.pictures.retain(|k, _| !new.contains(k));
-                                entry.not_on_card.extend(new);
-                                entry.picture_refusals = 0;
-                            } else {
-                                log_line(&self.state_path, &format!("Slack refused the pictures on the card for {}: {}; the card is shown without them for now", what, e.message()));
+                        // a new one still being processed, say, or one
+                        // shown before whose file has gone. It goes with
+                        // only the pictures it showed the last time Slack
+                        // took it, and failing that with none. The pictures
+                        // left out of the card Slack takes are the cause:
+                        // the full card is tried again on the next pass,
+                        // until `PICTURE_TRIES`; then they go into the
+                        // thread, and the loop ends.
+                        let kept_before = state.posts[index].shown_pictures.clone();
+                        let mut fallbacks = Vec::new();
+                        let partial = sent.keeping_pictures(&kept_before);
+                        if partial.has_pictures() && partial.digest() != sent.digest() {
+                            fallbacks.push(partial);
+                        }
+                        fallbacks.push(sent.without_pictures());
+                        let mut taken = None;
+                        for fallback in fallbacks {
+                            match self.slack.update(&to, &post.ts, &fallback) {
+                                Ok(()) => {
+                                    taken = Some(fallback);
+                                    break;
+                                }
+                                Err(e) if refuses_card(&e) => continue,
+                                Err(e) => return Err(e),
                             }
                         }
-                        // The card shown, so the one with pictures is sent
-                        // again on the next pass.
-                        shown = bare.digest();
+                        match taken {
+                            Some(fallback) => {
+                                let kept = fallback.picture_ids();
+                                let entry = &mut state.posts[index];
+                                entry.picture_refusals += 1;
+                                let out: Vec<String> = entry.pictures.iter().filter(|(_, id)| !kept.contains(id)).map(|(k, _)| k.clone()).collect();
+                                if entry.picture_refusals >= PICTURE_TRIES {
+                                    log_line(&self.state_path, &format!("Slack refused {} of the pictures on the card for {} {} times ({}); they go into its thread", out.len(), what, entry.picture_refusals, e.message()));
+                                    entry.pictures.retain(|k, _| !out.contains(k));
+                                    entry.not_on_card.extend(out);
+                                    entry.shown_pictures = kept;
+                                    entry.picture_refusals = 0;
+                                } else {
+                                    log_line(&self.state_path, &format!("Slack refused {} of the pictures on the card for {}: {}; the card is shown without them for now", out.len(), what, e.message()));
+                                }
+                                // The card shown, so the full one is sent
+                                // again on the next pass.
+                                shown = fallback.digest();
+                            }
+                            None => {
+                                // Refused even without pictures: not theirs.
+                                log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));
+                                self.slack.update(&to, &post.ts, &sent.plain())?;
+                            }
+                        }
                     }
                     Err(e) if refuses_card(&e) => {
                         log_line(&self.state_path, &format!("Slack refused the card for {}: {}; showing it as text", what, e.message()));

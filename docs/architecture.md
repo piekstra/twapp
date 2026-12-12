@@ -559,13 +559,15 @@ in `config.yaml` sets at least one route.
   picture goes into `not_on_card` and from there into the thread, where an
   upload is recorded before it is made. An slck without `files upload`, or
   one that prints no file id (`parse_upload_id`), sends the pictures there
-  at once. When Slack refuses a card with pictures (a file it has not
-  finished processing, say), the card is sent without them. Only when Slack
-  takes that is the refusal counted against the pictures
+  at once. When Slack refuses a card with pictures (a new file it has not
+  finished processing, say, or one shown before whose file has gone), the
+  card is sent with only the pictures it showed the last time Slack took it
+  (`shown_pictures`), and failing that with none, so a picture the owner
+  saw does not vanish while a new one waits. Only when Slack takes one of
+  those is the refusal counted against the pictures left out
   (`picture_refusals`), and the full card is tried again on the next pass.
-  After `PICTURE_TRIES` refusals in a row, the pictures the card never
-  showed go into `not_on_card`; those it showed the last time Slack took it
-  (`shown_pictures`) stay. Both counts are kept on the post, so a restart or
+  After `PICTURE_TRIES` refusals in a row, the pictures left out of the card
+  Slack took go into `not_on_card`, which ends the retries. Both counts are kept on the post, so a restart or
   a change of routes does not start them again. A failed upload (no `files:write`
   scope, say) never fails the route: the
   post keeps it in `attach_error`, which `twapp slack status` prints and
