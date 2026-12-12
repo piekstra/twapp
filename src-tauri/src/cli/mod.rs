@@ -6,6 +6,7 @@ pub mod who;
 pub mod yaks;
 pub mod config;
 pub mod fsutil;
+pub mod group;
 pub mod fork;
 pub mod harness;
 pub mod hub_link;
@@ -280,6 +281,24 @@ pub enum Commands {
         #[arg(long, conflicts_with = "name")]
         clear: bool,
         #[arg(long)]
+        dir: Option<String>,
+    },
+    /// List the session under another session, as if that session had
+    /// started it; or, with --backfill, find in Claude's transcripts the
+    /// session that started each session made before twapp recorded it
+    #[command(after_help = "Two ways to use it: --under with --dir, or --backfill with --yes.\n\nExamples:\n  twapp group --under ~/Dev/lead            List this session under ~/Dev/lead\n  twapp group --backfill                     List what the transcripts show, change nothing\n  twapp group --backfill --yes               List each session found under its starter")]
+    Group {
+        /// Directory of the session to list this one under
+        #[arg(long, value_name = "DIR", conflicts_with = "backfill", required_unless_present = "backfill")]
+        under: Option<String>,
+        /// Look for the starters of every session in the window that has none
+        #[arg(long)]
+        backfill: bool,
+        /// With --backfill, make the changes it lists
+        #[arg(long, conflicts_with = "under")]
+        yes: bool,
+        /// With --under: the session to list (default: current directory)
+        #[arg(long, value_name = "DIR", conflicts_with = "backfill")]
         dir: Option<String>,
     },
     /// List the session in its own lane instead of under the session that
@@ -856,6 +875,10 @@ pub fn run(cmd: Commands) -> i32 {
             WatchCommands::Log { topic, since, json } => watch::cmd_log(topic.as_deref(), since, json),
         },
         Commands::Effort { name, clear, dir } => cmd_effort(name, clear, dir.as_deref()),
+        Commands::Group { under, backfill, yes, dir } => match under {
+            Some(under) if !backfill => cmd_group_under(&under, dir.as_deref()),
+            _ => cmd_group_backfill(yes),
+        },
         Commands::Ungroup { dir } => cmd_ungroup(dir.as_deref()),
         Commands::Delete { dir, everything, yes } => cmd_delete(dir.as_deref(), everything, yes),
         Commands::Models { command } => match command {
@@ -1091,6 +1114,7 @@ pub fn create_session_core(
             new.separate,
             &crate::gui::hub::session_key(&work_dir.to_string_lossy()),
         ),
+        ungrouped: new.separate.then_some(true),
     };
     session::write_session(&work_dir, &session_data)?;
 
@@ -1480,6 +1504,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             quick_task: None,
             // Forked in place: the same directory, so the same place in the list.
             started_by: session_data.started_by,
+            ungrouped: session_data.ungrouped,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {
@@ -2353,15 +2378,124 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
     0
 }
 
+fn cmd_group_under(under: &str, dir: Option<&str>) -> i32 {
+    let session = target_dir(dir);
+    let starter = target_dir(Some(under));
+    if starter == session {
+        eprintln!("Error: a session cannot be listed under itself.");
+        return 1;
+    }
+    let starter_data = match session::read_session(std::path::Path::new(&starter)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Error: {} is not a session: {}", starter, e);
+            return 1;
+        }
+    };
+    let starter_of = |key: &str| session::read_session(std::path::Path::new(key)).ok().and_then(|d| d.started_by);
+    if group::would_loop(&session, &starter, starter_of) {
+        eprintln!("Error: {} is listed under this session already, directly or further down.", starter);
+        return 1;
+    }
+    match session::group_under(std::path::Path::new(&session), &starter) {
+        Ok(_) => {
+            hub_link::notify_changed();
+            println!("Listed under {}.", starter_data.name);
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
+}
+
+fn cmd_group_backfill(write: bool) -> i32 {
+    let Some(snapshot) = hub_link::snapshot() else {
+        eprintln!("twapp is not running; --backfill works on the sessions in the window.");
+        return 1;
+    };
+    let keys: Vec<String> = snapshot
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.get("key").and_then(|k| k.as_str()).map(str::to_string)).collect())
+        .unwrap_or_default();
+    let known = group::known_sessions(&keys);
+    let name_of: std::collections::HashMap<&str, &str> =
+        known.iter().map(|k| (k.key.as_str(), k.name.as_str())).collect();
+    let name = |key: &str| name_of.get(key).map(|n| n.to_string()).unwrap_or_else(|| key.to_string());
+    let findings = group::plan(&known, &group::all_launches());
+    let mut grouped = 0;
+    let mut failed = 0;
+    let mut ambiguous = Vec::new();
+    let mut kept_apart = Vec::new();
+    for finding in &findings {
+        match finding {
+            group::Finding::Group { session: s, under } => {
+                if write {
+                    match session::group_under_if_unset(std::path::Path::new(s), under) {
+                        Ok(true) => grouped += 1,
+                        Ok(false) => {
+                            println!("{}: left alone, it was grouped or ungrouped meanwhile", name(s));
+                            continue;
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!("Could not list {} under {}: {}", name(s), name(under), e);
+                            continue;
+                        }
+                    }
+                }
+                println!("{}  under  {}", name(s), name(under));
+            }
+            group::Finding::Ambiguous { name: n, sessions } => ambiguous.push((n.clone(), sessions.clone())),
+            group::Finding::KeptApart { session: s, under } => kept_apart.push((name(s), name(under), s.clone(), under.clone())),
+        }
+    }
+    let found = findings.len() - ambiguous.len() - kept_apart.len();
+    if !kept_apart.is_empty() {
+        println!(
+            "\nMade after twapp began recording starters, so listed on their own by choice (--separate or ungrouped); left alone:"
+        );
+        for (n, u, s, under) in &kept_apart {
+            println!("  {}  (started from {}): twapp group --under {} --dir {}", n, u, under, s);
+        }
+    }
+    if !ambiguous.is_empty() {
+        println!("\nMore than one fit; set these with 'twapp group --under <dir> --dir <session>':");
+        for (n, sessions) in &ambiguous {
+            println!("  {}: {}", n, sessions.join(", "));
+        }
+    }
+    if write {
+        if grouped > 0 {
+            hub_link::notify_changed();
+        }
+        println!("\nListed {} session(s) under the session that started them.", grouped);
+        if failed > 0 {
+            return 1;
+        }
+    } else if found == 0 {
+        println!("No session without a starter was found in the transcripts.");
+    } else {
+        println!("\n{} session(s) found. Run 'twapp group --backfill --yes' to list them so.", found);
+    }
+    0
+}
+
 fn cmd_ungroup(dir: Option<&str>) -> i32 {
+    let kept = "It stays on its own: 'twapp group --backfill' leaves it alone, and 'twapp group --under <dir>' lists it under a session again.";
     match session::ungroup(std::path::Path::new(&target_dir(dir))) {
         Ok(true) => {
             hub_link::notify_changed();
             println!("Listed on its own; it no longer shows under the session that started it.");
+            println!("{}", kept);
             0
         }
         Ok(false) => {
+            hub_link::notify_changed();
             println!("It is not listed under another session.");
+            println!("{}", kept);
             0
         }
         Err(e) => {
@@ -3416,6 +3550,12 @@ mod starter_tests {
         use clap::Parser;
         let cli = crate::Cli::try_parse_from(["twapp", "work", "--name", "x", "--quick", "--separate"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Work { separate: true, quick: true, .. })));
+        let cli = crate::Cli::try_parse_from(["twapp", "group", "--backfill", "--yes"]).unwrap();
+        assert!(matches!(cli.command, Some(super::Commands::Group { backfill: true, yes: true, under: None, .. })));
+        let cli = crate::Cli::try_parse_from(["twapp", "group", "--under", "/w/lead", "--dir", "/w/a"]).unwrap();
+        assert!(matches!(cli.command, Some(super::Commands::Group { under: Some(ref u), .. }) if u == "/w/lead"));
+        assert!(crate::Cli::try_parse_from(["twapp", "group"]).is_err());
+        assert!(crate::Cli::try_parse_from(["twapp", "group", "--under", "/w", "--yes"]).is_err());
         let cli = crate::Cli::try_parse_from(["twapp", "ungroup", "--dir", "/w"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Ungroup { dir: Some(ref d) }) if d == "/w"));
     }
