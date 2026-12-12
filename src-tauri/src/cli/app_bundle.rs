@@ -106,13 +106,18 @@ pub fn sign_identities(find_identity: &str, chosen: Option<&str>) -> Vec<SignIde
 /// Re-sign a .app bundle with the best identity this Mac has (see
 /// [`sign_identities`]), trying the next when one fails.
 pub fn resign_app_bundle(app_path: &Path) -> Result<(), String> {
-    let found = std::process::Command::new("security")
+    let found = match std::process::Command::new("security")
         .args(["find-identity", "-v", "-p", "codesigning"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(e) => {
+            println!("Warning: could not list signing identities ({e}); trying the local certificate and ad hoc.");
+            String::new()
+        }
+    };
     let chosen = std::env::var("TWAPP_SIGN_IDENTITY").ok();
-    let mut errors = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
     for identity in sign_identities(&found, chosen.as_deref()) {
         let result = std::process::Command::new("codesign")
             .args(["--force", "--deep", "-s", &identity.id])
@@ -120,6 +125,9 @@ pub fn resign_app_bundle(app_path: &Path) -> Result<(), String> {
             .output()
             .map_err(|e| format!("codesign failed: {}", e))?;
         if result.status.success() {
+            for error in &errors {
+                println!("Warning: could not sign with {error}");
+            }
             if identity.id == "-" {
                 println!(
                     "Warning: no signing identity worked, so {} is signed ad hoc and macOS will ask for its permissions again after every update.",
@@ -262,6 +270,21 @@ mod tests {
     fn an_identity_named_in_the_environment_is_tried_before_the_rest() {
         assert_eq!(ids(FOUND, Some("Mine"))[0], "Mine");
         assert_eq!(ids(FOUND, Some("  ")).len(), 3);
+    }
+
+    #[test]
+    fn only_a_well_formed_apple_development_line_is_taken_and_the_first_one_wins() {
+        let found = "  1) 12345 \"Apple Development: Short Hash (ABCDE12345)\"
+  2) ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ \"Apple Development: Not Hex (ABCDE12345)\"
+  3) 3333333333333333333333333333333333333333 \"Mac Developer: Apple Development: Elsewhere (ABCDE12345)\"
+  garbage
+  4) 4444444444444444444444444444444444444444 \"Apple Development: First (ABCDE12345)\"
+  5) 5555555555555555555555555555555555555555 \"Apple Development: Second (ABCDE12345)\"
+";
+        assert_eq!(
+            ids(found, None),
+            ["4444444444444444444444444444444444444444", "-"]
+        );
     }
 
     #[test]
