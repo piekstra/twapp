@@ -286,10 +286,10 @@ pub enum Commands {
     /// List the session under another session, as if that session had
     /// started it; or, with --backfill, find in Claude's transcripts the
     /// session that started each session made before twapp recorded it
-    #[command(after_help = "Examples:\n  twapp group --under ~/Dev/lead            List this session under ~/Dev/lead\n  twapp group --backfill                     List what the transcripts show, change nothing\n  twapp group --backfill --yes               List each session found under its starter")]
+    #[command(after_help = "Two ways to use it: --under with --dir, or --backfill with --yes.\n\nExamples:\n  twapp group --under ~/Dev/lead            List this session under ~/Dev/lead\n  twapp group --backfill                     List what the transcripts show, change nothing\n  twapp group --backfill --yes               List each session found under its starter")]
     Group {
-        /// The session to list this one under
-        #[arg(long, conflicts_with = "backfill", required_unless_present = "backfill")]
+        /// Directory of the session to list this one under
+        #[arg(long, value_name = "DIR", conflicts_with = "backfill", required_unless_present = "backfill")]
         under: Option<String>,
         /// Look for the starters of every session in the window that has none
         #[arg(long)]
@@ -297,8 +297,8 @@ pub enum Commands {
         /// With --backfill, make the changes it lists
         #[arg(long, conflicts_with = "under")]
         yes: bool,
-        /// Target session directory (default: current directory)
-        #[arg(long, conflicts_with = "backfill")]
+        /// With --under: the session to list (default: current directory)
+        #[arg(long, value_name = "DIR", conflicts_with = "backfill")]
         dir: Option<String>,
     },
     /// List the session in its own lane instead of under the session that
@@ -2392,16 +2392,10 @@ fn cmd_group_under(under: &str, dir: Option<&str>) -> i32 {
             return 1;
         }
     };
-    // Listing a session under one of the sessions listed under it would make a loop.
-    let mut cursor = starter_data.started_by.clone();
-    let mut steps = 0;
-    while let Some(key) = cursor {
-        if key == session || steps > 100 {
-            eprintln!("Error: {} is listed under this session already, directly or further down.", starter);
-            return 1;
-        }
-        steps += 1;
-        cursor = session::read_session(std::path::Path::new(&key)).ok().and_then(|d| d.started_by);
+    let starter_of = |key: &str| session::read_session(std::path::Path::new(key)).ok().and_then(|d| d.started_by);
+    if group::would_loop(&session, &starter, starter_of) {
+        eprintln!("Error: {} is listed under this session already, directly or further down.", starter);
+        return 1;
     }
     match session::group_under(std::path::Path::new(&session), &starter) {
         Ok(_) => {
@@ -2434,12 +2428,17 @@ fn cmd_group_backfill(write: bool) -> i32 {
     let mut grouped = 0;
     let mut failed = 0;
     let mut ambiguous = Vec::new();
+    let mut kept_apart = Vec::new();
     for finding in &findings {
         match finding {
             group::Finding::Group { session: s, under } => {
                 if write {
-                    match session::group_under(std::path::Path::new(s), under) {
-                        Ok(_) => grouped += 1,
+                    match session::group_under_if_unset(std::path::Path::new(s), under) {
+                        Ok(true) => grouped += 1,
+                        Ok(false) => {
+                            println!("{}: left alone, it was grouped or ungrouped meanwhile", name(s));
+                            continue;
+                        }
                         Err(e) => {
                             failed += 1;
                             eprintln!("Could not list {} under {}: {}", name(s), name(under), e);
@@ -2450,9 +2449,18 @@ fn cmd_group_backfill(write: bool) -> i32 {
                 println!("{}  under  {}", name(s), name(under));
             }
             group::Finding::Ambiguous { name: n, sessions } => ambiguous.push((n.clone(), sessions.clone())),
+            group::Finding::KeptApart { session: s, under } => kept_apart.push((name(s), name(under), s.clone(), under.clone())),
         }
     }
-    let found = findings.len() - ambiguous.len();
+    let found = findings.len() - ambiguous.len() - kept_apart.len();
+    if !kept_apart.is_empty() {
+        println!(
+            "\nMade after twapp began recording starters, so listed on their own by choice (--separate or ungrouped); left alone:"
+        );
+        for (n, u, s, under) in &kept_apart {
+            println!("  {}  (started from {}): twapp group --under {} --dir {}", n, u, under, s);
+        }
+    }
     if !ambiguous.is_empty() {
         println!("\nMore than one fit; set these with 'twapp group --under <dir> --dir <session>':");
         for (n, sessions) in &ambiguous {
@@ -2476,14 +2484,18 @@ fn cmd_group_backfill(write: bool) -> i32 {
 }
 
 fn cmd_ungroup(dir: Option<&str>) -> i32 {
+    let kept = "It stays on its own: 'twapp group --backfill' leaves it alone, and 'twapp group --under <dir>' lists it under a session again.";
     match session::ungroup(std::path::Path::new(&target_dir(dir))) {
         Ok(true) => {
             hub_link::notify_changed();
             println!("Listed on its own; it no longer shows under the session that started it.");
+            println!("{}", kept);
             0
         }
         Ok(false) => {
+            hub_link::notify_changed();
             println!("It is not listed under another session.");
+            println!("{}", kept);
             0
         }
         Err(e) => {

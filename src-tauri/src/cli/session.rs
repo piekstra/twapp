@@ -101,8 +101,10 @@ pub struct SessionData {
     /// key (`hub::session_key`). The window lists this session under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
-    /// Set by `twapp ungroup`: the session is listed on its own by choice,
-    /// so `twapp group --backfill` leaves it alone.
+    /// Set by `twapp ungroup`, **Show on its own** in the window and `twapp
+    /// work --separate`: the session is listed on its own by choice, so
+    /// `twapp group --backfill` leaves it alone. `twapp group --under`
+    /// clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ungrouped: Option<bool>,
 }
@@ -657,7 +659,21 @@ pub fn ungroup(work_dir: &Path) -> Result<bool, String> {
 }
 
 /// List a session under `starter` (a session key), as `twapp work` does for
-/// the sessions it starts. Returns the starter it had before.
+/// the sessions it starts, by hand: it replaces any starter and clears
+/// `ungrouped`. Returns the starter it had before.
+/// List a session under `starter` only if it still has no starter and was
+/// not taken out of a group: what `twapp group --backfill` found may be
+/// minutes old by the time it writes. Returns whether it changed.
+pub fn group_under_if_unset(work_dir: &Path, starter: &str) -> Result<bool, String> {
+    let mut data = read_session(work_dir)?;
+    if data.started_by.is_some() || data.ungrouped == Some(true) {
+        return Ok(false);
+    }
+    data.started_by = Some(starter.to_string());
+    write_session(work_dir, &data)?;
+    Ok(true)
+}
+
 pub fn group_under(work_dir: &Path, starter: &str) -> Result<Option<String>, String> {
     let mut data = read_session(work_dir)?;
     let before = data.started_by.replace(starter.to_string());
@@ -1232,6 +1248,14 @@ mod conversation_id_tests {
         assert_eq!(group_under(&dir, "/w/lead"), Ok(None));
         let data = read_session(&dir).unwrap();
         assert_eq!((data.started_by.as_deref(), data.ungrouped), (Some("/w/lead"), None));
+        assert_eq!(group_under_if_unset(&dir, "/w/other"), Ok(false), "a starter set meanwhile stays");
+        assert_eq!(ungroup(&dir), Ok(true));
+        assert_eq!(group_under_if_unset(&dir, "/w/other"), Ok(false), "an ungroup made meanwhile stays");
+        let mut data = read_session(&dir).unwrap();
+        data.ungrouped = None;
+        write_session(&dir, &data).unwrap();
+        assert_eq!(group_under_if_unset(&dir, "/w/other"), Ok(true));
+        assert_eq!(read_session(&dir).unwrap().started_by.as_deref(), Some("/w/other"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

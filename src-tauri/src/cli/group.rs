@@ -47,6 +47,9 @@ pub struct Launch {
 pub enum Finding {
     /// List `session` under `under`.
     Group { session: String, under: String },
+    /// The call names `under` as the starter, but `session` was made after
+    /// twapp began recording starters, so having none was a choice.
+    KeptApart { session: String, under: String },
     /// More than one session, or more than one starter, fits the name.
     Ambiguous { name: String, sessions: Vec<String> },
 }
@@ -286,30 +289,38 @@ fn close_in_time(launch: &Launch, session: &Known) -> bool {
         (Some(at), Some(created)) => {
             created >= at - Duration::minutes(2) && created <= at + Duration::minutes(15)
         }
-        _ => true,
+        // Without both times the match would rest on the name alone.
+        _ => false,
     }
 }
 
-/// Whether listing `session` under `under` would make a loop.
-fn makes_loop(
-    session: &str,
-    under: &str,
-    known: &HashMap<&str, &Known>,
-    planned: &BTreeMap<String, String>,
-) -> bool {
+/// Whether listing `session` under `under` would make a loop: `under` is
+/// `session` itself, or `session` is somewhere among `under`'s starters.
+/// `starter_of` gives a session's starter. A chain longer than any real one
+/// counts as a loop.
+pub fn would_loop(session: &str, under: &str, starter_of: impl Fn(&str) -> Option<String>) -> bool {
     let mut cursor = Some(under.to_string());
-    let mut steps = 0;
-    while let Some(key) = cursor {
-        if key == session || steps > known.len() + planned.len() {
-            return true;
+    for _ in 0..1000 {
+        match cursor {
+            None => return false,
+            Some(key) if key == session => return true,
+            Some(key) => cursor = starter_of(&key),
         }
-        steps += 1;
-        cursor = planned
-            .get(&key)
-            .cloned()
-            .or_else(|| known.get(key.as_str()).and_then(|k| k.started_by.clone()));
     }
-    false
+    true
+}
+
+/// When twapp began recording `started_by` (the merge of the change that
+/// added it). A session made since then that has no starter was started
+/// with `--separate` or taken out of its group, perhaps before `ungrouped`
+/// existed, so the backfill does not group it.
+pub const STARTERS_RECORDED_SINCE: &str = "2026-12-11T18:01:54Z";
+
+fn made_since_starters_were_recorded(session: &Known) -> bool {
+    let since = DateTime::parse_from_rfc3339(STARTERS_RECORDED_SINCE)
+        .map(|t| t.with_timezone(&Utc))
+        .ok();
+    matches!((session.created, since), (Some(c), Some(s)) if c >= s)
 }
 
 /// Work out which sessions to list under which, from the calls found.
@@ -369,7 +380,20 @@ pub fn plan(known: &[Known], launches: &[Launch]) -> Vec<Finding> {
             });
             continue;
         }
-        if makes_loop(&session, &under[0], &by_key, &planned) {
+        let starter_of = |key: &str| {
+            planned
+                .get(key)
+                .cloned()
+                .or_else(|| by_key.get(key).and_then(|k| k.started_by.clone()))
+        };
+        if would_loop(&session, &under[0], starter_of) {
+            continue;
+        }
+        if made_since_starters_were_recorded(k) {
+            findings.push(Finding::KeptApart {
+                session,
+                under: under[0].clone(),
+            });
             continue;
         }
         planned.insert(session.clone(), under[0].clone());
@@ -595,6 +619,68 @@ mod tests {
             sessions: vec!["/w/lead".into(), "/w/other".into()]
         }));
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn a_loop_is_found_however_deep() {
+        let starters: HashMap<&str, &str> =
+            [("/a", "/b"), ("/b", "/c"), ("/x", "/x2"), ("/x2", "/x")].into();
+        let starter_of = |k: &str| starters.get(k).map(|s| s.to_string());
+        for (session, under, loops) in [
+            ("/a", "/a", true),
+            ("/c", "/a", true),
+            ("/b", "/a", true),
+            ("/a", "/c", false),
+            ("/new", "/a", false),
+            ("/new", "/x", true),
+        ] {
+            assert_eq!(
+                would_loop(session, under, starter_of),
+                loops,
+                "{session} under {under}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_without_both_times_is_not_matched() {
+        let mut undated = session("/w/child", "child", &[], "2026-11-12T20:07:33Z");
+        undated.created = None;
+        let known = [
+            session("/w/lead", "lead", &["c-lead"], "2026-11-01T00:00:00Z"),
+            undated,
+        ];
+        assert!(plan(
+            &known,
+            &[launch("child", "c-lead", "/w/lead", "2026-11-12T20:07:30Z")]
+        )
+        .is_empty());
+        let known = [
+            session("/w/lead", "lead", &["c-lead"], "2026-11-01T00:00:00Z"),
+            session("/w/child", "child", &[], "2026-11-12T20:07:33Z"),
+        ];
+        let mut untimed = launch("child", "c-lead", "/w/lead", "2026-11-12T20:07:30Z");
+        untimed.at = None;
+        assert!(plan(&known, &[untimed]).is_empty());
+    }
+
+    #[test]
+    fn a_session_made_since_starters_were_recorded_is_reported_not_grouped() {
+        let known = [
+            session("/w/lead", "lead", &["c-lead"], "2026-12-01T00:00:00Z"),
+            session("/w/child", "child", &[], "2026-12-11T20:00:10Z"),
+        ];
+        let found = plan(
+            &known,
+            &[launch("child", "c-lead", "/w/lead", "2026-12-11T20:00:00Z")],
+        );
+        assert_eq!(
+            found,
+            [Finding::KeptApart {
+                session: "/w/child".into(),
+                under: "/w/lead".into()
+            }]
+        );
     }
 
     #[test]
