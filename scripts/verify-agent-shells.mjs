@@ -243,6 +243,9 @@ try {
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.locator('.run-pill .run-pill-head').click();
     await page.locator('.run-pill-card').waitFor();
+    // A lead that waits on the user says so in the head and does not sweep.
+    assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
+    assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
     // The pill's own tone colors its head, not every row it lists.
     const metaColor = (name) => page.locator('.run-pill-card .run-row', { hasText: name }).locator('.run-meta').evaluate((el) => getComputedStyle(el).color);
     assert.notEqual(await metaColor('Release api'), await metaColor('mup doctor'), 'a working row keeps its own color under a waiting lead');

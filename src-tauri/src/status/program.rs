@@ -9,7 +9,7 @@
 //! `Records` keeps a terminal's records as the protocol says a terminal does.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 
@@ -30,6 +30,28 @@ const MAX_DEPTH: usize = 8;
 const MAX_RECORDS: usize = 64;
 /// How long a finished record of a program in a shell tab stays listed.
 const ENDED_KEEP_SECS: u64 = 30 * 60;
+/// The least time between two answers to a terminal's queries. A program
+/// sends one query when it starts; output that repeats the sequence (a file
+/// printed with `cat`) gets an answer at most this often.
+const ANSWER_EVERY: Duration = Duration::from_millis(250);
+
+/// Decides when a terminal answers `OSC 7501 ; ?`: once for the queries in
+/// one chunk of output, and not again within `ANSWER_EVERY`.
+#[derive(Debug, Default)]
+pub struct QueryAnswers {
+    last: Option<Instant>,
+}
+
+impl QueryAnswers {
+    /// Whether to answer, given how many queries a chunk carried.
+    pub fn due(&mut self, queries: usize, now: Instant) -> bool {
+        if queries == 0 || self.last.is_some_and(|l| now.duration_since(l) < ANSWER_EVERY) {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PState {
@@ -175,10 +197,12 @@ impl Records {
             }
             Report::Set { state, id, kind, progress, app, title, msg } => {
                 let app = app.or_else(|| self.inherited_app(&id));
-                let prev = self.records.get(&id);
+                // A report after the record ended starts a new run of the
+                // program: the same tool started again later in the tab.
+                let prev = self.records.get(&id).filter(|r| r.ended.is_none());
                 let since = prev.map(|r| r.since).unwrap_or(now);
                 let live = matches!(state, PState::Working | PState::Blocked);
-                let ended = if live { None } else { prev.and_then(|r| r.ended).or(Some(now)) };
+                let ended = (!live).then_some(now);
                 self.records.insert(id.clone(), Record { id, state, kind, progress, app, title, msg, since, updated: now, ended });
                 while self.records.len() > MAX_RECORDS {
                     let Some(oldest) = self.records.values().min_by_key(|r| r.updated).map(|r| r.id.clone()) else { break };
@@ -259,13 +283,14 @@ impl Records {
 #[derive(Debug, Default)]
 pub struct TabPrograms {
     scanner: super::osc::OscScanner,
+    answers: QueryAnswers,
     pub records: Records,
 }
 
 impl TabPrograms {
-    /// Reads a chunk of the tab's output and returns how many queries it
-    /// carried, each of which the terminal answers with `QUERY_REPLY`.
-    pub fn feed(&mut self, bytes: &[u8], now: SystemTime) -> usize {
+    /// Reads a chunk of the tab's output. Returns whether the terminal
+    /// answers a query it carried, with `QUERY_REPLY`.
+    pub fn feed(&mut self, bytes: &[u8], now: SystemTime) -> bool {
         let mut queries = 0;
         for event in self.scanner.feed(bytes) {
             match event {
@@ -274,7 +299,16 @@ impl TabPrograms {
                 _ => {}
             }
         }
-        queries
+        self.answers.due(queries, Instant::now())
+    }
+
+    /// Applies the protocol's exit rule to a shell tab: working and blocked
+    /// records go once the tab's shell runs nothing. `shell_busy` is `None`
+    /// when the process table could not be read, which says nothing.
+    pub fn sweep(&mut self, shell_busy: Option<bool>) {
+        if shell_busy == Some(false) {
+            self.records.drop_live();
+        }
     }
 }
 
@@ -367,6 +401,45 @@ mod tests {
         assert_eq!(r.records.keys().collect::<Vec<_>>(), vec!["y"]);
         r.apply(set("state=clear"), t0);
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn a_report_after_the_end_starts_a_new_run() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let later = t0 + Duration::from_secs(ENDED_KEEP_SECS + 600);
+        let mut r = Records::default();
+        r.apply(set("state=working:app=mup"), t0);
+        r.apply(set("state=done:app=mup"), t0 + Duration::from_secs(60));
+        // The same tool, run again much later, reports only its outcome.
+        r.apply(set("state=done:app=mup"), later);
+        let runs = r.runs("tab-1", later);
+        assert_eq!(runs.len(), 1, "a fresh outcome is listed, not hidden as old");
+        assert_eq!(runs[0].started_at, stamp(later));
+        r.apply(set("state=working:app=mup"), later + Duration::from_secs(5));
+        assert_eq!(r.runs("tab-1", later)[0].started_at, stamp(later + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn queries_are_answered_once_per_chunk_and_not_too_often() {
+        let mut a = QueryAnswers::default();
+        let t = Instant::now();
+        assert!(!a.due(0, t));
+        assert!(a.due(1_000_000, t), "a chunk full of queries gets one answer");
+        assert!(!a.due(1, t + Duration::from_millis(100)));
+        assert!(a.due(1, t + Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn a_shell_tab_drops_live_records_only_when_its_shell_runs_nothing() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut tab = TabPrograms::default();
+        assert!(tab.feed(b"\x1b]7501;?\x07\x1b]7501;state=working:app=mup\x07\x1b]7501;state=done:id=a\x07", t0));
+        tab.sweep(None);
+        tab.sweep(Some(true));
+        assert_eq!(tab.records.runs("tab-1", t0).len(), 2, "a failed ps or a busy shell keeps them");
+        tab.sweep(Some(false));
+        let runs = tab.records.runs("tab-1", t0);
+        assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["tab-1:a"]);
     }
 
     #[test]

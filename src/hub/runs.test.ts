@@ -67,3 +67,11 @@ it("says what a program in a shell tab reports", () => {
   expect(runStateLabel(run({ kind: "program", state: "failed" }))).toBe("error");
   expect(lastWords(run({ kind: "program", last_event: "Fixing gh" }), undefined)).toBe("Fixing gh");
 });
+
+it("leads the pill with a run that waits on the user", () => {
+  const runs = [
+    run({ id: "newer", started_at: "2099-01-01T09:19:00Z" }),
+    run({ id: "waiting", kind: "program", waiting: "permission", started_at: "2099-01-01T09:00:00Z" }),
+  ];
+  expect(pillRuns(runs, now).map((r) => r.id)).toEqual(["waiting", "newer"]);
+});

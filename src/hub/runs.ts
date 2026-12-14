@@ -13,11 +13,13 @@ export function isRunning(run: Run): boolean {
 }
 
 /** The runs the status pill shows, the one it leads with first: running ones
- * newest first, then those that ended in the last few minutes, failures
- * first. */
+ * (those waiting on the user first) newest first, then those that ended in
+ * the last few minutes, failures first. */
 export function pillRuns(runs: Run[] | undefined, now: number): Run[] {
   const list = runs ?? [];
-  const running = list.filter(isRunning).sort((a, b) => b.started_at.localeCompare(a.started_at));
+  const running = list
+    .filter(isRunning)
+    .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.started_at.localeCompare(a.started_at));
   const fresh = list
     .filter((r) => !isRunning(r) && now - Date.parse(r.ended_at ?? r.started_at) < PILL_FRESH_MS)
     .sort((a, b) => Number(b.state === "failed") - Number(a.state === "failed") || (b.ended_at ?? "").localeCompare(a.ended_at ?? ""));

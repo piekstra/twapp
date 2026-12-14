@@ -1766,6 +1766,11 @@ impl Hub {
         self.update_badge();
     }
 
+    /// Input for a tab: keys the user types and the page terminal's replies.
+    /// It must stay on the `ops` queue: the hub puts its answer to a
+    /// program's OSC 7501 query there first (`on_ptyd_event`), and a reply
+    /// from the page that overtook it would tell the program the terminal
+    /// does not support the protocol.
     pub fn write(&self, key: &str, tab: &str, data: Vec<u8>) {
         if tab == MAIN_TAB {
             if let Some(s) = self.inner.lock().session(key) {
@@ -2176,16 +2181,18 @@ impl Hub {
                     let channel = t.and_then(|t| t.channel.clone());
                     (key, tab, tracker, programs, channel)
                 };
-                let queries = match (tracker, programs) {
+                let answer = match (tracker, programs) {
                     (Some(tracker), _) => tracker.lock().feed_output(&bytes),
                     (None, Some(programs)) => programs.lock().feed(&bytes, SystemTime::now()),
-                    (None, None) => 0,
+                    (None, None) => false,
                 };
-                // Answered here, before the terminal sees the bytes, so the
-                // reply reaches the program ahead of the terminal's answer to
-                // the device-attributes request it sends next: a program reads
-                // that answer arriving first as "not supported".
-                for _ in 0..queries {
+                // Answered here, before the page sees the bytes: the page's
+                // answer to the device-attributes request a program sends next
+                // goes through the same `ops` queue (`Hub::write`), so it can
+                // only follow, and a program reads it arriving first as "not
+                // supported". It goes on `ops` directly, not through
+                // `Hub::write`, which would take it for the user typing a draft.
+                if answer {
                     let _ = self.ops.send(TerminalOp::Write {
                         key: key.clone(),
                         tab: tab.clone(),
@@ -2389,13 +2396,10 @@ impl Hub {
             drop(tracker);
             for (tab, pty, programs) in &w.shells {
                 let mut programs = programs.lock();
-                // The protocol drops working and blocked records when their
-                // program exits; in a shell tab, that is when the shell has
-                // nothing running under it. A failed `ps` says nothing.
                 let tab_shell = live.get(pty).and_then(|(pid, _)| *pid);
-                if !ctx.procs.is_empty() && tab_shell.is_none_or(|pid| ctx.procs.children(pid).is_empty()) {
-                    programs.records.drop_live();
-                }
+                let shell_busy = (!ctx.procs.is_empty())
+                    .then(|| tab_shell.is_some_and(|pid| !ctx.procs.children(pid).is_empty()));
+                programs.sweep(shell_busy);
                 status.runs.extend(programs.records.runs(tab, ctx.now));
             }
             let harness = shell_pid.and_then(|pid| ctx.procs.find_harness(pid, provider));

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
 use super::osc::{OscEvent, OscScanner};
-use super::program::{Parsed, Records};
+use super::program::{Parsed, QueryAnswers, Records};
 use super::proctree::ProcTable;
 use super::runs::{Liveness, Run, RunsReader};
 use super::StatusRoots;
@@ -377,8 +377,10 @@ pub struct StatusTracker {
     thread_title: Option<String>,
     thread_title_read: Option<Instant>,
     runs: RunsReader,
-    /// The harness's own OSC 7501 records.
+    /// The harness's own OSC 7501 records, and when its queries were last
+    /// answered.
     program: Records,
+    answers: QueryAnswers,
 }
 
 const THREAD_TITLE_REFRESH_SECS: u64 = 30;
@@ -411,12 +413,13 @@ impl StatusTracker {
             thread_title_read: None,
             runs: RunsReader::default(),
             program: Records::default(),
+            answers: QueryAnswers::default(),
         }
     }
 
-    /// Reads a chunk of the main tab's output. Returns how many OSC 7501
-    /// queries it carried, each of which the terminal answers.
-    pub fn feed_output(&mut self, bytes: &[u8]) -> usize {
+    /// Reads a chunk of the main tab's output. Returns whether the terminal
+    /// answers an OSC 7501 query it carried.
+    pub fn feed_output(&mut self, bytes: &[u8]) -> bool {
         let mut queries = 0;
         for event in self.scanner.feed(bytes) {
             match event {
@@ -443,7 +446,7 @@ impl StatusTracker {
                 OscEvent::Program(Parsed::Report(report)) => self.program.apply(report, SystemTime::now()),
             }
         }
-        queries
+        self.answers.due(queries, Instant::now())
     }
 
     fn clear_notify(&mut self) {
@@ -763,8 +766,8 @@ mod tests {
     #[test]
     fn tracker_counts_queries_and_keeps_the_harness_records() {
         let mut t = StatusTracker::new(Claude);
-        assert_eq!(t.feed_output(b"\x1b]7501;?\x1b\\\x1b[c"), 1);
-        assert_eq!(t.feed_output(b"\x1b]7501;state=blocked:app=claude-code:kind=permission\x07"), 0);
+        assert!(t.feed_output(b"\x1b]7501;?\x1b\\\x1b[c"));
+        assert!(!t.feed_output(b"\x1b]7501;state=blocked:app=claude-code:kind=permission\x07"));
         assert_eq!(t.program.blocked().and_then(|r| r.kind.as_deref()), Some("permission"));
         t.program.drop_live();
         assert!(t.program.blocked().is_none());

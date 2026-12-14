@@ -163,9 +163,9 @@ export default function RunPill({
           <span className="run-dot" aria-hidden="true" />
           <span className="run-pill-label">{runLabel(lead)}</span>
           {others > 0 && <span className="run-pill-more">+{others}</span>}
-          <span className="run-pill-time">{isRunning(lead) ? runSpan(lead, now) : runStateLabel(lead)}</span>
+          <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? runSpan(lead, now) : runStateLabel(lead)}</span>
         </button>
-        <div className={`run-pill-bar${isRunning(lead) ? " moving" : ""}`} aria-hidden="true" />
+        <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />
         {open && (
           <ul className="run-list run-pill-card">
             {shown.map((r) => (
