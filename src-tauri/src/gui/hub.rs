@@ -1098,7 +1098,9 @@ impl Hub {
         inner.selected = persisted
             .selected
             .filter(|k| inner.sessions.iter().any(|s| &s.key == k));
+        let open: Vec<String> = inner.sessions.iter().map(|s| s.key.clone()).collect();
         drop(inner);
+        crate::status::feeds::sweep(&open, std::time::SystemTime::now());
 
         if let Ok(client) = self.ptyd() {
             for info in live.iter().filter(|i| i.alive) {
@@ -2006,6 +2008,7 @@ impl Hub {
             }
             ptys
         };
+        crate::status::feeds::remove(key);
         if let Ok(client) = self.ptyd() {
             for p in ptys {
                 client.kill(p).ok();
@@ -2834,7 +2837,7 @@ fn agent_env(key: &str, brief: Option<&str>) -> Vec<(String, String)> {
     // reports there (`status::program`), and would be listed twice.
     match crate::status::feeds::prepare(key) {
         Ok(dir) => env.push((status_feed::ENV_DIR.to_string(), dir.to_string_lossy().into_owned())),
-        Err(e) => log::warn!("no status feed directory for {}: {}", key, e),
+        Err(e) => log::warn!("no status feed directory for the agent tab: {}", e),
     }
     if let Some(brief) = brief {
         env.push((crate::cli::BRIEF_VAR.to_string(), brief.to_string()));

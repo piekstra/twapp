@@ -87,6 +87,42 @@ pub fn remove(key: &str) {
     }
 }
 
+/// Removes what a crash, a failed wake or a session deleted outside twapp
+/// left in the feed root: every entry that is not the directory of a session
+/// in `open` and has not been written for a day. A directory's age is its
+/// newest file's; a link is removed, never followed.
+pub fn sweep(open: &[String], now: SystemTime) {
+    sweep_in(&root(), open, now);
+}
+
+fn sweep_in(root: &Path, open: &[String], now: SystemTime) {
+    let kept: std::collections::HashSet<std::ffi::OsString> =
+        open.iter().filter_map(|k| dir_of(k).file_name().map(|n| n.to_os_string())).collect();
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        if kept.contains(&entry.file_name()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let mut newest = meta.modified().ok();
+        if meta.is_dir() {
+            for file in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                if let Some(t) = file.metadata().ok().and_then(|m| m.modified().ok()) {
+                    newest = newest.max(Some(t));
+                }
+            }
+        }
+        if !newest.is_some_and(|t| now.duration_since(t).unwrap_or_default() > KEEP) {
+            continue;
+        }
+        let removed = if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if let Err(e) = removed {
+            log::warn!("removing the stale status feeds in {}: {}", path.display(), e);
+        }
+    }
+}
+
 /// What a feed says about its run, for the window: the run's root record
 /// and its other records as they stand (a run that ended or was lost keeps
 /// only its done and error records, and its blocked ones while its end
@@ -1022,6 +1058,42 @@ mod tests {
         kept.sort();
         assert_eq!(left, kept, "a quiet running run, a recent wait and recent runs stay");
         assert_eq!(reader.files.len(), 3);
+    }
+
+    #[test]
+    fn the_sweep_removes_what_no_open_session_holds_after_a_day() {
+        let root = std::env::temp_dir().join(format!("twapp-feeds-sweep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let open_key = "/work/open".to_string();
+        let aged = |path: &Path, t: SystemTime| std::fs::File::open(path).unwrap().set_modified(t).unwrap();
+        let day_ago = now() - KEEP - Duration::from_secs(60);
+        let dir = |name: &str, t: SystemTime, file: Option<SystemTime>| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            if let Some(ft) = file {
+                std::fs::write(d.join("r.jsonl"), "").unwrap();
+                aged(&d.join("r.jsonl"), ft);
+            }
+            aged(&d, t);
+            d
+        };
+        let open = dir(dir_of(&open_key).file_name().unwrap().to_str().unwrap(), day_ago, Some(day_ago));
+        let orphan = dir("0000000000000001", day_ago, Some(day_ago));
+        let recent = dir("0000000000000002", day_ago, Some(now()));
+        let empty = dir("0000000000000003", day_ago, None);
+        std::fs::write(root.join("stray"), "").unwrap();
+        aged(&root.join("stray"), day_ago);
+        let target = std::env::temp_dir().join(format!("twapp-feeds-sweep-target-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("0000000000000004")).unwrap();
+
+        sweep_in(&root, &[open_key], now() + Duration::from_secs(60));
+        assert!(open.is_dir(), "an open session's directory stays, however old");
+        assert!(recent.is_dir(), "a directory written within a day stays");
+        assert!(!orphan.exists() && !empty.exists() && !root.join("stray").exists(), "what no open session holds goes after a day");
+        assert!(std::fs::symlink_metadata(root.join("0000000000000004")).is_err() && target.is_dir(), "a link goes, its target stays");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&target);
     }
 
     #[test]
