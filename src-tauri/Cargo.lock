@@ -3491,6 +3491,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
+name = "status-feed"
+version = "0.1.0"
+source = "git+https://github.com/piekstra/status-feed?tag=v0.1.1#875df1fea4a26429fe33a6daff026a1d9621baa7"
+dependencies = [
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "string_cache"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4308,6 +4321,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "status-feed",
  "tauri",
  "tauri-build",
  "tauri-plugin-log",

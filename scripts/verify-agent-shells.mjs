@@ -1,7 +1,8 @@
 // Headless UI check of the commands an agent runs: the status pill over the
 // terminal (collapsed, opened, closed by Escape and by a click outside), the
 // Running section in the session panel, and the count on each session's row,
-// in both themes at three sidebar widths. Native commands use synthetic
+// in both themes at three sidebar widths, plus the stages, actions and links
+// of programs that report in a status feed. Native commands use synthetic
 // session data; times are set relative to now.
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -80,6 +81,8 @@ async function open(browser, theme, width, snapshot) {
     localStorage.setItem('twapp-layout', JSON.stringify({ mode: 'right', sidebarWidth: width, switcherCollapsedLanes: [] }));
     window.__THEME = theme;
     window.__outputReads = 0;
+    window.__copied = [];
+    window.__opened = [];
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
       return String(type).startsWith('webgl') ? null : getContext.call(this, type, ...rest);
@@ -125,6 +128,14 @@ async function open(browser, theme, width, snapshot) {
         if (cmd === 'plugin:event|listen') {
           (listeners[args.event] ??= []).push(args.handler);
           return ++counter;
+        }
+        if (cmd === 'hub_copy_text') {
+          window.__copied.push(args.text);
+          return null;
+        }
+        if (cmd === 'plugin:opener|open_url') {
+          window.__opened.push(args.url);
+          return null;
         }
         if (cmd === 'hub_run_outputs') {
           window.__outputReads += 1;
@@ -254,6 +265,85 @@ try {
     assert.notEqual(await metaColor('Release api'), await metaColor('mup doctor'), 'a working row keeps its own color under a waiting lead');
     await page.screenshot({ path: path.join(dir, `programs-${theme}.png`) });
     results.push(`programs ${theme}: ok`);
+    await page.close();
+  }
+
+  // Programs an agent ran that report in a status feed: a release on the
+  // background call that ran it, with its stages, the gate's approval
+  // command, a link, a warning and the build it started; and two feed runs
+  // no call is known to have started, one lost and one ended.
+  const rec = (over) => ({ id: null, title: null, state: 'working', kind: null, progress: null, msg: null, ...over });
+  const detail = (over) => ({
+    run: 'r', app: 'shipit', version: null, title: null, condition: 'running', root: null, records: [], links: [], actions: [], notes: [], end: null, children: [], ...over,
+  });
+  const release = detail({
+    run: '20261214T150203Z-shipit-48211-a1b2', version: '1.42.0', title: 'release api 2.4.1 to production',
+    root: rec({ title: 'release api 2.4.1', progress: 40, msg: 'Waiting on the gate' }),
+    records: [
+      rec({ id: 'api', title: 'api' }),
+      rec({ id: 'api/run', title: 'Run', state: 'done', msg: 'Workflow 9123 started' }),
+      rec({ id: 'api/gate', title: 'Gate', state: 'blocked', kind: 'permission', msg: 'Apply waits on environment protection rules for the production environment' }),
+      rec({ id: 'api/infra', title: 'Infra', progress: 60, msg: 'Applying 3 of 5 tasks' }),
+    ],
+    links: [{ record: 'api/run', rel: 'run', label: 'Deploy workflow run', url: 'https://ci.example.com/runs/9123' }],
+    actions: [{ record: 'api/gate', label: 'Approve the production apply', command: 'shipit approve 11f72f --environment production --reason "release api 2.4.1"', url: null }],
+    notes: [{ record: 'api', level: 'warn', msg: 'Production carries little traffic before 9am' }],
+    children: [detail({ run: 'c', app: 'buildit', title: 'build the api image', root: rec({ progress: 60, msg: 'Pushing layers' }) })],
+  });
+  const feeds = [
+    run({
+      id: 'toolu_release', task_id: 'brel', background: true, started_at: ago(300), description: 'Release api to production',
+      command: 'shipit release api 2.4.1 --env production', output_path: `${tasks}/brel.output`,
+      waiting: 'permission', progress: 40, last_event: 'Gate: Apply waits on environment protection rules for the production environment', feed: release,
+    }),
+    run({
+      id: 'feed:lost', kind: 'feed', description: 'release jobs 1.0.4 to production', command: 'shipit 1.42.0', started_at: ago(900), ended_at: ago(600), state: 'stopped',
+      feed: detail({ condition: 'lost', title: 'release jobs 1.0.4 to production', records: [rec({ id: 'jobs/run', title: 'Run', state: 'done', msg: 'Workflow 9120 started' })] }),
+    }),
+    run({
+      id: 'feed:ended', kind: 'feed', description: 'release web 7.0.2 to staging', command: 'shipit 1.42.0', started_at: ago(1200), ended_at: ago(900), state: 'done', exit_code: 0,
+      last_event: 'web serves 7.0.2 in staging',
+      feed: detail({ condition: 'ended', records: [rec({ id: 'web/run', title: 'Run', state: 'done' }), rec({ id: 'web/check', title: 'Check', state: 'error', msg: 'Error rate above baseline' })], end: { state: 'done', kind: null, exit: 0, msg: 'web serves 7.0.2 in staging' } }),
+    }),
+  ];
+  for (const theme of ['light', 'dark']) for (const width of [260, 340, 480]) {
+    const page = await open(browser, theme, width, snapshotWith(feeds, []));
+    const card = page.locator('.runs-card');
+    await card.waitFor();
+    const row = card.locator('.run-row', { hasText: 'Release api to production' });
+    // Each stage's state is spoken before its label.
+    assert.deepEqual(await row.locator('.feed-stage-label').allTextContents(), [
+      'working: api', 'done: Run', 'waits on your approval: Gate', 'working: Infra', 'working: build the api image',
+    ], 'stages in order, the started build last');
+    assert.ok((await row.locator('.feed-stage', { hasText: 'Gate' }).getAttribute('class')).includes('tone-waiting'));
+    assert.ok((await row.locator('.feed-stage', { hasText: 'Infra' }).innerText()).includes('60%'));
+    assert.equal(await row.locator('.feed-head .run-kind').innerText(), 'shipit 1.42.0');
+    assert.ok((await row.innerText()).includes('waits on your approval'), 'the row says what it waits on');
+    assert.ok((await row.innerText()).includes('Production carries little traffic before 9am'));
+    // Nothing is run or opened until the user clicks, and Copy copies the
+    // command exactly.
+    assert.deepEqual(await page.evaluate(() => [window.__copied, window.__opened]), [[], []]);
+    await row.getByRole('button', { name: /^Copy shipit approve/ }).click();
+    await row.getByRole('button', { name: 'Copied' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__copied), ['shipit approve 11f72f --environment production --reason "release api 2.4.1"']);
+    assert.deepEqual(await page.evaluate(() => window.__opened), []);
+    await row.getByRole('link', { name: 'Deploy workflow run' }).click();
+    assert.deepEqual(await page.evaluate(() => window.__opened), ['https://ci.example.com/runs/9123']);
+    const lost = card.locator('.run-row', { hasText: 'release jobs' });
+    assert.ok((await lost.innerText()).includes('stopped without reporting how it ended'));
+    assert.ok((await lost.innerText()).includes('status feed'));
+    const ended = card.locator('.run-row', { hasText: 'release web' });
+    assert.ok((await ended.locator('.feed-stage', { hasText: 'Check' }).getAttribute('class')).includes('tone-error'));
+    // The pill lists the runs without their feeds.
+    await page.locator('.run-pill .run-pill-head').click();
+    await page.locator('.run-pill-card').waitFor();
+    assert.equal(await page.locator('.run-pill-card .feed').count(), 0);
+    assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
+    await page.mouse.click(200, 600);
+    const wide = [...await overflowing(page, '.runs-card'), ...await overflowing(page, '.run-pill')];
+    assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
+    await page.locator('.session-panel').screenshot({ path: path.join(dir, `feeds-${theme}-${width}.png`) });
+    results.push(`feeds ${theme} ${width}: ok`);
     await page.close();
   }
 } finally {

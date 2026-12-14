@@ -1,0 +1,2 @@
+{"type":"run","t":"2099-01-01T09:12:00.000Z","feed":"1.0","run":"20990101T091200Z-buildit-4102-c3d4","app":"buildit","title":"build the api image","pid":4102,"parent":"20990101T091000Z-shipit-4101-a1b2"}
+{"type":"status","t":"2099-01-01T09:12:00.100Z","state":"working","title":"build the api image","msg":"Pushing layers","progress":60}

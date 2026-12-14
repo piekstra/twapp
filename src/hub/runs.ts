@@ -1,4 +1,4 @@
-import type { Run } from "./api";
+import type { FeedDetail, FeedRecord, Run } from "./api";
 
 /** How long an ended run stays in the status pill. The panel lists it for
  * the half hour the backend keeps it. */
@@ -92,4 +92,96 @@ export function announceChanges(prev: Map<string, string>, runs: Run[]): { said:
     return wasLive && before !== heard(r) && (!isRunning(r) || !!r.waiting);
   });
   return { said, next: new Map(runs.map((r) => [r.id, heard(r)])) };
+}
+
+/** Stages the Running section shows per feed at most. */
+export const FEED_STAGES = 12;
+
+const STAGE_GLYPH: Record<FeedRecord["state"], string> = {
+  working: "●",
+  blocked: "◆",
+  done: "✓",
+  error: "✕",
+  idle: "○",
+};
+
+const STAGE_TONE: Record<FeedRecord["state"], string> = {
+  working: "working",
+  blocked: "waiting",
+  done: "done",
+  error: "error",
+  idle: "quiet",
+};
+
+const STAGE_WORDS: Record<FeedRecord["state"], string> = {
+  working: "working",
+  blocked: "waits on you",
+  done: "done",
+  error: "failed",
+  idle: "stopped",
+};
+
+export interface Stage {
+  record: FeedRecord;
+  /** How far under the shallowest record it sits. */
+  depth: number;
+  label: string;
+  glyph: string;
+  tone: string;
+  /** Its state in words, for a screen reader. */
+  said: string;
+}
+
+/** A record as a stage: its glyph and tone by state, and its title or the
+ * last part of its id as its label. */
+export function stage(record: FeedRecord, depth = 0): Stage {
+  const blocked = record.state === "blocked" && record.kind ? WAITING[record.kind] : undefined;
+  return {
+    record,
+    depth,
+    label: record.title ?? record.id?.split("/").pop() ?? "",
+    glyph: STAGE_GLYPH[record.state] ?? "○",
+    tone: STAGE_TONE[record.state] ?? "quiet",
+    said: blocked ?? STAGE_WORDS[record.state] ?? record.state,
+  };
+}
+
+/** A feed's records as stages, in the order the backend sends them (each
+ * under its parent), indented by their place in the id. */
+export function feedStages(feed: FeedDetail): Stage[] {
+  const depth = (r: FeedRecord) => (r.id ?? "").split("/").length;
+  const top = Math.min(...feed.records.map(depth));
+  return feed.records.map((r) => stage(r, depth(r) - top));
+}
+
+/** The program a feed came from, with its version. */
+export function feedProgram(feed: FeedDetail): string {
+  return feed.version ? `${feed.app} ${feed.version}` : feed.app;
+}
+
+/** What the feed's condition says about its run, when its state alone does
+ * not: it stopped without reporting how it ended, or cannot be checked. */
+export function feedConditionLabel(feed: FeedDetail): string | null {
+  switch (feed.condition) {
+    case "lost":
+      return "stopped without reporting how it ended";
+    case "unknown":
+      return "ran where it cannot be checked from here";
+    default:
+      return null;
+  }
+}
+
+/** A run a feed run started, as one stage: its root record, or how it
+ * ended. */
+export function childStage(feed: FeedDetail): Stage {
+  const state = feed.root?.state ?? (feed.end?.state as FeedRecord["state"] | undefined) ?? (feed.condition === "running" ? "working" : "idle");
+  return stage({
+    id: null,
+    title: feed.title ?? feed.app,
+    state,
+    kind: feed.root?.kind ?? feed.end?.kind ?? null,
+    progress: feed.root?.progress ?? null,
+    msg: feed.root?.msg ?? feed.end?.msg ?? null,
+  });
 }

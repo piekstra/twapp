@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
+use super::feeds::{FeedsReader, Lookup};
 use super::osc::{OscEvent, OscScanner};
 use super::program::ProgramStatus;
 use super::proctree::ProcTable;
@@ -61,7 +62,9 @@ pub struct SessionStatus {
     #[serde(default)]
     pub background_agents: Vec<String>,
     /// The commands the agent runs or ran lately (Claude's Bash calls and
-    /// monitors), running ones first.
+    /// monitors), with what the programs they ran report in the session's
+    /// status feeds, and the feed runs no command is known to have started;
+    /// running ones first.
     #[serde(default)]
     pub runs: Vec<Run>,
 }
@@ -380,6 +383,7 @@ pub struct StatusTracker {
     thread_title: Option<String>,
     thread_title_read: Option<Instant>,
     runs: RunsReader,
+    feeds: FeedsReader,
     /// The harness's own OSC 7501 records, and when its queries were last
     /// answered.
     program: ProgramStatus,
@@ -414,6 +418,7 @@ impl StatusTracker {
             thread_title: None,
             thread_title_read: None,
             runs: RunsReader::default(),
+            feeds: FeedsReader::default(),
             program: ProgramStatus::default(),
         }
     }
@@ -554,6 +559,20 @@ impl StatusTracker {
             AgentProvider::Antigravity => {}
         }
         s.notify = self.notify.clone();
+
+        self.feeds.read(&super::feeds::dir_of(&probe.key));
+        let here = status_feed::Here::this_host(ctx.now.into());
+        self.feeds.prune(&here, ctx.now);
+        let shell_runs = self.feeds.attach(
+            shell_runs,
+            &Lookup {
+                here: &here,
+                harness: harness_pid,
+                procs: &ctx.procs,
+                stdout: &super::proctree::stdout_path,
+                now: ctx.now,
+            },
+        );
 
         let (state, detail) = decide(&s);
         if state == State::Working {

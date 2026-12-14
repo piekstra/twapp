@@ -2502,6 +2502,156 @@ kbd {
   color: var(--text-3);
 }
 
+/* What a program reports in its status feed, under its run in the Running
+   section: stages, actions, links, warnings and the runs it started. */
+.feed {
+  grid-column: 2 / 4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.feed-head {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.feed-condition {
+  color: var(--text-3);
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-stages,
+.feed-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.feed-stage,
+.feed-note {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.feed-glyph {
+  flex-shrink: 0;
+  width: 10px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--run-tone);
+}
+
+.feed-stage-label {
+  flex-shrink: 0;
+  max-width: 45%;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-stage-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-stage.tone-waiting .feed-stage-msg,
+.feed-stage.tone-error .feed-stage-msg {
+  color: var(--state-alert-text);
+}
+
+.feed-stage-progress {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.feed-more {
+  padding-left: 16px;
+  color: var(--text-3);
+}
+
+.feed-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.feed-action > :first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.feed-action-label {
+  color: var(--text-2);
+}
+
+.feed-command {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-s);
+  background: var(--surface-1);
+  font: 11px var(--font-mono);
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.feed-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 10px;
+  min-width: 0;
+}
+
+.feed-links .text-link {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-note-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-note.tone-error .feed-note-msg {
+  color: var(--state-alert-text);
+}
+
+.feed-child {
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
 .runs-card {
   margin: 0 10px 6px;
   padding: 8px 12px 4px;

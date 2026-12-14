@@ -1594,6 +1594,13 @@ impl Hub {
                 env: {
                     let mut env = session_env(key);
                     env.push((crate::cli::quick::AGENT_TAB_VAR.to_string(), "1".to_string()));
+                    // The agent's tab only: a program in a shell tab has the
+                    // terminal and reports there (`status::program`), and
+                    // would be listed twice.
+                    match crate::status::feeds::prepare(key) {
+                        Ok(dir) => env.push((status_feed::ENV_DIR.to_string(), dir.to_string_lossy().into_owned())),
+                        Err(e) => log::warn!("no status feed directory for {}: {}", key, e),
+                    }
                     if let Some(brief) = &args.brief {
                         env.push((crate::cli::BRIEF_VAR.to_string(), brief.clone()));
                     }
@@ -1902,6 +1909,7 @@ impl Hub {
                 client.kill(p).ok();
             }
         }
+        crate::status::feeds::remove(key);
         // An archived session opened again keeps its copy current.
         let dir = PathBuf::from(key);
         if was_open && crate::cli::archive::is_archived(&dir) {
@@ -2518,6 +2526,9 @@ impl Hub {
             for p in ptys {
                 client.kill(p).ok();
             }
+        }
+        for (key, _) in &finished {
+            crate::status::feeds::remove(key);
         }
         self.persist();
         self.emit_changed();
