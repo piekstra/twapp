@@ -88,10 +88,21 @@ async function open(browser, theme, width, snapshot) {
     const callbacks = {};
     const listeners = {};
     // A run ends: the window hears that sessions changed and reads them again.
+    const changed = () => {
+      for (const handler of listeners['hub:changed'] ?? []) callbacks[handler]?.({ event: 'hub:changed', id: handler, payload: null });
+    };
     window.__endRun = (id, state, code) => {
       const run = snapshot.sessions.find((s) => s.key === '/work/alpha').status.runs.find((r) => r.id === id);
       Object.assign(run, { state, exit_code: code, ended_at: new Date().toISOString() });
-      for (const handler of listeners['hub:changed'] ?? []) callbacks[handler]?.({ event: 'hub:changed', id: handler, payload: null });
+      changed();
+    };
+    // Every run ended long ago: the pill has nothing left to show.
+    window.__ageOut = () => {
+      const long = new Date(Date.now() - 20 * 60_000).toISOString();
+      for (const run of snapshot.sessions.find((s) => s.key === '/work/alpha').status.runs) {
+        Object.assign(run, { state: run.state === 'running' ? 'done' : run.state, ended_at: long });
+      }
+      changed();
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     window.__TAURI_INTERNALS__ = {
@@ -187,7 +198,13 @@ try {
     // A run that ends is said once, politely, to a screen reader.
     await page.evaluate(() => window.__endRun('toolu_tests', 'failed', 2));
     await page.waitForFunction(() =>
-      [...document.querySelectorAll('.run-pill [role=status]')].some((el) => el.textContent === 'Run the Rust tests: exit 2'));
+      [...document.querySelectorAll('[role=status]')].some((el) => el.textContent === 'Run the Rust tests: exit 2'));
+
+    // A pill that goes away while it has the keyboard gives it to the terminal.
+    await pill.locator('.run-pill-head').focus();
+    await page.evaluate(() => window.__ageOut());
+    await pill.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.closest('.hub-terminal-host'));
     results.push(`${theme} ${width}: ok`);
     await page.close();
   }

@@ -88,6 +88,15 @@ export default function RunPill({
     states.current = new Map((runs ?? []).map((r) => [r.id, r.state]));
     if (ended.length > 0) setSaid(ended.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
+  // Cleared once said, so nothing repeats it later.
+  useEffect(() => {
+    if (!said) return;
+    const id = setTimeout(() => setSaid(""), 5000);
+    return () => clearTimeout(id);
+  }, [said]);
+  // Whether the keyboard is on the pill, kept while it is mounted: once it
+  // goes away its element is gone too.
+  const focused = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -101,8 +110,11 @@ export default function RunPill({
   useEffect(() => {
     if (!empty) return;
     setOpen(false);
-    // The pill is going away under the keyboard.
-    if (ref.current?.contains(document.activeElement)) onLeave();
+    // The pill went away under the keyboard.
+    if (focused.current) {
+      focused.current = false;
+      onLeave();
+    }
   }, [empty]);
 
   const close = () => {
@@ -110,46 +122,57 @@ export default function RunPill({
     onLeave();
   };
 
-  if (empty) return <span className="sr-only" role="status">{said}</span>;
+  // One status line for the pill's whole life, so a screen reader hears each
+  // end once whether the pill shows or not.
+  const status = (
+    <span className="sr-only" role="status">
+      {said}
+    </span>
+  );
+  if (empty) return status;
   const lead = shown[0];
   const others = shown.length - 1;
   const runningCount = shown.filter(isRunning).length;
   return (
-    <div
-      ref={ref}
-      className={`run-pill tone-${tone(lead)}${open ? " open" : ""}`}
-      onKeyDown={(e) => {
-        // Escape here closes the card; it never reaches the terminal.
-        if (e.key === "Escape" && open) {
-          e.stopPropagation();
-          close();
-        }
-      }}
-    >
-      <button
-        className="run-pill-head"
-        onClick={() => (open ? close() : setOpen(true))}
-        aria-expanded={open}
-        aria-label={[runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ")}
-        title={runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now"}
+    <>
+      {status}
+      <div
+        ref={ref}
+        className={`run-pill tone-${tone(lead)}${open ? " open" : ""}`}
+        onFocus={() => (focused.current = true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focused.current = false;
+        }}
+        onKeyDown={(e) => {
+          // Escape here closes the card; it never reaches the terminal.
+          if (e.key === "Escape" && open) {
+            e.stopPropagation();
+            close();
+          }
+        }}
       >
-        <span className="run-dot" aria-hidden="true" />
-        <span className="run-pill-label">{runLabel(lead)}</span>
-        {others > 0 && <span className="run-pill-more">+{others}</span>}
-        <span className="run-pill-time">{isRunning(lead) ? runSpan(lead, now) : runStateLabel(lead)}</span>
-      </button>
-      <span className="sr-only" role="status">
-        {said}
-      </span>
-      <div className={`run-pill-bar${isRunning(lead) ? " moving" : ""}`} aria-hidden="true" />
-      {open && (
-        <ul className="run-list run-pill-card">
-          {shown.map((r) => (
-            <RunRow key={r.id} run={r} outputs={outputs} now={now} />
-          ))}
-        </ul>
-      )}
-    </div>
+        <button
+          className="run-pill-head"
+          onClick={() => (open ? close() : setOpen(true))}
+          aria-expanded={open}
+          aria-label={[runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ")}
+          title={runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now"}
+        >
+          <span className="run-dot" aria-hidden="true" />
+          <span className="run-pill-label">{runLabel(lead)}</span>
+          {others > 0 && <span className="run-pill-more">+{others}</span>}
+          <span className="run-pill-time">{isRunning(lead) ? runSpan(lead, now) : runStateLabel(lead)}</span>
+        </button>
+        <div className={`run-pill-bar${isRunning(lead) ? " moving" : ""}`} aria-hidden="true" />
+        {open && (
+          <ul className="run-list run-pill-card">
+            {shown.map((r) => (
+              <RunRow key={r.id} run={r} outputs={outputs} now={now} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
   );
 }
 

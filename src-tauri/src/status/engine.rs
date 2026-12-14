@@ -470,7 +470,7 @@ impl StatusTracker {
                             harness_started_ms: file.and_then(|f| f.started_at),
                             writing: harness_pid
                                 .filter(|_| self.runs.watches_output())
-                                .map(|pid| ctx.procs.stdout_paths_below(pid)),
+                                .map(|pid| super::proctree::stdout_paths(&ctx.procs.descendants(pid))),
                         };
                         shell_runs = self.runs.shown(&live, ctx.now);
                         transcript_path = Some(path.to_string_lossy().into_owned());

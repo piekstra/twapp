@@ -378,7 +378,10 @@ impl RunsReader {
                 || matches!((started, live.harness_started_ms), (Some(s), Some(h)) if s + CLOCK_SLACK_MS < h as i64);
             let unwritten = match (&run.output_path, &live.writing) {
                 (Some(path), Some(writing)) if run.kind == RunKind::Shell => {
-                    if writing.contains(Path::new(path)) {
+                    // The kernel names files by their real path; the
+                    // transcript may name one through a link (`/tmp`).
+                    let real = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+                    if writing.contains(&real) || writing.contains(Path::new(path)) {
                         writing_ids.insert(run.id.clone());
                         false
                     } else {
@@ -696,6 +699,31 @@ mod tests {
         // Past it, it is stopped, at the time it was found so.
         let run = find(&reader.shown(&unwritten, fixture_now() + GRACE), "toolu_bg_running").clone();
         assert_eq!((run.state, run.ended_at.as_deref()), (RunState::Stopped, Some("2099-01-01T09:20:10.000Z")));
+    }
+
+    #[test]
+    fn an_output_file_named_through_a_link_is_matched_by_its_real_path() {
+        let dir = std::env::temp_dir().join(format!("twapp-runs-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("real/tasks")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        std::fs::write(dir.join("real/tasks/b1.output"), "").unwrap();
+        let named = dir.join("link/tasks/b1.output");
+        let t = Transcript::new(&format!(
+            concat!(
+                r#"{{"type":"assistant","timestamp":"2099-01-01T09:18:00.000Z","message":{{"content":[{{"type":"tool_use","id":"toolu_bg","name":"Bash","input":{{"command":"sleep 600","run_in_background":true}}}}]}}}}"#,
+                "\n",
+                r#"{{"type":"user","timestamp":"2099-01-01T09:18:01.000Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_bg","content":"running","is_error":false}}]}},"toolUseResult":{{"backgroundTaskId":"b1","backgroundOutputPath":"{}"}}}}"#,
+                "\n"
+            ),
+            named.display()
+        ));
+        let mut reader = RunsReader::default();
+        reader.read(&t.0);
+        let real = dir.join("real/tasks/b1.output").canonicalize().unwrap();
+        let writing = Liveness { writing: Some([real].into_iter().collect()), ..alive() };
+        reader.shown(&writing, fixture_now());
+        assert_eq!(find(&reader.shown(&writing, fixture_now() + GRACE), "toolu_bg").state, RunState::Running);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

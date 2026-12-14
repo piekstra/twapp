@@ -164,11 +164,6 @@ impl ProcTable {
         false
     }
 
-    /// The files the processes below `root` have as standard output.
-    pub fn stdout_paths_below(&self, root: u32) -> std::collections::HashSet<std::path::PathBuf> {
-        self.descendants(root).into_iter().filter_map(stdout_path).collect()
-    }
-
     /// The shallowest process under `shell_pid` that is the provider's CLI.
     pub fn find_harness(&self, shell_pid: u32, provider: AgentProvider) -> Option<u32> {
         self.descendants(shell_pid).into_iter().find(|pid| {
@@ -222,6 +217,12 @@ pub fn stdout_path(pid: u32) -> Option<std::path::PathBuf> {
 #[cfg(not(target_os = "macos"))]
 pub fn stdout_path(_pid: u32) -> Option<std::path::PathBuf> {
     None
+}
+
+/// The files these processes have as standard output, asked of the kernel
+/// now rather than read from a snapshot.
+pub fn stdout_paths(pids: &[u32]) -> std::collections::HashSet<std::path::PathBuf> {
+    pids.iter().filter_map(|pid| stdout_path(*pid)).collect()
 }
 
 /// The full command line of a process.
@@ -360,6 +361,7 @@ garbage line
             let _ = c.kill();
             let _ = c.wait();
         }
+        // The kernel names the file by its real path, links resolved.
         assert_eq!(found, Some(file.canonicalize().unwrap()));
         assert_eq!(from_pipe, None);
         let _ = std::fs::remove_dir_all(&dir);
