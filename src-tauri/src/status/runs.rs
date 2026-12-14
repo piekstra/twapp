@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -121,7 +121,7 @@ pub struct RunsReader {
     runs: Vec<Run>,
     /// Running background shells first seen with no process writing their
     /// output, and when.
-    unwritten: HashMap<String, Instant>,
+    unwritten: HashMap<String, SystemTime>,
     /// Runs this reader ended itself, which a record arriving later may still
     /// end as it says.
     inferred: HashSet<String>,
@@ -266,7 +266,7 @@ impl RunsReader {
     fn result(&mut self, block: &Value, meta: &Value, at: &str) {
         let Some(id) = block["tool_use_id"].as_str() else { return };
         let Some(run) = self.runs.iter_mut().find(|r| r.id == id) else { return };
-        if !run.running() {
+        if !run.running() && !self.inferred.remove(id) {
             return;
         }
         let content = result_text(&block["content"]);
@@ -274,6 +274,8 @@ impl RunsReader {
         // monitor run on as tasks; their results only say so.
         let task = meta["backgroundTaskId"].as_str().or_else(|| meta["taskId"].as_str());
         if let Some(task) = task.filter(|_| block["is_error"] != true) {
+            run.state = RunState::Running;
+            run.ended_at = None;
             run.background = true;
             run.task_id = Some(task.to_string());
             run.output_path = meta["backgroundOutputPath"]
@@ -367,7 +369,8 @@ impl RunsReader {
     /// that ended within seconds is left out.
     pub fn shown(&mut self, live: &Liveness, now: SystemTime) -> Vec<Run> {
         let now_ms = chrono::DateTime::<chrono::Utc>::from(now).timestamp_millis();
-        let now_text = chrono::DateTime::<chrono::Utc>::from(now).to_rfc3339();
+        // The transcript's own form, so ended times compare alike.
+        let now_text = chrono::DateTime::<chrono::Utc>::from(now).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut writing_ids = HashSet::new();
         for run in self.runs.iter_mut().filter(|r| r.running()) {
             let started = millis(&run.started_at);
@@ -379,8 +382,8 @@ impl RunsReader {
                         writing_ids.insert(run.id.clone());
                         false
                     } else {
-                        let first = *self.unwritten.entry(run.id.clone()).or_insert_with(Instant::now);
-                        first.elapsed() >= GRACE
+                        let first = *self.unwritten.entry(run.id.clone()).or_insert(now);
+                        now.duration_since(first).unwrap_or_default() >= GRACE
                     }
                 }
                 _ => false,
@@ -395,7 +398,7 @@ impl RunsReader {
         self.unwritten.retain(|id, _| !writing_ids.contains(id) && runs.iter().any(|r| &r.id == id && r.running()));
 
         let mut running: Vec<&Run> = self.runs.iter().filter(|r| r.running()).collect();
-        running.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        running.sort_by_key(|r| std::cmp::Reverse(millis(&r.started_at)));
         let mut ended: Vec<&Run> = self
             .runs
             .iter()
@@ -406,18 +409,9 @@ impl RunsReader {
                 recent && (r.background || lasted(r))
             })
             .collect();
-        ended.sort_by(|a, b| b.ended_at.cmp(&a.ended_at));
+        ended.sort_by_key(|r| std::cmp::Reverse(r.ended_at.as_deref().and_then(millis)));
         running.into_iter().chain(ended).take(SHOWN).cloned().collect()
     }
-}
-
-/// The files the processes below `root` have as standard output.
-pub fn outputs_below(procs: &super::proctree::ProcTable, root: u32) -> HashSet<PathBuf> {
-    procs
-        .descendants(root)
-        .into_iter()
-        .filter_map(super::proctree::stdout_path)
-        .collect()
 }
 
 /// The last line a run's output file holds, for the session on screen. Only
@@ -432,6 +426,9 @@ pub fn last_output_line(path: &Path) -> Option<String> {
     lines
         .iter()
         .rev()
+        // A line ending in CRLF keeps its `\r`; one redrawn with bare `\r`s
+        // shows its last segment.
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .map(|l| strip_escapes(l.rsplit('\r').next().unwrap_or(l)))
         .find(|l| !l.trim().is_empty())
         .map(|l| clip(l.trim(), EVENT_CHARS))
@@ -557,6 +554,7 @@ fn millis(rfc3339: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::time::Instant;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/status/shell-runs.jsonl");
 
@@ -693,17 +691,31 @@ mod tests {
         // Unwritten, it still runs through the grace.
         let unwritten = Liveness { writing: Some(HashSet::new()), ..alive() };
         assert_eq!(find(&reader.shown(&unwritten, fixture_now()), "toolu_bg_running").state, RunState::Running);
-        // Past it, it is stopped.
-        reader.unwritten.insert("toolu_bg_running".into(), Instant::now() - GRACE);
-        assert_eq!(find(&reader.shown(&unwritten, fixture_now()), "toolu_bg_running").state, RunState::Stopped);
+        let almost = fixture_now() + GRACE - Duration::from_secs(1);
+        assert_eq!(find(&reader.shown(&unwritten, almost), "toolu_bg_running").state, RunState::Running);
+        // Past it, it is stopped, at the time it was found so.
+        let run = find(&reader.shown(&unwritten, fixture_now() + GRACE), "toolu_bg_running").clone();
+        assert_eq!((run.state, run.ended_at.as_deref()), (RunState::Stopped, Some("2099-01-01T09:20:10.000Z")));
+    }
+
+    #[test]
+    fn a_shell_written_again_restarts_its_grace() {
+        let (_t, mut reader) = read_fixture();
+        let path = PathBuf::from("/private/tmp/claude-501/-p/s1/tasks/bwatch001.output");
+        let unwritten = Liveness { writing: Some(HashSet::new()), ..alive() };
+        let writing = Liveness { writing: Some([path].into_iter().collect()), ..alive() };
+        reader.shown(&unwritten, fixture_now());
+        reader.shown(&writing, fixture_now() + GRACE / 2);
+        let later = fixture_now() + GRACE + Duration::from_secs(1);
+        assert_eq!(find(&reader.shown(&unwritten, later), "toolu_bg_running").state, RunState::Running);
     }
 
     #[test]
     fn a_record_arriving_after_an_inferred_stop_still_ends_the_run() {
         let (t, mut reader) = read_fixture();
-        reader.unwritten.insert("toolu_bg_running".into(), Instant::now() - GRACE);
         let unwritten = Liveness { writing: Some(HashSet::new()), ..alive() };
         reader.shown(&unwritten, fixture_now());
+        reader.shown(&unwritten, fixture_now() + GRACE);
         t.append(concat!(
             r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2099-01-01T09:19:30.000Z","content":"<task-notification>\n<task-id>bwatch001</task-id>\n<tool-use-id>toolu_bg_running</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Watch the deploy\" completed (exit code 0)</summary>\n</task-notification>"}"#,
             "\n"
@@ -711,6 +723,22 @@ mod tests {
         reader.read(&t.0);
         let run = find(&reader.shown(&alive(), fixture_now()), "toolu_bg_running").clone();
         assert_eq!((run.state, run.exit_code), (RunState::Done, Some(0)));
+    }
+
+    #[test]
+    fn a_result_arriving_after_an_inferred_stop_still_ends_the_call() {
+        let (t, mut reader) = read_fixture();
+        // One poll that could not find the harness stops every running call.
+        let gone = Liveness { harness_alive: false, ..alive() };
+        assert_eq!(find(&reader.shown(&gone, fixture_now()), "toolu_fg_running").state, RunState::Stopped);
+        t.append(concat!(
+            r#"{"type":"user","timestamp":"2099-01-01T09:19:40.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fg_running","content":"Exit code 1\nFAIL src/a.test.ts","is_error":true}]},"toolUseResult":"Error: Exit code 1"}"#,
+            "\n"
+        ));
+        reader.read(&t.0);
+        let run = find(&reader.shown(&alive(), fixture_now()), "toolu_fg_running").clone();
+        assert_eq!((run.state, run.exit_code), (RunState::Failed, Some(1)));
+        assert_eq!(run.ended_at.as_deref(), Some("2099-01-01T09:19:40.000Z"));
     }
 
     #[test]
@@ -774,6 +802,9 @@ mod tests {
         let file = dir.join("tasks/b1.output");
         std::fs::write(&file, "first\n\u{1b}[32m  run in_progress...\u{1b}[0m\rapply 3 of 5 \u{1b}]0;title\u{7}tasks\n\n").unwrap();
         assert_eq!(last_output_line(&file).as_deref(), Some("apply 3 of 5 tasks"));
+        let crlf = dir.join("tasks/b2.output");
+        std::fs::write(&crlf, "first\r\nsecond\r\n").unwrap();
+        assert_eq!(last_output_line(&crlf).as_deref(), Some("second"));
         let other = dir.join("notes.txt");
         std::fs::write(&other, "secret\n").unwrap();
         assert_eq!(last_output_line(&other), None);
@@ -807,6 +838,9 @@ mod tests {
         }
         for run in reader.shown(&alive(), SystemTime::now()) {
             println!("{:?} {:?} {:?} {}", run.state, run.exit_code, run.description, run.command);
+            if let Some(line) = run.output_path.as_deref().and_then(|p| last_output_line(Path::new(p))) {
+                println!("  last line: {}", line);
+            }
         }
     }
 }

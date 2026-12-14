@@ -85,10 +85,21 @@ async function open(browser, theme, width, snapshot) {
       return String(type).startsWith('webgl') ? null : getContext.call(this, type, ...rest);
     };
     let counter = 0;
+    const callbacks = {};
+    const listeners = {};
+    // A run ends: the window hears that sessions changed and reads them again.
+    window.__endRun = (id, state, code) => {
+      const run = snapshot.sessions.find((s) => s.key === '/work/alpha').status.runs.find((r) => r.id === id);
+      Object.assign(run, { state, exit_code: code, ended_at: new Date().toISOString() });
+      for (const handler of listeners['hub:changed'] ?? []) callbacks[handler]?.({ event: 'hub:changed', id: handler, payload: null });
+    };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-      transformCallback: () => ++counter,
+      transformCallback: (cb) => {
+        callbacks[++counter] = cb;
+        return counter;
+      },
       unregisterCallback: () => {},
       invoke: async (cmd, args) => {
         if (cmd === 'hub_snapshot') return structuredClone(snapshot);
@@ -100,7 +111,10 @@ async function open(browser, theme, width, snapshot) {
         if (cmd === 'get_ticket') return null;
         if (cmd === 'get_font_family_preference') return 'monospace';
         if (cmd === 'plugin:app|version') return '0.0.0';
-        if (cmd === 'plugin:event|listen') return ++counter;
+        if (cmd === 'plugin:event|listen') {
+          (listeners[args.event] ??= []).push(args.handler);
+          return ++counter;
+        }
         if (cmd === 'hub_run_outputs') {
           window.__outputReads += 1;
           return args.key === '/work/alpha' ? outputs : {};
@@ -126,6 +140,8 @@ try {
     assert.equal(await pill.locator('.run-pill-label').innerText(), 'Run the Rust tests');
     assert.equal(await pill.locator('.run-pill-more').innerText(), '+3');
     assert.ok(await pill.locator('.run-pill-bar.moving').count(), 'a running lead moves the bar');
+    // A screen reader hears the state and what the count means.
+    await page.getByRole('button', { name: /^Run the Rust tests, running now, 3 more, \d+s$/ }).waitFor();
 
     // Each session's row counts what its agent runs now.
     const chip = (name) => page.locator('.rail-row', { hasText: name }).locator('.rail-runs').textContent();
@@ -157,14 +173,21 @@ try {
     const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
 
-    // Escape on the pill closes it; so does a click elsewhere.
+    // Escape on the pill closes it and gives the keyboard back to the
+    // terminal; a click elsewhere closes it too.
     await page.keyboard.press('Escape');
     await list.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.closest('.hub-terminal-host'));
     await pill.locator('.run-pill-head').click();
     await list.waitFor();
     await page.mouse.click(200, 600);
     await list.waitFor({ state: 'detached' });
     await page.screenshot({ path: path.join(dir, `pill-${theme}-${width}.png`), clip: { x: 0, y: 0, width: 1280 - width + 40, height: 200 } });
+
+    // A run that ends is said once, politely, to a screen reader.
+    await page.evaluate(() => window.__endRun('toolu_tests', 'failed', 2));
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('.run-pill [role=status]')].some((el) => el.textContent === 'Run the Rust tests: exit 2'));
     results.push(`${theme} ${width}: ok`);
     await page.close();
   }

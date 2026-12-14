@@ -181,10 +181,11 @@ Signals, in priority order per harness:
     as stopped once no process below the harness has its output file as
     standard output for 10 seconds (`proctree::stdout_path`, which reads a
     process's fd 1 with `proc_pidfdinfo`); a record arriving later still
-    ends it as it says. Every run still going is stopped when the harness
+    ends it as it says, a result as well as a notification. Every run still going is stopped when the harness
     exits, or when it began before the harness process did
-    (`startedAt` in its status file). `SessionStatus.runs` lists the ones
-    running, newest first, then those that ended in the last half hour; a
+    (`startedAt` in its status file). A poll whose process table is empty (a
+    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12: the
+    ones running, newest first, then those that ended in the last half hour; a
     foreground call that took under 10 seconds is never listed or kept.
     Codex records a command only once it completes (`CommandExecution`
     items), so Codex sessions list no runs.

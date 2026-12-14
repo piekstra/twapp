@@ -1080,7 +1080,7 @@ export default function Hub() {
           <div className="hub-terminal-stack">
             <div className="hub-terminal-host" ref={hostRef} />
             {current && activeTab === "main" && (
-              <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} />
+              <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} onLeave={() => manager.focus()} />
             )}
             {/* ptyd types the harness command into a login shell, so the
                 main tab's first bytes are the shell's; it counts as started

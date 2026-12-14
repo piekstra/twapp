@@ -9,7 +9,7 @@ use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
 use super::osc::{OscEvent, OscScanner};
 use super::proctree::ProcTable;
-use super::runs::{self, Liveness, Run, RunsReader};
+use super::runs::{Liveness, Run, RunsReader};
 use super::StatusRoots;
 use crate::cli::session::AgentProvider;
 
@@ -464,11 +464,13 @@ impl StatusTracker {
                         s.background_agents = background_agents.len();
                         self.runs.read(&path);
                         let live = Liveness {
-                            harness_alive: harness_pid.is_some(),
+                            // A failed `ps` leaves the table empty, which says
+                            // nothing about whether the harness runs.
+                            harness_alive: harness_pid.is_some() || ctx.procs.is_empty(),
                             harness_started_ms: file.and_then(|f| f.started_at),
                             writing: harness_pid
                                 .filter(|_| self.runs.watches_output())
-                                .map(|pid| runs::outputs_below(&ctx.procs, pid)),
+                                .map(|pid| ctx.procs.stdout_paths_below(pid)),
                         };
                         shell_runs = self.runs.shown(&live, ctx.now);
                         transcript_path = Some(path.to_string_lossy().into_owned());

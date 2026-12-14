@@ -164,6 +164,11 @@ impl ProcTable {
         false
     }
 
+    /// The files the processes below `root` have as standard output.
+    pub fn stdout_paths_below(&self, root: u32) -> std::collections::HashSet<std::path::PathBuf> {
+        self.descendants(root).into_iter().filter_map(stdout_path).collect()
+    }
+
     /// The shallowest process under `shell_pid` that is the provider's CLI.
     pub fn find_harness(&self, shell_pid: u32, provider: AgentProvider) -> Option<u32> {
         self.descendants(shell_pid).into_iter().find(|pid| {

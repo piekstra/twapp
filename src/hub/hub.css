@@ -2563,6 +2563,17 @@ kbd {
   width: min(360px, calc(100% - 28px));
 }
 
+.run-pill-head:focus-visible,
+.runs-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 13px;
+}
+
+.runs-head:focus-visible {
+  border-radius: var(--radius-s);
+}
+
 .run-pill-head {
   display: flex;
   align-items: center;
@@ -2623,9 +2634,12 @@ kbd {
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 30%;
   background: var(--state-working);
+  /* transform, so the sweep stays off the main thread under the blur. */
   animation: run-sweep 1.6s ease-in-out infinite;
+  will-change: transform;
 }
 
 .run-pill-card {
@@ -2637,10 +2651,11 @@ kbd {
 
 @keyframes run-sweep {
   from {
-    left: -30%;
+    transform: translateX(-100%);
   }
   to {
-    left: 100%;
+    /* The bar is 30% wide, so 100% of the track is 333% of it. */
+    transform: translateX(334%);
   }
 }
 
@@ -2658,7 +2673,6 @@ kbd {
   }
 
   .run-pill-bar.moving::after {
-    left: 0;
     width: 100%;
   }
 }

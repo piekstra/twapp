@@ -62,7 +62,16 @@ export function RunRow({ run, outputs, now }: { run: Run; outputs?: Record<strin
  * run that matters most, which opens in place into every run the pill holds.
  * It shows while a run is going or ended in the last few minutes.
  */
-export default function RunPill({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
+export default function RunPill({
+  runs,
+  outputs,
+  onLeave,
+}: {
+  runs: Run[] | undefined;
+  outputs?: Record<string, string>;
+  /** Give the keyboard back to the terminal. */
+  onLeave: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const now = Date.now();
@@ -70,6 +79,15 @@ export default function RunPill({ runs, outputs }: { runs: Run[] | undefined; ou
   const running = shown.some(isRunning);
   // Seconds while something runs; otherwise often enough to drop ended runs.
   useTick(shown.length > 0, running ? 1000 : 15000);
+
+  // A run that ends is said once to a screen reader, not every tick.
+  const [said, setSaid] = useState("");
+  const states = useRef(new Map<string, Run["state"]>());
+  useEffect(() => {
+    const ended = (runs ?? []).filter((r) => !isRunning(r) && states.current.get(r.id) === "running");
+    states.current = new Map((runs ?? []).map((r) => [r.id, r.state]));
+    if (ended.length > 0) setSaid(ended.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
+  }, [runs]);
 
   useEffect(() => {
     if (!open) return;
@@ -79,11 +97,20 @@ export default function RunPill({ runs, outputs }: { runs: Run[] | undefined; ou
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
+  const empty = shown.length === 0;
   useEffect(() => {
-    if (shown.length === 0) setOpen(false);
-  }, [shown.length]);
+    if (!empty) return;
+    setOpen(false);
+    // The pill is going away under the keyboard.
+    if (ref.current?.contains(document.activeElement)) onLeave();
+  }, [empty]);
 
-  if (shown.length === 0) return null;
+  const close = () => {
+    setOpen(false);
+    onLeave();
+  };
+
+  if (empty) return <span className="sr-only" role="status">{said}</span>;
   const lead = shown[0];
   const others = shown.length - 1;
   const runningCount = shown.filter(isRunning).length;
@@ -95,14 +122,15 @@ export default function RunPill({ runs, outputs }: { runs: Run[] | undefined; ou
         // Escape here closes the card; it never reaches the terminal.
         if (e.key === "Escape" && open) {
           e.stopPropagation();
-          setOpen(false);
+          close();
         }
       }}
     >
       <button
         className="run-pill-head"
-        onClick={() => setOpen(!open)}
+        onClick={() => (open ? close() : setOpen(true))}
         aria-expanded={open}
+        aria-label={[runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ")}
         title={runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now"}
       >
         <span className="run-dot" aria-hidden="true" />
@@ -110,6 +138,9 @@ export default function RunPill({ runs, outputs }: { runs: Run[] | undefined; ou
         {others > 0 && <span className="run-pill-more">+{others}</span>}
         <span className="run-pill-time">{isRunning(lead) ? runSpan(lead, now) : runStateLabel(lead)}</span>
       </button>
+      <span className="sr-only" role="status">
+        {said}
+      </span>
       <div className={`run-pill-bar${isRunning(lead) ? " moving" : ""}`} aria-hidden="true" />
       {open && (
         <ul className="run-list run-pill-card">
