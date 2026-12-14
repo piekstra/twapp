@@ -30,6 +30,30 @@ export interface SessionStatus {
   harness_pid: number | null;
   /** What each subagent still at work was started for. */
   background_agents?: string[];
+  /** The commands the agent runs or ran lately, running ones first. */
+  runs?: Run[];
+}
+
+export type RunState = "running" | "done" | "failed" | "stopped";
+
+/** A command the agent runs or ran: a Bash call, or a monitor whose output
+ * lines come back to it as events. Times are RFC 3339. */
+export interface Run {
+  /** The tool call that started it. */
+  id: string;
+  task_id: string | null;
+  kind: "shell" | "monitor";
+  /** The agent's one-line description of the call. */
+  description: string | null;
+  command: string;
+  background: boolean;
+  started_at: string;
+  ended_at: string | null;
+  state: RunState;
+  exit_code: number | null;
+  output_path: string | null;
+  /** The latest event a monitor reported. */
+  last_event: string | null;
 }
 
 /** Memory and CPU of every process under a session's live terminals. */
@@ -462,6 +486,8 @@ export const hubApi = {
   usage: (days = 7) => invoke<UsageReport>("hub_usage", { days }),
   sessionDisk: () => invoke<DiskReport>("hub_session_disk"),
   turnImages: (key: string) => invoke<TurnImages | null>("hub_turn_images", { key }),
+  /** The last line each listed run wrote to its output file, by run id. */
+  runOutputs: (key: string) => invoke<Record<string, string>>("hub_run_outputs", { key }),
   /** The transcript's copy of an image, as a data URL. */
   turnImage: (key: string, { at, call, index }: TurnImage) => invoke<string>("hub_turn_image", { key, at, call, index }),
   /** False when a measurement is already running. */

@@ -17,6 +17,23 @@ export function StateDot({ session }: { session: SessionView }) {
   );
 }
 
+/** A turning ring and the number of commands the session's agent runs now. */
+export function RunsChip({ session }: { session: SessionView }) {
+  const running = (session.status.runs ?? []).filter((r) => r.state === "running");
+  if (running.length === 0) return null;
+  const names = running.map((r) => r.description || r.command.split("\n")[0]).join(", ");
+  return (
+    <span className="rail-runs" title={`Running: ${names}`}>
+      <svg className="rail-runs-ring" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <circle cx="5" cy="5" r="3.75" fill="none" strokeWidth="1.5" />
+        <path d="M5 1.25a3.75 3.75 0 0 1 3.75 3.75" fill="none" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+      {running.length}
+      <span className="sr-only"> running</span>
+    </span>
+  );
+}
+
 /** "blocked 3d · checked 2h" for a blocked session. */
 export function blockedLabel(s: SessionView, now: number): string | null {
   if (s.lane !== "blocked" || !s.blocked_since) return null;
@@ -239,6 +256,7 @@ export default function SessionRail({
               </span>
             )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
+            <RunsChip session={s} />
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
           </div>

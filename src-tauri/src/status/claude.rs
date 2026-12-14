@@ -27,6 +27,9 @@ pub struct ClaudeStatusFile {
     /// Milliseconds since the Unix epoch.
     #[serde(default)]
     pub status_updated_at: Option<u64>,
+    /// When the process started, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub started_at: Option<u64>,
 }
 
 pub fn read_status_files(dir: &Path) -> Vec<ClaudeStatusFile> {

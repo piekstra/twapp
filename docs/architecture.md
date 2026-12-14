@@ -159,6 +159,36 @@ Signals, in priority order per harness:
     session whose turn ended while its agents still run stays `working`,
     because Claude resumes on its own when they report back; the agents'
     descriptions show in the details and go to the summarizer.
+  - Runs (`status/runs.rs`): the commands the agent runs with its Bash tool
+    and the monitors it starts, read from the transcript a few lines at a
+    time (the first reading takes its last 4 MiB, later ones only what was
+    written since; lines without a tool call, a tool result or a task
+    notification are passed over unparsed). A foreground call runs until its
+    `tool_result`; a result whose `toolUseResult` carries `backgroundTaskId`
+    (asked for, or moved to the background by its timeout) or a monitor's
+    `taskId` leaves it running as a task, with `backgroundOutputPath` as its
+    output file (older transcripts name it only in the result's text). A
+    task ends at the `<task-notification>` Claude Code queues for it
+    (`queue-operation` enqueue, and again as a `queued_command` attachment
+    when delivered): `completed` or `failed` with the exit code its summary
+    names, `killed`, or `stopped` for tasks a previous process left behind,
+    several to one notification. A monitor's notifications without a status
+    are its events; the latest is kept. A result that is an error with
+    `Exit code N` first is a failure; any other error (a refused permission,
+    a rejected call) ended it without an exit code, as `[Request interrupted
+    by user` does for a foreground call. Claude Code records nothing when a
+    task is stopped from its own UI, so a running background shell counts
+    as stopped once no process below the harness has its output file as
+    standard output for 10 seconds (`proctree::stdout_path`, which reads a
+    process's fd 1 with `proc_pidfdinfo`); a record arriving later still
+    ends it as it says, a result as well as a notification. Every run still going is stopped when the harness
+    exits, or when it began before the harness process did
+    (`startedAt` in its status file). A poll whose process table is empty (a
+    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12: the
+    ones running, newest first, then those that ended in the last half hour; a
+    foreground call that took under 10 seconds is never listed or kept.
+    Codex records a command only once it completes (`CommandExecution`
+    items), so Codex sessions list no runs.
   - The terminal title: a `◐`/`◑` prefix means the harness is working. `✳`
     marks both idle and a pending dialog, so the title never decides
     `needs_approval` alone.
@@ -882,6 +912,22 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   `⌘`-click on a file path previews it; a path may be relative to the
   session directory or start with `~/`. Resting the pointer on an image path
   shows its thumbnail, read from the file each time.
+- **Runs.** While the agent runs a command, or one ended in the last three
+  minutes, a status pill sits over the main tab's top-right corner, where
+  harness interfaces rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It
+  names the run that matters most (the newest running one, else a fresh
+  failure, else the latest to end), counts the others, and shows the time
+  it has run; a thin line under it moves while that run runs and takes the
+  run's color once it ends. A click opens it in place into every run it
+  holds, with each run's command and what it last said; Escape on the pill
+  or a click outside closes it. The details list the same runs, and those
+  that ended in the last half hour, in a Running section above the summary,
+  and a session's row in the list shows a turning ring with the number of
+  commands its agent runs now. What a run last said is a monitor's latest
+  event, or the last line of its output file: for the session on screen,
+  `hub_run_outputs` reads the files of the runs the status engine listed
+  (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every
+  3 seconds while one of them runs.
 - **Images from the latest turn.** Under the main tab, a strip shows the
   pictures a Claude session's agent showed in its latest turn that showed
   any (`status::images`): each `tool_result` image block in the session's
