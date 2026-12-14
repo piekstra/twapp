@@ -2524,9 +2524,7 @@ kbd {
 .feed-condition {
   color: var(--text-3);
   font-style: italic;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .feed-stages,
@@ -2573,9 +2571,12 @@ kbd {
   white-space: nowrap;
 }
 
+/* What a stage waits on, or why it failed, is read in full. */
 .feed-stage.tone-waiting .feed-stage-msg,
 .feed-stage.tone-error .feed-stage-msg {
   color: var(--state-alert-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .feed-stage-progress {
@@ -2637,9 +2638,7 @@ kbd {
   flex: 1 1 auto;
   min-width: 0;
   color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .feed-note.tone-error .feed-note-msg {

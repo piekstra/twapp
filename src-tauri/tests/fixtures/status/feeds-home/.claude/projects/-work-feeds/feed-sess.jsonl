@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2099-01-01T09:09:30.000Z","message":{"content":[{"type":"tool_use","id":"toolu_release","name":"Bash","input":{"command":"./release.sh api 2.4.1","description":"Release api to production","run_in_background":true}}]}}
+{"type":"user","timestamp":"2099-01-01T09:09:30.400Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_release","content":"Command running in background with ID: brel.","is_error":false}]},"toolUseResult":{"backgroundTaskId":"brel","backgroundOutputPath":"/tmp/claude-501/-work-feeds/feed-sess/tasks/brel.output"}}

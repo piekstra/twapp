@@ -62,15 +62,17 @@ function StageRow({ stage }: { stage: Stage }) {
 }
 
 /** A command an action offers, with a button that copies it. The window
- * never runs it. */
-function ActionCommand({ command }: { command: string }) {
+ * never runs it. A screen reader hears "Copied" from a status region, since
+ * a focused button's changed name is often not read. */
+function ActionCommand({ command, label }: { command: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <>
       <code className="feed-command">{command}</code>
       <button
+        type="button"
         className="button ghost small"
-        aria-label={copied ? "Copied" : `Copy ${command}`}
+        aria-label={`Copy command: ${label}`}
         onClick={() =>
           copyText(command)
             .then(() => {
@@ -82,6 +84,9 @@ function ActionCommand({ command }: { command: string }) {
       >
         {copied ? "Copied" : "Copy"}
       </button>
+      <span className="sr-only" role="status">
+        {copied ? "Copied" : ""}
+      </span>
     </>
   );
 }
@@ -113,7 +118,7 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
           {feed.actions.map((a) => (
             <li key={`${a.record}:${a.label}`} className="feed-action">
               {a.url ? <ExternalLink url={a.url} label={a.label} /> : <span className="feed-action-label">{a.label}</span>}
-              {a.command && <ActionCommand command={a.command} />}
+              {a.command && <ActionCommand command={a.command} label={a.label} />}
             </li>
           ))}
         </ul>
@@ -130,7 +135,7 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
           <span className="feed-glyph" aria-hidden="true">
             !
           </span>
-          <span className="feed-note-msg" title={n.msg}>
+          <span className="feed-note-msg">
             <span className="sr-only">{n.level === "error" ? "Error" : "Warning"}: </span>
             {n.msg}
           </span>

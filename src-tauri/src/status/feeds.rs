@@ -202,6 +202,9 @@ pub struct Lookup<'a> {
     pub procs: &'a ProcTable,
     /// The file a process has as standard output (`proctree::stdout_path`).
     pub stdout: &'a dyn Fn(u32) -> Option<PathBuf>,
+    /// A path as the kernel names it (`proctree::real_path`), for the output
+    /// file a transcript may name through a link.
+    pub real_path: &'a dyn Fn(&Path) -> PathBuf,
     pub now: SystemTime,
 }
 
@@ -251,16 +254,15 @@ impl FeedsReader {
         self.ties.retain(|run, _| files.contains_key(run));
     }
 
-    /// Removes the files of runs that ended or were lost, and of files that
-    /// are not feeds, `KEEP` after their last write.
+    /// Removes the files of runs that are not running, and of files that are
+    /// not feeds, `KEEP` after their last write. A run that cannot be checked
+    /// from here (every unfinished run, after a reboot) and has not written
+    /// for that long is not live either.
     pub fn prune(&mut self, here: &Here, now: SystemTime) {
         let dir = &self.dir;
         self.files.retain(|run, f| {
             let old = now.duration_since(f.modified).is_ok_and(|age| age >= KEEP);
-            let over = f
-                .feed
-                .as_ref()
-                .is_none_or(|feed| !matches!(feed.condition(here), Condition::Running | Condition::Unknown));
+            let over = f.feed.as_ref().is_none_or(|feed| feed.condition(here) != Condition::Running);
             !(old && over) || std::fs::remove_file(dir.join(format!("{run}.jsonl"))).is_err()
         });
     }
@@ -553,7 +555,7 @@ fn decide(item: &Item, runs: &[Run], at: &Lookup) -> Option<Tie> {
                     && r.background
                     && r.output_path.as_deref().is_some_and(|p| {
                         let named = Path::new(p);
-                        let real = std::fs::canonicalize(named).unwrap_or_else(|_| named.to_path_buf());
+                        let real = (at.real_path)(named);
                         paths.iter().any(|w| *w == real || w == named)
                     })
             })
@@ -790,7 +792,7 @@ mod tests {
         let files: HashMap<u32, PathBuf> = stdout.iter().map(|(p, f)| (*p, PathBuf::from(f))).collect();
         let lookup = |pid: u32| files.get(&pid).cloned();
         let procs = ProcTable::parse(procs);
-        reader.attach(runs, &Lookup { here: &here, harness: Some(100), procs: &procs, stdout: &lookup, now: when })
+        reader.attach(runs, &Lookup { here: &here, harness: Some(100), procs: &procs, stdout: &lookup, real_path: &Path::to_path_buf, now: when })
     }
 
     fn find<'a>(runs: &'a [Run], id: &str) -> &'a Run {
@@ -1006,7 +1008,7 @@ mod tests {
     fn files_of_runs_over_for_a_day_are_removed() {
         let d = Dir::of(FIXTURES);
         let day_ago = now() - KEEP - Duration::from_secs(60);
-        for run in [RELEASE, ENDED, LOST, "not-a-feed"] {
+        for run in [RELEASE, ENDED, LOST, UNKNOWN, "not-a-feed"] {
             d.written(&d.file(run), day_ago);
         }
         d.written(&d.file(WAITING), now() - KEEP + Duration::from_secs(60));
@@ -1016,10 +1018,10 @@ mod tests {
         reader.prune(&Here { boot: "", pidns: "", alive: Some(&alive), now: Some(now().into()) }, now());
         let mut left: Vec<String> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        let mut kept: Vec<String> = [RELEASE, CHILD, WAITING, UNKNOWN].iter().map(|r| format!("{r}.jsonl")).collect();
+        let mut kept: Vec<String> = [RELEASE, CHILD, WAITING].iter().map(|r| format!("{r}.jsonl")).collect();
         kept.sort();
         assert_eq!(left, kept, "a quiet running run, a recent wait and recent runs stay");
-        assert_eq!(reader.files.len(), 4);
+        assert_eq!(reader.files.len(), 3);
     }
 
     #[test]
@@ -1081,7 +1083,17 @@ mod tests {
         let now = SystemTime::now();
         let here = Here::this_host(now.into());
         let procs = ProcTable::snapshot();
-        let out = reader.attach(runs, &Lookup { here: &here, harness, procs: &procs, stdout: &crate::status::proctree::stdout_path, now });
+        let out = reader.attach(
+            runs,
+            &Lookup {
+                here: &here,
+                harness,
+                procs: &procs,
+                stdout: &crate::status::proctree::stdout_path,
+                real_path: &crate::status::proctree::real_path,
+                now,
+            },
+        );
         println!("read and attached in {:?}", started.elapsed());
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     }

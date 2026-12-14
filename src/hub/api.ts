@@ -38,6 +38,33 @@ export type RunState = "running" | "done" | "failed" | "stopped";
 
 /** A command the agent runs or ran: a Bash call, or a monitor whose output
  * lines come back to it as events. Times are RFC 3339. */
+export interface Run {
+  /** The tool call that started it. */
+  id: string;
+  task_id: string | null;
+  /** A Bash call, a Monitor call, a program in a shell tab that reports its
+   * state over OSC 7501, or a program's run from the session's status feeds
+   * that no command is known to have started. */
+  kind: "shell" | "monitor" | "program" | "feed";
+  /** The agent's one-line description of the call. */
+  description: string | null;
+  command: string;
+  background: boolean;
+  started_at: string;
+  ended_at: string | null;
+  state: RunState;
+  exit_code: number | null;
+  output_path: string | null;
+  /** The latest event a monitor reported, or a program's message. */
+  last_event: string | null;
+  /** How far a program says it is, in percent. */
+  progress?: number;
+  /** What a program waits on: "permission", "question", "auth" or "input". */
+  waiting?: string;
+  /** What the program the command ran reports in its status feed. */
+  feed?: FeedDetail;
+}
+
 /** A record of a program's run, from its status feed. */
 export interface FeedRecord {
   /** `null` for the root record. */
@@ -69,33 +96,6 @@ export interface FeedDetail {
   end: { state: string; kind: string | null; exit: number; msg: string } | null;
   /** Runs it started. */
   children: FeedDetail[];
-}
-
-export interface Run {
-  /** The tool call that started it. */
-  id: string;
-  task_id: string | null;
-  /** A Bash call, a Monitor call, a program in a shell tab that reports its
-   * state over OSC 7501, or a program's run from the session's status feeds
-   * that no command is known to have started. */
-  kind: "shell" | "monitor" | "program" | "feed";
-  /** The agent's one-line description of the call. */
-  description: string | null;
-  command: string;
-  background: boolean;
-  started_at: string;
-  ended_at: string | null;
-  state: RunState;
-  exit_code: number | null;
-  output_path: string | null;
-  /** The latest event a monitor reported, or a program's message. */
-  last_event: string | null;
-  /** How far a program says it is, in percent. */
-  progress?: number;
-  /** What a program waits on: "permission", "question", "auth" or "input". */
-  waiting?: string;
-  /** What the program the command ran reports in its status feed. */
-  feed?: FeedDetail;
 }
 
 /** Memory and CPU of every process under a session's live terminals. */

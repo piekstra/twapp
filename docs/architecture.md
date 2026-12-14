@@ -259,8 +259,9 @@ terminal, so their OSC 7501 reports never reach the window; a program that
 writes a feed appends one JSON line per change to `<run>.jsonl` in the
 directory `STATUS_FEED_DIR` names. The agent's tab gets its own directory,
 `~/.local/state/twapp/feeds/<digest of the session key>/`, made owner-only
-when the tab starts (`feeds::prepare`) and removed when the session is closed
-or archived, a finished quick task's archive included (`feeds::remove`).
+when the tab starts (`feeds::prepare`) and removed when the session is
+closed, archived (a finished quick task's archive included) or deleted
+(`feeds::remove`).
 Shell tabs get none: a program there has the terminal and reports over OSC
 7501, so it would be listed twice. Each poll lists the directory and reads,
 with the `status-feed` crate's `read_file` (this user's regular files only,

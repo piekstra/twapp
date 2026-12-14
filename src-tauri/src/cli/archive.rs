@@ -101,9 +101,11 @@ impl Homes {
     }
 }
 
-/// Archive the session in `dir`, or refresh an archived session's copies.
-/// A note replaces the one kept; `None` keeps it.
+/// Archive the session in `dir`, or refresh an archived session's copies,
+/// and remove its status feed directory. A note replaces the one kept;
+/// `None` keeps it.
 pub fn archive(dir: &Path, note: Option<&str>, homes: &Homes) -> Result<Archive, String> {
+    crate::status::feeds::remove(&dir.to_string_lossy());
     let data = super::session::read_session(dir)?;
     let target = archive_dir(dir);
     let previous = load(dir);
@@ -253,9 +255,11 @@ mod tests {
         };
         let data: SessionData = serde_json::from_value(serde_json::json!({"session_id": "abc", "name": "fresh"})).unwrap();
         super::super::session::write_session(&dir, &data).unwrap();
+        let feeds = crate::status::feeds::prepare(&dir.to_string_lossy()).unwrap();
         let archive = archive(&dir, Some("done"), &homes).unwrap();
         assert!(archive.files.is_empty());
         assert_eq!(load(&dir).and_then(|a| a.note).as_deref(), Some("done"));
+        assert!(!feeds.exists(), "the status feed directory goes with the session");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

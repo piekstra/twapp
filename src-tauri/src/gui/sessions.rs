@@ -770,6 +770,7 @@ pub fn delete_session_files(directory: &str, delete_everything: bool) -> Result<
     }
     crate::cli::retired::retire(&crate::cli::retired::default_root(), &work_dir, crate::cli::retired::How::Deleted)
         .map_err(|e| format!("Could not keep the session's history, so nothing was deleted: {}", e))?;
+    crate::status::feeds::remove(&super::hub::session_key(&directory));
 
     // 1. Delete conversation JSONL
     let home = dirs::home_dir().unwrap_or_default();

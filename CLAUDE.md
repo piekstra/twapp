@@ -44,7 +44,7 @@ Run `twapp <command> --help` for flags.
 - Global: `~/.config/twapp/config.yaml`, `default-permissions.json`, `hub.json` (rail order, lanes, efforts, dismissed name suggestions, selection, last-viewed, quick tasks completed in the last 30 days).
 - Sockets: `~/.config/twapp/run/hub.sock` (window), `ptyd.sock` (terminal host).
 - Summaries cache: `~/.local/state/twapp/summaries/`.
-- Status feeds: `~/.local/state/twapp/feeds/<digest of the session key>/` (owner-only), the agent tab's `STATUS_FEED_DIR`; removed when the session is closed or archived.
+- Status feeds: `~/.local/state/twapp/feeds/<digest of the session key>/` (owner-only), the agent tab's `STATUS_FEED_DIR`; removed when the session is closed, archived or deleted.
 - Journal: `~/.local/share/twapp/journal/` (`activity/` trail, `days/` and `periods/` entries as `.json` and `.md`).
 
 **Harnesses:** `defaults.agent_providers` in `config.yaml` lists the harnesses offered for new sessions (Claude, Codex, Antigravity). Each session keeps its active harness and a separate conversation id per harness; switching stages a migration briefing when the target has no conversation yet. Default permissions are Claude-only.

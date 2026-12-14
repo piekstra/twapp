@@ -320,11 +320,21 @@ try {
     assert.equal(await row.locator('.feed-head .run-kind').innerText(), 'shipit 1.42.0');
     assert.ok((await row.innerText()).includes('waits on your approval'), 'the row says what it waits on');
     assert.ok((await row.innerText()).includes('Production carries little traffic before 9am'));
+    // What the gate waits on and the warning wrap rather than being cut off.
+    for (const el of [row.locator('.feed-stage', { hasText: 'Gate' }).locator('.feed-stage-msg'), row.locator('.feed-note-msg')]) {
+      const [white, clipped] = await el.evaluate((e) => [getComputedStyle(e).whiteSpace, e.scrollWidth > e.clientWidth + 1]);
+      assert.equal(white, 'normal');
+      assert.equal(clipped, false, await el.innerText());
+    }
     // Nothing is run or opened until the user clicks, and Copy copies the
     // command exactly.
     assert.deepEqual(await page.evaluate(() => [window.__copied, window.__opened]), [[], []]);
-    await row.getByRole('button', { name: /^Copy shipit approve/ }).click();
-    await row.getByRole('button', { name: 'Copied' }).waitFor();
+    const copy = row.getByRole('button', { name: 'Copy command: Approve the production apply' });
+    assert.equal(await copy.getAttribute('type'), 'button');
+    await copy.click();
+    // The button keeps its name; a polite status region says it worked.
+    await row.getByRole('status').filter({ hasText: 'Copied' }).waitFor({ state: 'attached' });
+    assert.equal(await copy.innerText(), 'Copied');
     assert.deepEqual(await page.evaluate(() => window.__copied), ['shipit approve 11f72f --environment production --reason "release api 2.4.1"']);
     assert.deepEqual(await page.evaluate(() => window.__opened), []);
     await row.getByRole('link', { name: 'Deploy workflow run' }).click();

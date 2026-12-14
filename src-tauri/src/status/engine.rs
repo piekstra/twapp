@@ -1,6 +1,6 @@
 //! Combines the per-harness signals into one state per session.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,15 @@ pub struct PollContext {
     pub claude_files: Vec<ClaudeStatusFile>,
     pub now: SystemTime,
     pub roots: StatusRoots,
+    /// Whether a process with this pid runs and started no later than the
+    /// time given (`status_feed::alive`). The kernel's start time answers
+    /// this rather than `procs`, which has none, since a pid is reused once
+    /// its process exits.
+    pub alive: fn(i64, chrono::DateTime<chrono::FixedOffset>) -> bool,
+    /// The file a process has as standard output (`proctree::stdout_path`).
+    pub stdout: fn(u32) -> Option<PathBuf>,
+    /// A path as the kernel names it (`proctree::real_path`).
+    pub real_path: fn(&Path) -> PathBuf,
 }
 
 impl PollContext {
@@ -136,6 +145,9 @@ impl PollContext {
             claude_files: claude::read_status_files(&roots.claude_sessions),
             now,
             roots: roots.clone(),
+            alive: status_feed::alive,
+            stdout: super::proctree::stdout_path,
+            real_path: super::proctree::real_path,
         }
     }
 }
@@ -524,7 +536,7 @@ impl StatusTracker {
                             harness_started_ms: file.and_then(|f| f.started_at),
                             writing: harness_pid
                                 .filter(|_| self.runs.watches_output())
-                                .map(|pid| super::proctree::stdout_paths(&ctx.procs.descendants(pid))),
+                                .map(|pid| ctx.procs.descendants(pid).into_iter().filter_map(ctx.stdout).collect()),
                         };
                         shell_runs = self.runs.shown(&live, ctx.now);
                         transcript_path = Some(path.to_string_lossy().into_owned());
@@ -561,7 +573,8 @@ impl StatusTracker {
         s.notify = self.notify.clone();
 
         self.feeds.read(&super::feeds::dir_of(&probe.key));
-        let here = status_feed::Here::this_host(ctx.now.into());
+        let alive: &dyn Fn(i64, chrono::DateTime<chrono::FixedOffset>) -> bool = &ctx.alive;
+        let here = status_feed::Here { alive: Some(alive), ..status_feed::Here::this_host(ctx.now.into()) };
         self.feeds.prune(&here, ctx.now);
         let shell_runs = self.feeds.attach(
             shell_runs,
@@ -569,7 +582,8 @@ impl StatusTracker {
                 here: &here,
                 harness: harness_pid,
                 procs: &ctx.procs,
-                stdout: &super::proctree::stdout_path,
+                stdout: &ctx.stdout,
+                real_path: &ctx.real_path,
                 now: ctx.now,
             },
         );
@@ -674,6 +688,7 @@ impl StatusTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::runs::{RunKind, RunState};
     use AgentProvider::*;
 
     fn sig(provider: AgentProvider, f: impl FnOnce(&mut Signals)) -> Signals {
@@ -929,6 +944,9 @@ mod tests {
             claude_files: files,
             now: SystemTime::now(),
             roots,
+            alive: |_, _| false,
+            stdout: |_| None,
+            real_path: Path::to_path_buf,
         }
     }
 
@@ -967,6 +985,62 @@ mod tests {
         let again = t.poll(&probe(Claude, "claude-sess"), &ctx);
         assert_eq!(again.title.as_deref(), Some("Config loader"));
         assert_eq!(again.since, st.since, "since is stable while the state holds");
+    }
+
+    /// A poll of a Claude session whose agent ran a release in a background
+    /// call: the harness (20) runs the call's shell (200), whose output file
+    /// the transcript names through `/tmp`, which runs the release (4101).
+    fn poll_feed_session(real_path: fn(&Path) -> PathBuf, alive: fn(i64, chrono::DateTime<chrono::FixedOffset>) -> bool) -> SessionStatus {
+        const RELEASE: &str = "20990101T091000Z-shipit-4101-a1b2";
+        let roots = StatusRoots::under(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/status/feeds-home"));
+        let key = format!("/work/feeds-{}", uuid::Uuid::new_v4());
+        let dir = super::super::feeds::prepare(&key).unwrap();
+        let feeds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/status/feeds");
+        let now: SystemTime = chrono::DateTime::parse_from_rfc3339("2099-01-01T09:20:00Z").unwrap().into();
+        for run in [RELEASE, "20990101T091200Z-buildit-4102-c3d4"] {
+            let copy = dir.join(format!("{run}.jsonl"));
+            std::fs::copy(feeds.join(format!("{run}.jsonl")), &copy).unwrap();
+            // Written minutes before the poll, as the fixture's lines say.
+            std::fs::File::options().write(true).open(&copy).unwrap().set_modified(now - std::time::Duration::from_secs(300)).unwrap();
+        }
+        let ctx = PollContext {
+            procs: ProcTable::parse("10 1 0 0.0 /bin/zsh\n20 10 0 0.0 claude\n200 20 0 0.0 /bin/zsh\n4101 200 0 0.0 shipit\n"),
+            claude_files: claude::read_status_files(&roots.claude_sessions),
+            now,
+            roots,
+            alive,
+            stdout: |pid| (pid == 200).then(|| PathBuf::from("/private/tmp/claude-501/-work-feeds/feed-sess/tasks/brel.output")),
+            real_path,
+        };
+        let probe = SessionProbe { key: key.clone(), cwd: "/work/feeds".into(), ..probe(Claude, "feed-sess") };
+        let st = StatusTracker::new(Claude).poll(&probe, &ctx);
+        super::super::feeds::remove(&key);
+        assert!(!dir.exists());
+        st
+    }
+
+    #[test]
+    fn tracker_shows_a_status_feed_on_the_call_that_ran_it() {
+        let private = |p: &Path| PathBuf::from(p.to_string_lossy().replacen("/tmp/", "/private/tmp/", 1));
+        let st = poll_feed_session(private, |pid, _| pid == 4101);
+        let release = st.runs.iter().find(|r| r.id == "toolu_release").expect("the background call");
+        let feed = release.feed.as_ref().expect("its feed");
+        assert_eq!((feed.app.as_str(), feed.condition), ("shipit", super::super::feeds::FeedCondition::Running));
+        assert_eq!(feed.children.iter().map(|c| c.app.as_str()).collect::<Vec<_>>(), ["buildit"]);
+        assert_eq!((release.waiting.as_deref(), release.progress), (Some("permission"), Some(40)));
+        assert_eq!(st.runs.len(), 1, "nothing listed on its own");
+
+        // The output file named through the link is the shell's only once
+        // the link is resolved.
+        let st = poll_feed_session(Path::to_path_buf, |pid, _| pid == 4101);
+        assert!(st.runs.iter().find(|r| r.id == "toolu_release").unwrap().feed.is_none());
+        assert!(st.runs.iter().any(|r| r.kind == RunKind::Feed && r.state == RunState::Running));
+
+        // Its process gone, it was lost, and its gate is not live.
+        let st = poll_feed_session(private, |_, _| false);
+        let lost = st.runs.iter().find(|r| r.kind == RunKind::Feed).expect("listed on its own");
+        assert_eq!((lost.state, lost.waiting.as_deref()), (RunState::Stopped, None));
+        assert!(lost.feed.as_ref().unwrap().actions.is_empty());
     }
 
     #[test]
