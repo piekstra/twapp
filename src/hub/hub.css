@@ -34,6 +34,9 @@
   --state-approval: #e5484d;
   --state-your-turn: #e8a317;
   --state-error: #e5484d;
+  /* The state reds are tuned for dots; small text on a light surface needs
+     a darker one to keep 4.5:1. */
+  --state-alert-text: #c62a2f;
   --state-quiet: #b4b4bd;
   --done: #1b6e40;
   --done-soft: rgba(27, 110, 64, 0.1);
@@ -73,6 +76,7 @@
   --state-approval: #ff6b6b;
   --state-your-turn: #f5b83d;
   --state-error: #ff6b6b;
+  --state-alert-text: #ff6b6b;
   --state-quiet: #555563;
   --done: #4cc38a;
   --done-soft: rgba(76, 195, 138, 0.14);
@@ -2430,9 +2434,6 @@ kbd {
   --run-tone: var(--state-approval);
 }
 
-.run-row.tone-waiting .run-meta {
-  color: var(--state-approval);
-}
 
 .run-dot {
   width: 6px;
@@ -2465,8 +2466,9 @@ kbd {
   white-space: nowrap;
 }
 
-.run-row.tone-error .run-meta {
-  color: var(--state-error);
+.run-row.tone-error .run-meta,
+.run-row.tone-waiting .run-meta {
+  color: var(--state-alert-text);
 }
 
 .run-detail,

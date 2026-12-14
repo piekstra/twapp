@@ -235,7 +235,10 @@ of xterm.js's answer to the device-attributes request (`CSI c`) the program
 sends right after the query, which a program reads as "not supported" when it
 arrives first. xterm.js has no handler for OSC 7501 and answers nothing for
 it. Replayed output is never scanned, so a reattach does not answer a query
-twice.
+twice. The records live only in the window's memory and are not rebuilt from
+a replay, so after the window restarts a harness still at a prompt it
+reported once (Claude's folder trust, Codex's startup hooks) is read from
+its other signals until it reports again.
 
 A program in one of the session's other tabs that reports with OSC 7501 (a
 command-line tool such as `mup`, run by hand) is listed among the session's

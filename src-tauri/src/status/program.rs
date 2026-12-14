@@ -203,10 +203,21 @@ impl Records {
                 let since = prev.map(|r| r.since).unwrap_or(now);
                 let live = matches!(state, PState::Working | PState::Blocked);
                 let ended = (!live).then_some(now);
-                self.records.insert(id.clone(), Record { id, state, kind, progress, app, title, msg, since, updated: now, ended });
+                self.records.insert(id.clone(), Record { id: id.clone(), state, kind, progress, app, title, msg, since, updated: now, ended });
+                // Over the cap, an ended record goes before a live one, the
+                // least recently updated first, a child before the root, and
+                // never the one just reported.
                 while self.records.len() > MAX_RECORDS {
-                    let Some(oldest) = self.records.values().min_by_key(|r| r.updated).map(|r| r.id.clone()) else { break };
-                    self.records.remove(&oldest);
+                    let Some(gone) = self
+                        .records
+                        .values()
+                        .filter(|r| r.id != id)
+                        .min_by_key(|r| (r.ended.is_none(), r.updated, r.id.is_empty()))
+                        .map(|r| r.id.clone())
+                    else {
+                        break;
+                    };
+                    self.records.remove(&gone);
                 }
             }
         }
@@ -257,7 +268,9 @@ impl Records {
             .map(|r| {
                 let app = r.app.clone().unwrap_or_else(|| "program".into());
                 Run {
-                    id: format!("{tab}:{}", if r.id.is_empty() { &app } else { &r.id }),
+                    // The root is named by its app, a child by its id; `#` and
+                    // `:` keep a root `mup` apart from a child `mup`.
+                    id: if r.id.is_empty() { format!("{tab}#{app}") } else { format!("{tab}:{}", r.id) },
                     task_id: None,
                     kind: RunKind::Program,
                     description: r.title.clone().or_else(|| Some(app.clone())),
@@ -445,6 +458,22 @@ mod tests {
     }
 
     #[test]
+    fn the_cap_evicts_ended_and_stale_records_never_the_new_one() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut r = Records::default();
+        r.apply(set("state=working:app=deploy"), t0);
+        r.apply(set("state=done:id=old"), t0);
+        for i in 0..MAX_RECORDS {
+            r.apply(set(&format!("state=working:id=s{i:02}")), t0);
+        }
+        assert_eq!(r.records.len(), MAX_RECORDS);
+        assert!(!r.records.contains_key("old"), "the ended record goes first");
+        assert!(r.records.contains_key("") && r.records.contains_key("s63"), "the root and the newest stay");
+        let runs = r.runs("tab-1", t0);
+        assert!(runs.iter().any(|x| x.id == "tab-1#deploy"));
+    }
+
+    #[test]
     fn a_report_after_the_end_starts_a_new_run() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let later = t0 + Duration::from_secs(ENDED_KEEP_SECS + 600);
@@ -496,7 +525,7 @@ mod tests {
         let runs = r.runs("tab-1", t0);
         assert_eq!(runs.len(), 1);
         let run = &runs[0];
-        assert_eq!((run.id.as_str(), run.kind, run.state, run.progress), ("tab-1:mup", RunKind::Program, RunState::Running, Some(40)));
+        assert_eq!((run.id.as_str(), run.kind, run.state, run.progress), ("tab-1#mup", RunKind::Program, RunState::Running, Some(40)));
         assert_eq!(run.last_event.as_deref(), Some("Fixing gh"));
         // A character outside base64 discards the whole report.
         assert_eq!(parse("state=blocked:app=mup:kind=permission:msg=UnVuIDMgZml4ZXM_"), None);
