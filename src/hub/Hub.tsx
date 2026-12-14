@@ -985,6 +985,7 @@ export default function Hub() {
             now={now}
             onSelect={selectSession}
             onPreview={(path, key) => previewRef.current?.open(path, key)}
+            onMove={moveSession}
             onStop={stopSession}
             resources={hub.resources}
             onOpenLibrary={() => openLibrary("sessions")}
