@@ -20,6 +20,7 @@ import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
+import RunPill from "./RunPill";
 import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
 import { TerminalManager, type ImageHover as Hover } from "./terminals";
@@ -48,6 +49,13 @@ function useIsDark(themeMode: ThemeMode) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return themeMode === "dark" || (themeMode === "system" && systemDark);
+}
+
+/** Whether two string maps hold the same entries. */
+function sameRecord(a: Record<string, string> | undefined, b: Record<string, string>): boolean {
+  if (!a) return false;
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((k) => a[k] === b[k]);
 }
 
 function terminalThemeFor(session: SessionView | undefined, isDark: boolean) {
@@ -139,6 +147,31 @@ export default function Hub() {
       return next;
     });
   const shownImages = current ? turnImages[current.key] : null;
+
+  // The last line each of the selected session's runs wrote, read again
+  // every 3 seconds while one of them runs.
+  const [runOutputs, setRunOutputs] = useState<Record<string, Record<string, string>>>({});
+  const currentRuns = current?.status.runs ?? [];
+  const runsWithOutput = currentRuns.filter((r) => r.output_path);
+  const outputsRunning = runsWithOutput.some((r) => r.state === "running");
+  const runsSignature = runsWithOutput.map((r) => `${r.id}:${r.state}`).join(",");
+  useEffect(() => {
+    if (!imagesKey || !runsSignature) return;
+    let live = true;
+    const read = () =>
+      hubApi
+        .runOutputs(imagesKey)
+        .then((found) =>
+          setRunOutputs((prev) => (!live || sameRecord(prev[imagesKey], found) ? prev : { ...prev, [imagesKey]: found })),
+        )
+        .catch(console.error);
+    read();
+    const id = outputsRunning ? setInterval(read, 3000) : undefined;
+    return () => {
+      live = false;
+      if (id) clearInterval(id);
+    };
+  }, [imagesKey, runsSignature, outputsRunning]);
   const showImageStrip =
     !!current && activeTab === "main" && !!shownImages && shownImages.images.length > 0 && closedImages[current.key] !== shownImages.latest;
 
@@ -842,6 +875,7 @@ export default function Hub() {
       onCollapse={toggleSidebar}
       onSetLane={(lane) => setLane(current.key, lane)}
       showCollapse={split}
+      runOutputs={runOutputs[current.key]}
     />
   );
 
@@ -1045,6 +1079,9 @@ export default function Hub() {
           )}
           <div className="hub-terminal-stack">
             <div className="hub-terminal-host" ref={hostRef} />
+            {current && activeTab === "main" && (
+              <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} />
+            )}
             {/* ptyd types the harness command into a login shell, so the
                 main tab's first bytes are the shell's; it counts as started
                 once the harness itself reports. */}

@@ -1,0 +1,187 @@
+// Headless UI check of the commands an agent runs: the status pill over the
+// terminal (collapsed, opened, closed by Escape and by a click outside), the
+// Running section in the session panel, and the count on each session's row,
+// in both themes at three sidebar widths. Native commands use synthetic
+// session data; times are set relative to now.
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { chromium } = playwright.default || playwright;
+const base = JSON.parse(await fs.readFile(new URL('./fixtures/suspend-wake.json', import.meta.url), 'utf8'));
+const dir = process.env.TWAPP_ARTIFACT_DIR || await fs.mkdtemp(path.join(os.tmpdir(), 'twapp-agent-shells-'));
+await fs.mkdir(dir, { recursive: true });
+
+const ago = (secs) => new Date(Date.now() - secs * 1000).toISOString();
+const run = (over) => ({
+  id: 'toolu', task_id: null, kind: 'shell', description: null, command: 'true', background: false,
+  started_at: ago(60), ended_at: null, state: 'running', exit_code: null, output_path: null, last_event: null, ...over,
+});
+const tasks = '/private/tmp/claude-501/-work-alpha/alpha-id/tasks';
+// In the order the backend lists them: running newest first, then ended.
+const busy = [
+  run({ id: 'toolu_tests', description: 'Run the Rust tests', command: 'cargo test --manifest-path src-tauri/Cargo.toml', started_at: ago(40) }),
+  run({
+    id: 'toolu_monitor', task_id: 'bmon003', kind: 'monitor', background: true, started_at: ago(180),
+    description: 'Watch the apply', command: 'gh run watch 9123 --exit-status',
+    last_event: '15:09:12Z apply in_progress: 3 of 5 tasks run 10.0.515',
+  }),
+  run({
+    id: 'toolu_watch', task_id: 'bwatch001', background: true, started_at: ago(372),
+    description: 'Watch the production release of the accounts service until it serves and its error check is clean',
+    command: 'deployctl watch rel_20261214T150203Z_11f72f --timeout 45m', output_path: `${tasks}/bwatch001.output`,
+  }),
+  run({
+    id: 'toolu_ci', task_id: 'bci002', background: true, started_at: ago(260), ended_at: ago(60), state: 'failed', exit_code: 1,
+    description: 'Wait for CI on PR 995', command: 'gh pr checks 995 --watch --fail-fast', output_path: `${tasks}/bci002.output`,
+  }),
+  run({
+    id: 'toolu_build', task_id: 'bbuild', background: true, started_at: ago(1500), ended_at: ago(1200), state: 'done', exit_code: 0,
+    description: 'Build the release bundle', command: 'npm run tauri build -- --bundles app',
+  }),
+];
+const outputs = {
+  toolu_watch: 'Waiting for the version to serve...',
+  toolu_ci: 'lint\tfail\t2m14s\thttps://github.com/example/repo/actions/runs/37941472805/job/113856659460',
+};
+
+function snapshotWith(alphaRuns, betaRuns) {
+  const snapshot = structuredClone(base);
+  const alpha = snapshot.sessions.find((s) => s.key === '/work/alpha');
+  const beta = snapshot.sessions.find((s) => s.key !== '/work/alpha');
+  alpha.status.state = 'working';
+  alpha.status.runs = alphaRuns;
+  beta.status.runs = betaRuns;
+  snapshot.selected = '/work/alpha';
+  return snapshot;
+}
+
+/** Elements inside `root` that reach past its edges. */
+async function overflowing(page, selector) {
+  return page.evaluate((selector) => {
+    const out = [];
+    for (const root of document.querySelectorAll(selector)) {
+      const box = root.getBoundingClientRect();
+      for (const el of root.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0) continue;
+        if (r.right > box.right + 0.5 || r.left < box.left - 0.5) out.push(`${el.className || el.tagName} in ${selector}`);
+      }
+    }
+    return out;
+  }, selector);
+}
+
+async function open(browser, theme, width, snapshot) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
+  await page.route('https://api.github.com/**', (r) => r.abort());
+  await page.addInitScript(({ theme, width, snapshot, outputs }) => {
+    localStorage.setItem('twapp-layout', JSON.stringify({ mode: 'right', sidebarWidth: width, switcherCollapsedLanes: [] }));
+    window.__THEME = theme;
+    window.__outputReads = 0;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      return String(type).startsWith('webgl') ? null : getContext.call(this, type, ...rest);
+    };
+    let counter = 0;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+      transformCallback: () => ++counter,
+      unregisterCallback: () => {},
+      invoke: async (cmd, args) => {
+        if (cmd === 'hub_snapshot') return structuredClone(snapshot);
+        if (cmd === 'hub_session_disk') return { running: false, sessions: [] };
+        if (cmd === 'hub_outside_agents') return [];
+        if (cmd === 'get_theme_preference') return theme;
+        if (cmd === 'get_global_config') return { agent_providers: ['claude'] };
+        if (cmd === 'get_notes' || cmd === 'get_session_history') return [];
+        if (cmd === 'get_ticket') return null;
+        if (cmd === 'get_font_family_preference') return 'monospace';
+        if (cmd === 'plugin:app|version') return '0.0.0';
+        if (cmd === 'plugin:event|listen') return ++counter;
+        if (cmd === 'hub_run_outputs') {
+          window.__outputReads += 1;
+          return args.key === '/work/alpha' ? outputs : {};
+        }
+        return null;
+      },
+    };
+  }, { theme, width, snapshot, outputs });
+  await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1437');
+  return page;
+}
+
+const browser = await chromium.launch({ headless: true });
+const results = [];
+try {
+  for (const theme of ['light', 'dark']) for (const width of [260, 340, 480]) {
+    const betaRuns = [run({ id: 'toolu_dev', background: true, description: 'Start the dev server', command: 'npm run dev', started_at: ago(900) })];
+    const page = await open(browser, theme, width, snapshotWith(busy, betaRuns));
+    const pill = page.locator('.run-pill');
+    await pill.waitFor();
+
+    // Collapsed: the newest running command leads, the rest are counted.
+    assert.equal(await pill.locator('.run-pill-label').innerText(), 'Run the Rust tests');
+    assert.equal(await pill.locator('.run-pill-more').innerText(), '+3');
+    assert.ok(await pill.locator('.run-pill-bar.moving').count(), 'a running lead moves the bar');
+
+    // Each session's row counts what its agent runs now.
+    const chip = (name) => page.locator('.rail-row', { hasText: name }).locator('.rail-runs').textContent();
+    assert.equal(await chip('Alpha research'), '3 running');
+    assert.equal(await chip('Beta'), '1 running');
+
+    // The panel lists every run, running first, with what each last said.
+    const card = page.locator('.runs-card');
+    await card.waitFor();
+    assert.equal(await card.locator('.runs-count').innerText(), '3 running');
+    assert.deepEqual(await card.locator('.run-label').allInnerTexts(), [
+      'Run the Rust tests', 'Watch the apply',
+      'Watch the production release of the accounts service until it serves and its error check is clean',
+      'Wait for CI on PR 995', 'Build the release bundle',
+    ]);
+    await page.waitForFunction(() => document.querySelector('.runs-card')?.textContent.includes('Waiting for the version to serve'));
+    assert.ok((await card.innerText()).includes('exit 1'), 'a failed run shows its exit code');
+    assert.ok((await card.innerText()).includes('3 of 5 tasks'), "a monitor shows its latest event");
+    await page.locator('.session-panel').screenshot({ path: path.join(dir, `panel-${theme}-${width}.png`) });
+    await page.screenshot({ path: path.join(dir, `window-${theme}-${width}.png`) });
+
+    // Opened, the pill lists what it holds: running ones and the fresh failure.
+    await pill.locator('.run-pill-head').click();
+    const list = pill.locator('.run-pill-card');
+    await list.waitFor();
+    assert.equal(await list.locator('.run-row').count(), 4, 'an ended run older than a few minutes stays out of the pill');
+    await page.screenshot({ path: path.join(dir, `pill-open-${theme}-${width}.png`), clip: { x: 0, y: 0, width: 1280 - width + 40, height: 420 } });
+
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
+    assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
+
+    // Escape on the pill closes it; so does a click elsewhere.
+    await page.keyboard.press('Escape');
+    await list.waitFor({ state: 'detached' });
+    await pill.locator('.run-pill-head').click();
+    await list.waitFor();
+    await page.mouse.click(200, 600);
+    await list.waitFor({ state: 'detached' });
+    await page.screenshot({ path: path.join(dir, `pill-${theme}-${width}.png`), clip: { x: 0, y: 0, width: 1280 - width + 40, height: 200 } });
+    results.push(`${theme} ${width}: ok`);
+    await page.close();
+  }
+
+  // Nothing running and nothing ended lately: no pill, no count, and the
+  // panel still lists what ended in the last half hour.
+  const quiet = await open(browser, 'light', 340, snapshotWith([busy[4]], []));
+  await quiet.locator('.runs-card').waitFor();
+  assert.equal(await quiet.locator('.run-pill').count(), 0);
+  assert.equal(await quiet.locator('.rail-runs').count(), 0);
+  assert.equal(await quiet.locator('.runs-card .runs-count').innerText(), '1 ended lately');
+  await quiet.waitForTimeout(500);
+  assert.equal(await quiet.evaluate(() => window.__outputReads), 0, 'nothing with an output file, nothing read');
+  results.push('quiet: ok');
+  await quiet.close();
+} finally {
+  await browser.close();
+}
+console.log(results.join('\n'));
+console.log(`screenshots in ${dir}`);

@@ -10,6 +10,7 @@ import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from 
 import Linkify from "./Linkify";
 import { PLAIN_INPUT } from "../utils/plainInput";
 import { keptOpenBy } from "./quickTask";
+import { RunsSection } from "./RunPill";
 
 export const SESSION_COLORS = [
   { hex: "#ffe0e0", name: "Rose" },
@@ -47,6 +48,8 @@ interface Props {
   onSetLane: (lane: Lane) => void;
   /** Whether the panel has its own collapse control (the split layout). */
   showCollapse: boolean;
+  /** The last line each of the session's runs wrote, by run id. */
+  runOutputs?: Record<string, string>;
 }
 
 const ASK_NOUNS: Record<string, [string, string]> = {
@@ -92,6 +95,7 @@ export default function SessionPanel({
   onCollapse,
   onSetLane,
   showCollapse,
+  runOutputs,
 }: Props) {
   const directory = session.key;
 
@@ -514,6 +518,8 @@ export default function SessionPanel({
           )}
         </div>
       )}
+
+      <RunsSection runs={status.runs} outputs={runOutputs} />
 
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">

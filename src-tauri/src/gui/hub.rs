@@ -3652,6 +3652,7 @@ mod tests {
             status: None,
             waiting_for: None,
             status_updated_at: None,
+            started_at: None,
         };
         let ctx = PollContext {
             procs: ProcTable::parse("  100     1 0 0.0 /bin/zsh\n  200   100 0 0.0 claude\n  300     1 0 0.0 claude\n"),
@@ -4087,6 +4088,35 @@ fn transcript_of(key: &str) -> Result<Option<PathBuf>, String> {
     let inner = hub.inner.lock();
     let session = inner.sessions.iter().find(|s| s.key == key);
     Ok(session.and_then(|s| s.status.transcript_path.clone()).map(PathBuf::from))
+}
+
+/// The last line each of the session's listed runs wrote to its output file,
+/// by run id. Only the paths the status engine took from the transcript are
+/// read, and only task output files among them.
+#[tauri::command]
+pub async fn hub_run_outputs(key: String) -> Result<HashMap<String, String>, String> {
+    let paths: Vec<(String, PathBuf)> = {
+        let hub = require_hub()?;
+        let inner = hub.inner.lock();
+        let session = inner.sessions.iter().find(|s| s.key == key);
+        session
+            .map(|s| {
+                s.status
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.output_path.as_ref().map(|p| (r.id.clone(), PathBuf::from(p))))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(paths
+            .into_iter()
+            .filter_map(|(id, path)| crate::status::runs::last_output_line(&path).map(|line| (id, line)))
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The images the session's agent showed in its latest turn that showed any.

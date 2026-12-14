@@ -9,6 +9,7 @@ use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
 use super::osc::{OscEvent, OscScanner};
 use super::proctree::ProcTable;
+use super::runs::{self, Liveness, Run, RunsReader};
 use super::StatusRoots;
 use crate::cli::session::AgentProvider;
 
@@ -58,6 +59,10 @@ pub struct SessionStatus {
     /// background agents).
     #[serde(default)]
     pub background_agents: Vec<String>,
+    /// The commands the agent runs or ran lately (Claude's Bash calls and
+    /// monitors), running ones first.
+    #[serde(default)]
+    pub runs: Vec<Run>,
 }
 
 impl SessionStatus {
@@ -77,6 +82,7 @@ impl SessionStatus {
             transcript_len: 0,
             harness_pid: None,
             background_agents: Vec::new(),
+            runs: Vec::new(),
         }
     }
 
@@ -341,6 +347,7 @@ pub struct StatusTracker {
     locator: Option<RolloutLocator>,
     thread_title: Option<String>,
     thread_title_read: Option<Instant>,
+    runs: RunsReader,
 }
 
 const THREAD_TITLE_REFRESH_SECS: u64 = 30;
@@ -371,6 +378,7 @@ impl StatusTracker {
             locator: None,
             thread_title: None,
             thread_title_read: None,
+            runs: RunsReader::default(),
         }
     }
 
@@ -423,6 +431,7 @@ impl StatusTracker {
 
         let mut last_message = None;
         let mut background_agents = Vec::new();
+        let mut shell_runs = Vec::new();
         let mut transcript_path = None;
         let mut transcript_len = 0;
         let mut fallback_title = None;
@@ -453,12 +462,24 @@ impl StatusTracker {
                             .map(|a| a.description)
                             .collect();
                         s.background_agents = background_agents.len();
+                        self.runs.read(&path);
+                        let live = Liveness {
+                            harness_alive: harness_pid.is_some(),
+                            harness_started_ms: file.and_then(|f| f.started_at),
+                            writing: harness_pid
+                                .filter(|_| self.runs.watches_output())
+                                .map(|pid| runs::outputs_below(&ctx.procs, pid)),
+                        };
+                        shell_runs = self.runs.shown(&live, ctx.now);
                         transcript_path = Some(path.to_string_lossy().into_owned());
                         transcript_len = tail.len;
                     }
                 }
             }
             AgentProvider::Codex => {
+                // TODO(https://github.com/piekstra/twapp/issues/233): list the
+                // commands Codex runs; its rollout records one only once it
+                // completes, so Codex sessions have no runs yet.
                 if let Some(id) = probe.provider_session_id.clone() {
                     if let Some((path, tail)) = self.codex_tail(&ctx.roots, &id) {
                         if self.notify.is_some() {
@@ -502,6 +523,7 @@ impl StatusTracker {
             transcript_len,
             harness_pid,
             background_agents,
+            runs: shell_runs,
         };
         self.current = Some(status.clone());
         status

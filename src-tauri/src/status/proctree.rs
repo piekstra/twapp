@@ -174,6 +174,51 @@ impl ProcTable {
     }
 }
 
+/// The file a process has as standard output, when that is a file.
+/// Claude Code points each Bash call's output at a `tasks/<id>.output` file,
+/// so this tells which of its tasks still has a process behind it.
+#[cfg(target_os = "macos")]
+pub fn stdout_path(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    // `struct proc_fileinfo` and `struct vnode_fdinfowithpath` from
+    // <sys/proc_info.h>; libc has only the second's path half.
+    #[repr(C)]
+    struct ProcFileInfo {
+        openflags: u32,
+        status: u32,
+        offset: libc::off_t,
+        kind: i32,
+        guardflags: u32,
+    }
+    #[repr(C)]
+    struct VnodeFdInfoWithPath {
+        pfi: ProcFileInfo,
+        pvip: libc::vnode_info_path,
+    }
+    const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+
+    let mut info = std::mem::MaybeUninit::<VnodeFdInfoWithPath>::zeroed();
+    let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+    // SAFETY: the buffer is `size` bytes and zeroed; the kernel writes at most
+    // that many, and a short or failed write is refused below before reading.
+    let written = unsafe {
+        libc::proc_pidfdinfo(pid as libc::c_int, 1, PROC_PIDFDVNODEPATHINFO, info.as_mut_ptr().cast(), size)
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole struct.
+    let info = unsafe { info.assume_init() };
+    let bytes: Vec<u8> = info.pvip.vip_path.iter().flatten().map(|c| *c as u8).take_while(|b| *b != 0).collect();
+    (!bytes.is_empty()).then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn stdout_path(_pid: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// The full command line of a process.
 pub fn args(pid: u32) -> Option<String> {
     let out = Command::new("ps")
@@ -293,5 +338,25 @@ garbage line
         assert_eq!(t.descendants(510), vec![520, 530, 531]);
         assert!(t.is_descendant(531, 510));
         assert!(!t.is_descendant(611, 510));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn stdout_path_names_the_file_a_process_writes() {
+        let dir = std::env::temp_dir().join(format!("twapp-stdout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b1.output");
+        let out = std::fs::File::create(&file).unwrap();
+        let child = Command::new("sleep").arg("5").stdout(out).spawn().unwrap();
+        let found = stdout_path(child.id());
+        let piped = Command::new("sleep").arg("5").stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let from_pipe = stdout_path(piped.id());
+        for mut c in [child, piped] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert_eq!(found, Some(file.canonicalize().unwrap()));
+        assert_eq!(from_pipe, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
