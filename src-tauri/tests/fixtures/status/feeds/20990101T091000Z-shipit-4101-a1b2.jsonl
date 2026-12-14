@@ -1,0 +1,12 @@
+{"type":"run","t":"2099-01-01T09:10:00.000Z","feed":"1.0","run":"20990101T091000Z-shipit-4101-a1b2","app":"shipit","version":"1.42.0","title":"release api 2.4.1 to production","pid":4101}
+{"type":"status","t":"2099-01-01T09:10:00.100Z","state":"working","title":"release api 2.4.1","msg":"Releasing api"}
+{"type":"status","t":"2099-01-01T09:10:01.000Z","id":"api","state":"working","title":"api"}
+{"type":"status","t":"2099-01-01T09:10:02.000Z","id":"api/run","state":"working","title":"Run","msg":"Dispatching the​ deploy workflow"}
+{"type":"link","t":"2099-01-01T09:10:05.000Z","id":"api/run","rel":"run","label":"Deploy workflow run","url":"https://ci.example.com/runs/9123"}
+{"type":"status","t":"2099-01-01T09:11:00.000Z","id":"api/run","state":"done","title":"Run","msg":"Workflow 9123 started"}
+{"type":"status","t":"2099-01-01T09:11:01.000Z","id":"api/gate","state":"blocked","kind":"permission","title":"Gate","msg":"Apply waits on\u200b environment protection"}
+{"type":"action","t":"2099-01-01T09:11:01.100Z","id":"api/gate","label":"Approve the production apply","command":"shipit approve 11f72f"}
+{"type":"status","t":"2099-01-01T09:11:02.000Z","id":"api/infra","state":"working","title":"Infra","done":3,"total":5,"unit":"tasks"}
+{"type":"status","t":"2099-01-01T09:11:02.500Z","id":"api//bad","state":"working"}
+{"type":"note","t":"2099-01-01T09:11:03.000Z","id":"api","level":"warn","msg":"Production carries little traffic before 9am","detail":"Silence is not failure.\n\tTrigger traffic to confirm."}
+{"type":"status","t":"2099-01-01T09:11:04.000Z","state":"working","title":"release api 2.4.1","msg":"Waiting on the gate","progress":40}

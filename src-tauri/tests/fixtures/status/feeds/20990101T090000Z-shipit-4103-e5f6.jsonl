@@ -1,0 +1,6 @@
+{"type":"run","t":"2099-01-01T09:00:00.000Z","feed":"1.0","run":"20990101T090000Z-shipit-4103-e5f6","app":"shipit","version":"1.42.0","title":"release web 7.0.2 to staging","pid":4103}
+{"type":"status","t":"2099-01-01T09:00:01.000Z","id":"web/run","state":"done","title":"Run","msg":"Workflow 9100 finished"}
+{"type":"link","t":"2099-01-01T09:00:02.000Z","id":"web/run","rel":"run","label":"Deploy workflow run","url":"https://ci.example.com/runs/9100"}
+{"type":"status","t":"2099-01-01T09:03:00.000Z","id":"web/watch","state":"working","title":"Watch","msg":"Polling the version endpoint"}
+{"type":"status","t":"2099-01-01T09:04:00.000Z","id":"web/check","state":"done","title":"Check","msg":"No new errors"}
+{"type":"end","t":"2099-01-01T09:05:00.000Z","exit":0,"state":"done","msg":"web serves 7.0.2 in staging","outcome":{"verdict":"serving"}}

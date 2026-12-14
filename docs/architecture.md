@@ -253,6 +253,52 @@ with its own start, as when the same tool runs again later in the tab. A
 run that waits on the user leads the pill, which says so in its head, and a
 screen reader hears it once.
 
+Status feeds (`status/feeds.rs`, https://github.com/piekstra/status-feed)
+carry what the programs the agent runs report. Its Bash tool gives them no
+terminal, so their OSC 7501 reports never reach the window; a program that
+writes a feed appends one JSON line per change to `<run>.jsonl` in the
+directory `STATUS_FEED_DIR` names. The agent's tab gets its own directory,
+`~/.local/state/twapp/feeds/<digest of the session key>/`, made owner-only
+when the tab starts (`feeds::prepare`) and removed when the session is
+closed, archived (a finished quick task's archive included) or deleted
+(`feeds::remove`).
+Shell tabs get none: a program there has the terminal and reports over OSC
+7501, so it would be listed twice. Each poll lists the directory and reads,
+with the `status-feed` crate's `read_file` (this user's regular files only,
+without following links, bounded), only the files whose size, modification
+time or inode changed. The file of a run that ended or was lost, and a file
+that is not a feed, is removed 24 hours after its last write.
+
+Each feed run is tied once to the agent's run it came from: while its
+process runs, to the background shell whose output file the process, or an
+ancestor of it below the harness, has as standard output
+(`proctree::stdout_path`); else to the one foreground shell running, if
+exactly one began no later than the run. A tie holds after the process
+ends. A run whose process runs outside the harness's tree, or that is tied
+to nothing, is listed on its own (`RunKind::Feed`) while it runs, while its
+end waits on a person, and for half an hour after it ended unless it lasted
+under 10 seconds. When several runs tie to one command (`a && b`), the latest
+started shows on it and the others are listed on their own. A run whose
+`parent` names another run in the directory shows under that run.
+
+A run's condition comes from the crate (`Feed::condition` for
+`Here::this_host`): running, ended, lost (no end and no process), or unknown
+(written in another boot session or pid namespace, as every unfinished run
+reads after a reboot). Unknown is shown as lost: neither keeps its working or
+blocked records or its actions (`Feed::live`, `Feed::live_actions`). An ended
+run keeps its done and error records, and its blocked records and their
+actions while a blocked end still waits. `Run.feed` carries what the window
+shows: app, version, title, condition, the root record, the other records
+(each before those beneath it, records beside each other in the order of
+their latest report, then by name), links, the actions that apply, the
+latest five notes, the end, and the runs it started. `Run.progress` comes
+from the root record; `Run.waiting` and `Run.last_event` from the first
+blocked record (the root first, then the run's others, then the runs it
+started), else the root's message, the latest working record's, or the end's.
+Text from a feed is shown as text, without invisible format characters, and
+clipped to 300 characters; a command or URL is shown as written, since the
+crate refuses one that holds such characters.
+
 The harness process is found by walking the process tree from the PTY's shell.
 The engine re-reads the process tree and status files every two seconds while
 the GUI is open. It reads transcripts only when their size changes.
@@ -974,7 +1020,13 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   that ended in the last half hour, in a Running section above the summary,
   and a session's row in the list shows a turning ring with the number of
   runs going now. A program run shows its progress and, while it waits,
-  what on (`waits on your approval`) in the approval color. What a run last said is a monitor's latest
+  what on (`waits on your approval`) in the approval color. A run whose
+  program reports in a status feed shows in the Running section, and not in
+  the pill, its stages with a glyph per state, their messages and progress,
+  the command that would unblock it with a Copy button, its links, which
+  open in the browser only when clicked, its warnings, and the runs it
+  started; the window never runs an action's command or opens its URL by
+  itself. What a run last said is a monitor's latest
   event, or the last line of its output file: for the session on screen,
   `hub_run_outputs` reads the files of the runs the status engine listed
   (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every

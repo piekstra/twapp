@@ -51,6 +51,9 @@ pub enum RunKind {
     /// A program in one of the session's shell tabs that reports its state
     /// with OSC 7501 (`status::program`).
     Program,
+    /// A program's run, from the session's status feeds, that none of the
+    /// agent's commands is known to have started (`status::feeds`).
+    Feed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +97,9 @@ pub struct Run {
     /// What a program waits on: "permission", "question", "auth" or "input".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// What the program the command ran reports in its status feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<super::feeds::FeedDetail>,
 }
 
 impl Run {
@@ -271,6 +277,7 @@ impl RunsReader {
             last_event: None,
             progress: None,
             waiting: None,
+            feed: None,
         });
     }
 

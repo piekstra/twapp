@@ -5,6 +5,7 @@
 pub mod claude;
 pub mod codex;
 pub mod engine;
+pub mod feeds;
 pub mod images;
 pub mod osc;
 pub mod outside;

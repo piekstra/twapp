@@ -289,6 +289,7 @@ impl Records {
                     last_event: r.msg.clone(),
                     progress: r.progress,
                     waiting: (r.state == PState::Blocked).then(|| r.kind.clone().unwrap_or_else(|| "input".into())),
+                    feed: None,
                 }
             })
             .collect()

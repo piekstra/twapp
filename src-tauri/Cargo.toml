@@ -41,6 +41,7 @@ plist = "1"
 clap_complete = "4"
 base64 = "0.22"
 libc = "0.2"
+status-feed = { git = "https://github.com/piekstra/status-feed", tag = "v0.1.1" }
 
 # Full debug info took most of each worktree's build output. Line tables keep
 # file and line numbers in twapp's backtraces; dependency frames keep their names.

@@ -1,0 +1,4 @@
+{"type":"run","t":"2099-01-01T09:06:00.000Z","feed":"1.0","run":"20990101T090600Z-shipit-4105-c9d0","app":"shipit","title":"release jobs 1.0.4 to production","pid":4105}
+{"type":"status","t":"2099-01-01T09:06:01.000Z","id":"jobs/run","state":"done","title":"Run","msg":"Workflow 9120 started"}
+{"type":"status","t":"2099-01-01T09:07:00.000Z","id":"jobs/gate","state":"blocked","kind":"permission","title":"Gate","msg":"Apply waits on environment protection"}
+{"type":"action","t":"2099-01-01T09:07:00.100Z","id":"jobs/gate","label":"Approve the production apply","command":"shipit approve 33b92c"}

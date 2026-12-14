@@ -1,0 +1,4 @@
+{"type":"run","t":"2099-01-01T09:07:00.000Z","feed":"1.0","run":"20990101T090700Z-shipit-4106-e1f2","app":"shipit","title":"release search 5.0.0 from a container","pid":4106,"boot":"0123456789abcdef"}
+{"type":"status","t":"2099-01-01T09:07:01.000Z","id":"search/gate","state":"blocked","kind":"permission","title":"Gate","msg":"Apply waits on environment protection"}
+{"type":"action","t":"2099-01-01T09:07:01.100Z","id":"search/gate","label":"Approve the production apply","command":"shipit approve 44c03d"}
+{"type":"status","t":"2099-01-01T09:07:02.000Z","id":"search/check","state":"error","title":"Check","msg":"Error rate above baseline"}

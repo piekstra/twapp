@@ -1,0 +1,5 @@
+{"type":"run","t":"2099-01-01T09:05:00.000Z","feed":"1.0","run":"20990101T090500Z-shipit-4104-a7b8","app":"shipit","title":"release worker 3.1.0 to production","pid":4104}
+{"type":"status","t":"2099-01-01T09:05:01.000Z","id":"worker/run","state":"done","title":"Run","msg":"Workflow 9110 started"}
+{"type":"status","t":"2099-01-01T09:05:30.000Z","id":"worker/gate","state":"blocked","kind":"permission","title":"Gate","msg":"Apply waits on environment protection"}
+{"type":"action","t":"2099-01-01T09:05:30.100Z","id":"worker/gate","label":"Approve the production apply","command":"shipit approve 22a81b"}
+{"type":"end","t":"2099-01-01T09:06:00.000Z","exit":0,"state":"blocked","kind":"permission","expires":"2099-01-01T12:00:00.000Z","msg":"worker 3.1.0 waits on approval"}

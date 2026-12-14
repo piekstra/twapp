@@ -219,10 +219,10 @@ pub fn stdout_path(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The files these processes have as standard output, asked of the kernel
-/// now rather than read from a snapshot.
-pub fn stdout_paths(pids: &[u32]) -> std::collections::HashSet<std::path::PathBuf> {
-    pids.iter().filter_map(|pid| stdout_path(*pid)).collect()
+/// The path the kernel names a file by: with its links resolved (`/tmp` is
+/// `/private/tmp` on macOS), or as given when it cannot be resolved.
+pub fn real_path(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The full command line of a process.

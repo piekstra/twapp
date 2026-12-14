@@ -1591,14 +1591,7 @@ impl Hub {
                 cwd: key.to_string(),
                 command: args.command.as_deref().map(with_session_context),
                 prefill: args.prefill.clone(),
-                env: {
-                    let mut env = session_env(key);
-                    env.push((crate::cli::quick::AGENT_TAB_VAR.to_string(), "1".to_string()));
-                    if let Some(brief) = &args.brief {
-                        env.push((crate::cli::BRIEF_VAR.to_string(), brief.clone()));
-                    }
-                    env
-                },
+                env: agent_env(key, args.brief.as_deref()),
                 rows,
                 cols,
             },
@@ -1902,6 +1895,7 @@ impl Hub {
                 client.kill(p).ok();
             }
         }
+        crate::status::feeds::remove(key);
         // An archived session opened again keeps its copy current.
         let dir = PathBuf::from(key);
         if was_open && crate::cli::archive::is_archived(&dir) {
@@ -2831,6 +2825,23 @@ fn base_state_in_words(status: &SessionStatus) -> Option<String> {
     }
 }
 
+/// The agent's tab's environment: the session's, the agent tab mark, the
+/// session's status feed directory and the brief.
+fn agent_env(key: &str, brief: Option<&str>) -> Vec<(String, String)> {
+    let mut env = session_env(key);
+    env.push((crate::cli::quick::AGENT_TAB_VAR.to_string(), "1".to_string()));
+    // The agent's tab only: a program in a shell tab has the terminal and
+    // reports there (`status::program`), and would be listed twice.
+    match crate::status::feeds::prepare(key) {
+        Ok(dir) => env.push((status_feed::ENV_DIR.to_string(), dir.to_string_lossy().into_owned())),
+        Err(e) => log::warn!("no status feed directory for {}: {}", key, e),
+    }
+    if let Some(brief) = brief {
+        env.push((crate::cli::BRIEF_VAR.to_string(), brief.to_string()));
+    }
+    env
+}
+
 fn session_env(key: &str) -> Vec<(String, String)> {
     let data = read_session(Path::new(key)).ok();
     let context = match data.as_ref().and_then(|d| d.quick_task.as_ref()) {
@@ -3697,6 +3708,9 @@ mod tests {
             claude_files: vec![file(300, "someone-else"), file(200, "after-clear")],
             now: std::time::SystemTime::now(),
             roots: StatusRoots::under(&dir),
+            alive: |_, _| false,
+            stdout: |_| None,
+            real_path: std::path::Path::to_path_buf,
         };
 
         follow_conversation(&dir, &mut data, AgentProvider::Codex, Some(100), &ctx);
@@ -3858,6 +3872,28 @@ mod tests {
         data.quick_task = Some(Default::default());
         crate::cli::session::write_session(&dir, &data).unwrap();
         assert!(context(&key).starts_with(SESSION_CONTEXT) && context(&key).ends_with(crate::cli::quick::CONTEXT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_agent_tab_gets_a_status_feed_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("twapp-hub-feeds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.to_string_lossy().to_string();
+        let data: crate::cli::session::SessionData =
+            serde_json::from_value(serde_json::json!({"session_id": "a", "name": "release"})).unwrap();
+        crate::cli::session::write_session(&dir, &data).unwrap();
+        let agent = agent_env(&key, Some("ship it"));
+        let feeds = crate::status::feeds::dir_of(&key);
+        let named = agent.iter().find(|(k, _)| k == status_feed::ENV_DIR).map(|(_, v)| PathBuf::from(v));
+        assert_eq!(named.as_deref(), Some(feeds.as_path()));
+        assert_eq!(std::fs::symlink_metadata(&feeds).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(agent.iter().any(|(k, v)| k == crate::cli::quick::AGENT_TAB_VAR && v == "1"));
+        assert!(agent.iter().any(|(k, v)| k == crate::cli::BRIEF_VAR && v == "ship it"));
+        assert!(session_env(&key).iter().all(|(k, _)| k != status_feed::ENV_DIR), "a shell tab gets none");
+        crate::status::feeds::remove(&key);
+        assert!(!feeds.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
