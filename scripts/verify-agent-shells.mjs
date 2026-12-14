@@ -220,6 +220,42 @@ try {
   assert.equal(await quiet.evaluate(() => window.__outputReads), 0, 'nothing with an output file, nothing read');
   results.push('quiet: ok');
   await quiet.close();
+
+  // Programs in a shell tab that report over OSC 7501: one waits on the
+  // user, one says how far it is.
+  const programs = [
+    run({ id: 'tab-1:mup', kind: 'program', description: 'mup doctor', command: 'mup', started_at: ago(30), last_event: 'Run 3 fixes?', waiting: 'permission' }),
+    run({ id: 'tab-2:deploy', kind: 'program', description: 'Release api to production', command: 'shipit', started_at: ago(400), last_event: '3 of 5 tasks run 2.4.1', progress: 60 }),
+  ];
+  for (const theme of ['light', 'dark']) {
+    const page = await open(browser, theme, 340, snapshotWith(programs, []));
+    const card = page.locator('.runs-card');
+    await card.waitFor();
+    const rows = card.locator('.run-row');
+    assert.equal(await rows.count(), 2);
+    const waiting = rows.filter({ hasText: 'mup doctor' });
+    assert.ok((await waiting.getAttribute('class')).includes('tone-waiting'), 'a waiting program takes the approval tone');
+    assert.ok((await waiting.innerText()).includes('waits on your approval'), await waiting.innerText());
+    assert.ok((await waiting.innerText()).includes('shell tab'));
+    assert.ok((await waiting.innerText()).includes('Run 3 fixes?'));
+    assert.ok((await rows.filter({ hasText: 'Release api' }).innerText()).includes('60%'));
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card')];
+    assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
+    await page.locator('.run-pill .run-pill-head').click();
+    await page.locator('.run-pill-card').waitFor();
+    // A screen reader hears that a program waits on the user.
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('[role=status]')].some((el) => el.textContent === 'mup doctor: waits on your approval'));
+    // A lead that waits on the user says so in the head and does not sweep.
+    assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
+    assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
+    // The pill's own tone colors its head, not every row it lists.
+    const metaColor = (name) => page.locator('.run-pill-card .run-row', { hasText: name }).locator('.run-meta').evaluate((el) => getComputedStyle(el).color);
+    assert.notEqual(await metaColor('Release api'), await metaColor('mup doctor'), 'a working row keeps its own color under a waiting lead');
+    await page.screenshot({ path: path.join(dir, `programs-${theme}.png`) });
+    results.push(`programs ${theme}: ok`);
+    await page.close();
+  }
 } finally {
   await browser.close();
 }

@@ -48,6 +48,9 @@ pub enum RunKind {
     Shell,
     /// A Monitor tool call: a command whose output lines come back as events.
     Monitor,
+    /// A program in one of the session's shell tabs that reports its state
+    /// with OSC 7501 (`status::program`).
+    Program,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,8 +86,14 @@ pub struct Run {
     pub exit_code: Option<i32>,
     /// The file a background task's output goes to.
     pub output_path: Option<String>,
-    /// The latest event a monitor reported.
+    /// The latest event a monitor reported, or a program's message.
     pub last_event: Option<String>,
+    /// How far a program says it is, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// What a program waits on: "permission", "question", "auth" or "input".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 impl Run {
@@ -260,6 +269,8 @@ impl RunsReader {
             exit_code: None,
             output_path: None,
             last_event: None,
+            progress: None,
+            waiting: None,
         });
     }
 

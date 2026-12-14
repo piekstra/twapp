@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Run } from "./api";
-import { isRunning, lastWords, pillRuns, runLabel, runSpan, runStateLabel } from "./runs";
+import { announceChanges, isRunning, lastWords, pillRuns, runLabel, runSpan, runStateLabel } from "./runs";
 
 /** Re-renders every `every` ms while `on`, for times that count up. */
 function useTick(on: boolean, every: number) {
@@ -15,7 +15,7 @@ function useTick(on: boolean, every: number) {
 function tone(run: Run): string {
   switch (run.state) {
     case "running":
-      return "working";
+      return run.waiting ? "waiting" : "working";
     case "failed":
       return "error";
     case "done":
@@ -28,7 +28,9 @@ function tone(run: Run): string {
 /** One run: what it is, how it stands, its command and what it last said. */
 export function RunRow({ run, outputs, now }: { run: Run; outputs?: Record<string, string>; now: number }) {
   const words = lastWords(run, outputs);
-  const kind = run.kind === "monitor" ? "monitor" : run.background ? "background" : null;
+  const kind = run.kind === "monitor" ? "monitor" : run.kind === "program" ? "shell tab" : run.background ? "background" : null;
+  // A program says how far it is or what it waits on; show that while it runs.
+  const told = isRunning(run) && (run.waiting || run.progress != null);
   return (
     <li className={`run-row tone-${tone(run)}`}>
       <span className="run-dot" aria-hidden="true" />
@@ -36,7 +38,7 @@ export function RunRow({ run, outputs, now }: { run: Run; outputs?: Record<strin
         {runLabel(run)}
       </span>
       <span className="run-meta">
-        {isRunning(run) ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
+        {isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
       </span>
       {(kind || run.description) && (
         <span className="run-detail">
@@ -80,13 +82,14 @@ export default function RunPill({
   // Seconds while something runs; otherwise often enough to drop ended runs.
   useTick(shown.length > 0, running ? 1000 : 15000);
 
-  // A run that ends is said once to a screen reader, not every tick.
+  // A run that ends, or starts waiting on the user, is said once to a
+  // screen reader, not every tick.
   const [said, setSaid] = useState("");
-  const states = useRef(new Map<string, Run["state"]>());
+  const states = useRef(new Map<string, string>());
   useEffect(() => {
-    const ended = (runs ?? []).filter((r) => !isRunning(r) && states.current.get(r.id) === "running");
-    states.current = new Map((runs ?? []).map((r) => [r.id, r.state]));
-    if (ended.length > 0) setSaid(ended.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
+    const { said: changed, next } = announceChanges(states.current, runs ?? []);
+    states.current = next;
+    if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
   // Cleared once said, so nothing repeats it later.
   useEffect(() => {
@@ -161,9 +164,9 @@ export default function RunPill({
           <span className="run-dot" aria-hidden="true" />
           <span className="run-pill-label">{runLabel(lead)}</span>
           {others > 0 && <span className="run-pill-more">+{others}</span>}
-          <span className="run-pill-time">{isRunning(lead) ? runSpan(lead, now) : runStateLabel(lead)}</span>
+          <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? runSpan(lead, now) : runStateLabel(lead)}</span>
         </button>
-        <div className={`run-pill-bar${isRunning(lead) ? " moving" : ""}`} aria-hidden="true" />
+        <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />
         {open && (
           <ul className="run-list run-pill-card">
             {shown.map((r) => (

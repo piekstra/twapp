@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
 use super::osc::{OscEvent, OscScanner};
+use super::program::ProgramStatus;
 use super::proctree::ProcTable;
 use super::runs::{Liveness, Run, RunsReader};
 use super::StatusRoots;
@@ -124,10 +125,13 @@ pub struct PollContext {
 
 impl PollContext {
     pub fn gather(roots: &StatusRoots) -> Self {
+        // Taken before the process table, so a program report made after
+        // `now` is never judged by a table read before it reported.
+        let now = SystemTime::now();
         Self {
             procs: ProcTable::snapshot(),
             claude_files: claude::read_status_files(&roots.claude_sessions),
-            now: SystemTime::now(),
+            now,
             roots: roots.clone(),
         }
     }
@@ -160,6 +164,11 @@ pub struct Signals {
     /// Subagents still at work; a harness waiting on them is not waiting on
     /// the user.
     pub background_agents: usize,
+    /// The harness's own OSC 7501 report that it waits on the user: its
+    /// message, or what it waits for.
+    pub program_blocked: Option<String>,
+    /// The harness reports a working record over OSC 7501.
+    pub program_working: bool,
 }
 
 impl Signals {
@@ -182,6 +191,8 @@ impl Signals {
             title_busy: None,
             notify: None,
             background_agents: 0,
+            program_blocked: None,
+            program_working: false,
         }
     }
 }
@@ -210,14 +221,26 @@ pub fn decide(s: &Signals) -> (State, Option<String>) {
     }
 }
 
+/// The harness says over OSC 7501 that it waits on the user. A spinner in
+/// the title means it moved on and the report is stale.
+fn program_blocked(s: &Signals) -> Option<(State, Option<String>)> {
+    let detail = s.program_blocked.as_ref()?;
+    (s.title_busy != Some(true)).then(|| (State::NeedsApproval, Some(detail.clone())))
+}
+
 fn decide_claude(s: &Signals) -> (State, Option<String>) {
+    if s.claude_status.as_deref() == Some("waiting") {
+        return (
+            State::NeedsApproval,
+            Some(s.claude_waiting_for.clone().unwrap_or_else(|| "waiting".into())),
+        );
+    }
+    // Ahead of the status file's busy and idle: Claude Code reports its
+    // folder-trust prompt this way before it writes a status file at all.
+    if let Some(blocked) = program_blocked(s) {
+        return blocked;
+    }
     match s.claude_status.as_deref() {
-        Some("waiting") => {
-            return (
-                State::NeedsApproval,
-                Some(s.claude_waiting_for.clone().unwrap_or_else(|| "waiting".into())),
-            );
-        }
         Some("busy") | Some("shell") => return (State::Working, None),
         Some("idle") => {
             if let Some(err) = &s.transcript_error {
@@ -237,7 +260,7 @@ fn decide_claude(s: &Signals) -> (State, Option<String>) {
             return (State::Errored, Some(err.clone()));
         }
     }
-    if s.title_busy == Some(true) {
+    if s.title_busy == Some(true) || s.program_working {
         return (State::Working, None);
     }
     if let Some(note) = &s.notify {
@@ -262,6 +285,11 @@ fn agents_detail(n: usize) -> String {
 }
 
 fn decide_codex(s: &Signals) -> (State, Option<String>) {
+    // Codex reports its approval prompts over OSC 7501, mid-turn and at
+    // startup (its hooks prompt) alike.
+    if let Some(blocked) = program_blocked(s) {
+        return blocked;
+    }
     match s.rollout_in_turn {
         Some(true) => {
             if s.title_busy != Some(true) {
@@ -282,9 +310,13 @@ fn decide_codex(s: &Signals) -> (State, Option<String>) {
     }
 }
 
-/// Title spinner, then notifications, then output activity.
+/// The harness's OSC 7501 report, then the title spinner, then
+/// notifications, then output activity.
 fn generic(s: &Signals) -> (State, Option<String>) {
-    if s.title_busy == Some(true) {
+    if let Some(blocked) = program_blocked(s) {
+        return blocked;
+    }
+    if s.title_busy == Some(true) || s.program_working {
         return (State::Working, None);
     }
     if let Some(note) = &s.notify {
@@ -348,6 +380,9 @@ pub struct StatusTracker {
     thread_title: Option<String>,
     thread_title_read: Option<Instant>,
     runs: RunsReader,
+    /// The harness's own OSC 7501 records, and when its queries were last
+    /// answered.
+    program: ProgramStatus,
 }
 
 const THREAD_TITLE_REFRESH_SECS: u64 = 30;
@@ -379,10 +414,13 @@ impl StatusTracker {
             thread_title: None,
             thread_title_read: None,
             runs: RunsReader::default(),
+            program: ProgramStatus::default(),
         }
     }
 
-    pub fn feed_output(&mut self, bytes: &[u8]) {
+    /// Reads a chunk of the main tab's output. Returns whether the terminal
+    /// answers an OSC 7501 query it carried.
+    pub fn feed_output(&mut self, bytes: &[u8]) -> bool {
         for event in self.scanner.feed(bytes) {
             match event {
                 OscEvent::Title(raw) => {
@@ -404,8 +442,10 @@ impl StatusTracker {
                     self.notify = Some(text);
                     self.notify_rollout_len = None;
                 }
+                OscEvent::Program(parsed) => self.program.take(parsed, SystemTime::now()),
             }
         }
+        self.program.answer()
     }
 
     fn clear_notify(&mut self) {
@@ -428,6 +468,15 @@ impl StatusTracker {
         s.age_ms = self.created.elapsed().as_millis() as u64;
         s.idle_ms = probe.idle_ms;
         s.title_busy = self.title_busy;
+        // A terminal drops a program's working and blocked records when it
+        // exits. A failed `ps` leaves the table empty and says nothing.
+        self.program.sweep((!ctx.procs.is_empty()).then_some(harness_pid.is_some()), ctx.now);
+        s.program_blocked = self
+            .program
+            .records
+            .blocked()
+            .map(|r| r.msg.clone().or_else(|| r.kind.clone()).unwrap_or_else(|| "waiting".into()));
+        s.program_working = self.program.records.any_working();
 
         let mut last_message = None;
         let mut background_agents = Vec::new();
@@ -664,6 +713,65 @@ mod tests {
             s.claude_waiting_for = Some("permission prompt".into());
         }));
         assert_eq!((st, detail.as_deref()), (State::NeedsApproval, Some("permission prompt")));
+    }
+
+    #[test]
+    fn harness_program_status_reports() {
+        // Claude Code reports its folder-trust prompt before it writes a
+        // status file; the report ranks after the file's own "waiting" but
+        // ahead of its busy and idle.
+        let (st, detail) = decide(&sig(Claude, |s| s.program_blocked = Some("trust this folder".into())));
+        assert_eq!((st, detail.as_deref()), (State::NeedsApproval, Some("trust this folder")));
+        let (st, detail) = decide(&sig(Claude, |s| {
+            s.claude_status = Some("waiting".into());
+            s.claude_waiting_for = Some("permission prompt".into());
+            s.program_blocked = Some("other".into());
+        }));
+        assert_eq!((st, detail.as_deref()), (State::NeedsApproval, Some("permission prompt")));
+        assert_eq!(
+            state(&sig(Claude, |s| {
+                s.claude_status = Some("idle".into());
+                s.program_blocked = Some("permission".into());
+            })),
+            State::NeedsApproval
+        );
+        // A spinner in the title means the harness moved on.
+        assert_eq!(
+            state(&sig(Claude, |s| {
+                s.claude_status = Some("busy".into());
+                s.program_blocked = Some("permission".into());
+                s.title_busy = Some(true);
+            })),
+            State::Working
+        );
+        // Codex reports its startup hooks prompt and mid-turn approvals.
+        let (st, detail) = decide(&sig(Codex, |s| {
+            s.rollout_in_turn = Some(false);
+            s.program_blocked = Some("permission".into());
+        }));
+        assert_eq!((st, detail.as_deref()), (State::NeedsApproval, Some("permission")));
+        assert_eq!(state(&sig(Codex, |s| s.program_working = true)), State::Working);
+        assert_eq!(state(&sig(Antigravity, |s| s.program_blocked = Some("question".into()))), State::NeedsApproval);
+        assert_eq!(
+            state(&sig(Antigravity, |s| {
+                s.program_working = true;
+                s.idle_ms = 60_000;
+            })),
+            State::Working
+        );
+    }
+
+    #[test]
+    fn tracker_counts_queries_and_keeps_the_harness_records() {
+        let mut t = StatusTracker::new(Claude);
+        assert!(t.feed_output(b"\x1b]7501;?\x1b\\\x1b[c"));
+        assert!(!t.feed_output(b"\x1b]7501;state=blocked:app=claude-code:kind=permission\x07"));
+        assert_eq!(t.program.records.blocked().and_then(|r| r.kind.as_deref()), Some("permission"));
+        let later = SystemTime::now() + std::time::Duration::from_secs(1);
+        t.program.sweep(None, later);
+        assert!(t.program.records.blocked().is_some(), "a failed ps says nothing");
+        t.program.sweep(Some(false), later);
+        assert!(t.program.records.blocked().is_none());
     }
 
     #[test]

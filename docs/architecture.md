@@ -149,7 +149,10 @@ Signals, in priority order per harness:
   - `~/.claude/sessions/<pid>.json`, matched to the harness process under the
     PTY: `status` is `busy`, `idle` or `waiting`, and `waitingFor` says why.
     Files left behind by crashed sessions are ignored unless their pid is alive
-    and descends from the session's shell.
+    and descends from the session's shell. Its `waiting` comes first; a
+    blocked OSC 7501 record (below) comes before its `busy` and `idle`,
+    because Claude Code reports its folder-trust prompt that way before it
+    writes a status file at all.
   - The transcript tail: `stop_reason: end_turn` followed by
     `system/turn_duration` marks a finished turn. Also read from it: the
     `ai-title`, the latest `away_summary`, and the last assistant text.
@@ -184,26 +187,71 @@ Signals, in priority order per harness:
     ends it as it says, a result as well as a notification. Every run still going is stopped when the harness
     exits, or when it began before the harness process did
     (`startedAt` in its status file). A poll whose process table is empty (a
-    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12: the
-    ones running, newest first, then those that ended in the last half hour; a
-    foreground call that took under 10 seconds is never listed or kept.
-    Codex records a command only once it completes (`CommandExecution`
-    items), so Codex sessions list no runs.
+    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12 of these
+    agent runs: the ones running, newest first, then those that ended in the
+    last half hour; a foreground call that took under 10 seconds is never
+    listed or kept. Programs in shell tabs come after them, in any harness's
+    session (below). Codex records a command only once it completes
+    (`CommandExecution` items), so Codex sessions list no agent runs.
   - The terminal title: a `◐`/`◑` prefix means the harness is working. `✳`
     marks both idle and a pending dialog, so the title never decides
     `needs_approval` alone.
 - **Codex**
+  - A blocked OSC 7501 record (below), which Codex sends unasked for its
+    approval prompts, its startup hooks prompt included.
   - The rollout tail in `~/.codex/sessions/`: `task_started`, `task_complete`
     and `turn_aborted` events.
   - The terminal title: a braille spinner prefix means the harness is working.
   - Desktop notifications Codex emits in the PTY (OSC 9) when it requests
     approval.
 - **Antigravity**
-  - The terminal title and PTY output activity.
+  - A blocked or working OSC 7501 record, should it send one, then the
+    terminal title and PTY output activity.
 - **Every harness**
+  - OSC 7501, the Program Status Protocol (`status/program.rs`, revision 0.4
+    of https://www.superlogical.com/rex/docs/build/program-status): the main
+    tab's records are the harness's own. Any blocked record means
+    `needs_approval`, its message as the detail (the root's when the root is
+    blocked), unless the title shows the working spinner, which means the
+    harness moved on; a working record counts as `working` where the
+    harness's own files say nothing. The records follow the protocol: each
+    report replaces its record, `clear` removes a record and everything
+    under it, a child without `app` takes its ancestor's, a report that
+    breaks a rule (an unknown state, a bad id, bad base64, a control
+    character in its text, a limit) is dropped whole, and working and
+    blocked records go when the harness process exits.
   - OSC 9 and OSC 777 notification sequences mark the session as needing
     attention.
   - PTY exit and the process tree decide `shell` and `exited`.
+
+Claude Code sends `OSC 7501 ; ?` when it starts and reports only if the
+terminal answers. The hub answers (`ESC ] 7501 ; ? ESC \`, `program::QUERY_REPLY`)
+for every tab as it receives the bytes from `ptyd` and before it passes them
+to the page: once for the queries in one chunk of output, and not again
+within 250 ms (`program::QueryAnswers`, `ANSWER_EVERY`), so output that
+repeats the sequence (a file printed with `cat`) cannot flood the write
+queue. The answer then reaches the program ahead
+of xterm.js's answer to the device-attributes request (`CSI c`) the program
+sends right after the query, which a program reads as "not supported" when it
+arrives first. xterm.js has no handler for OSC 7501 and answers nothing for
+it. Replayed output is never scanned, so a reattach does not answer a query
+twice. The records live only in the window's memory and are not rebuilt from
+a replay, so after the window restarts a harness still at a prompt it
+reported once (Claude's folder trust, Codex's startup hooks) is read from
+its other signals until it reports again.
+
+A program in one of the session's other tabs that reports with OSC 7501 (a
+command-line tool such as `mup`, run by hand) is listed among the session's
+runs (`RunKind::Program`, `program::Records::runs`): its title or app as the
+label, its message as the latest words, its progress, and what it waits on.
+Each tab keeps its own records (`program::TabPrograms`). Its working and
+blocked records go when the tab's shell has no process running under it, as
+the protocol has a terminal drop them when the program exits
+(`TabPrograms::sweep`); its done, error and idle records stay listed for
+half an hour. A report for a record that already ended starts a new run
+with its own start, as when the same tool runs again later in the tab. A
+run that waits on the user leads the pill, which says so in its head, and a
+screen reader hears it once.
 
 The harness process is found by walking the process tree from the PTY's shell.
 The engine re-reads the process tree and status files every two seconds while
@@ -912,18 +960,21 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   `⌘`-click on a file path previews it; a path may be relative to the
   session directory or start with `~/`. Resting the pointer on an image path
   shows its thumbnail, read from the file each time.
-- **Runs.** While the agent runs a command, or one ended in the last three
-  minutes, a status pill sits over the main tab's top-right corner, where
-  harness interfaces rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It
-  names the run that matters most (the newest running one, else a fresh
-  failure, else the latest to end), counts the others, and shows the time
-  it has run; a thin line under it moves while that run runs and takes the
-  run's color once it ends. A click opens it in place into every run it
+- **Runs.** While the agent runs a command or a program in a shell tab
+  reports over OSC 7501, or one ended in the last three minutes, a status
+  pill sits over the main tab's top-right corner, where harness interfaces
+  rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It names the run that
+  matters most (one waiting on the user, else the newest running one, else
+  a fresh failure, else the latest to end), counts the others, and shows the
+  time it has run, or what a waiting lead waits on; a thin line under it
+  moves while that run works and takes the run's color once it ends or
+  waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
   holds, with each run's command and what it last said; Escape on the pill
   or a click outside closes it. The details list the same runs, and those
   that ended in the last half hour, in a Running section above the summary,
   and a session's row in the list shows a turning ring with the number of
-  commands its agent runs now. What a run last said is a monitor's latest
+  runs going now. A program run shows its progress and, while it waits,
+  what on (`waits on your approval`) in the approval color. What a run last said is a monitor's latest
   event, or the last line of its output file: for the session on screen,
   `hub_run_outputs` reads the files of the runs the status engine listed
   (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every
