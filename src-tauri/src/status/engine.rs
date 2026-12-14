@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::claude::{self, ClaudeStatusFile, TranscriptTail};
 use super::codex::{self, RolloutLocator, RolloutTail};
 use super::osc::{OscEvent, OscScanner};
-use super::program::{Parsed, QueryAnswers, Records};
+use super::program::ProgramStatus;
 use super::proctree::ProcTable;
 use super::runs::{Liveness, Run, RunsReader};
 use super::StatusRoots;
@@ -379,8 +379,7 @@ pub struct StatusTracker {
     runs: RunsReader,
     /// The harness's own OSC 7501 records, and when its queries were last
     /// answered.
-    program: Records,
-    answers: QueryAnswers,
+    program: ProgramStatus,
 }
 
 const THREAD_TITLE_REFRESH_SECS: u64 = 30;
@@ -412,15 +411,13 @@ impl StatusTracker {
             thread_title: None,
             thread_title_read: None,
             runs: RunsReader::default(),
-            program: Records::default(),
-            answers: QueryAnswers::default(),
+            program: ProgramStatus::default(),
         }
     }
 
     /// Reads a chunk of the main tab's output. Returns whether the terminal
     /// answers an OSC 7501 query it carried.
     pub fn feed_output(&mut self, bytes: &[u8]) -> bool {
-        let mut queries = 0;
         for event in self.scanner.feed(bytes) {
             match event {
                 OscEvent::Title(raw) => {
@@ -442,11 +439,10 @@ impl StatusTracker {
                     self.notify = Some(text);
                     self.notify_rollout_len = None;
                 }
-                OscEvent::Program(Parsed::Query) => queries += 1,
-                OscEvent::Program(Parsed::Report(report)) => self.program.apply(report, SystemTime::now()),
+                OscEvent::Program(parsed) => self.program.take(parsed, SystemTime::now()),
             }
         }
-        self.answers.due(queries, Instant::now())
+        self.program.answer()
     }
 
     fn clear_notify(&mut self) {
@@ -471,14 +467,13 @@ impl StatusTracker {
         s.title_busy = self.title_busy;
         // A terminal drops a program's working and blocked records when it
         // exits. A failed `ps` leaves the table empty and says nothing.
-        if harness_pid.is_none() && !ctx.procs.is_empty() {
-            self.program.drop_live();
-        }
+        self.program.sweep((!ctx.procs.is_empty()).then_some(harness_pid.is_some()));
         s.program_blocked = self
             .program
+            .records
             .blocked()
             .map(|r| r.msg.clone().or_else(|| r.kind.clone()).unwrap_or_else(|| "waiting".into()));
-        s.program_working = self.program.any_working();
+        s.program_working = self.program.records.any_working();
 
         let mut last_message = None;
         let mut background_agents = Vec::new();
@@ -768,9 +763,11 @@ mod tests {
         let mut t = StatusTracker::new(Claude);
         assert!(t.feed_output(b"\x1b]7501;?\x1b\\\x1b[c"));
         assert!(!t.feed_output(b"\x1b]7501;state=blocked:app=claude-code:kind=permission\x07"));
-        assert_eq!(t.program.blocked().and_then(|r| r.kind.as_deref()), Some("permission"));
-        t.program.drop_live();
-        assert!(t.program.blocked().is_none());
+        assert_eq!(t.program.records.blocked().and_then(|r| r.kind.as_deref()), Some("permission"));
+        t.program.sweep(None);
+        assert!(t.program.records.blocked().is_some(), "a failed ps says nothing");
+        t.program.sweep(Some(false));
+        assert!(t.program.records.blocked().is_none());
     }
 
     #[test]

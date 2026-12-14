@@ -82,13 +82,19 @@ export default function RunPill({
   // Seconds while something runs; otherwise often enough to drop ended runs.
   useTick(shown.length > 0, running ? 1000 : 15000);
 
-  // A run that ends is said once to a screen reader, not every tick.
+  // A run that ends, or starts waiting on the user, is said once to a
+  // screen reader, not every tick.
   const [said, setSaid] = useState("");
-  const states = useRef(new Map<string, Run["state"]>());
+  const states = useRef(new Map<string, string>());
   useEffect(() => {
-    const ended = (runs ?? []).filter((r) => !isRunning(r) && states.current.get(r.id) === "running");
-    states.current = new Map((runs ?? []).map((r) => [r.id, r.state]));
-    if (ended.length > 0) setSaid(ended.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
+    const key = (r: Run) => (isRunning(r) && r.waiting ? `waiting:${r.waiting}` : r.state);
+    const changed = (runs ?? []).filter((r) => {
+      const before = states.current.get(r.id);
+      if (before === undefined) return isRunning(r) && !!r.waiting;
+      return before !== key(r) && (before === "running" || before.startsWith("waiting:")) && (!isRunning(r) || !!r.waiting);
+    });
+    states.current = new Map((runs ?? []).map((r) => [r.id, key(r)]));
+    if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
   // Cleared once said, so nothing repeats it later.
   useEffect(() => {

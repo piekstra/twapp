@@ -2396,11 +2396,8 @@ impl Hub {
             drop(tracker);
             for (tab, pty, programs) in &w.shells {
                 let mut programs = programs.lock();
-                let tab_shell = live.get(pty).and_then(|(pid, _)| *pid);
-                let shell_busy = (!ctx.procs.is_empty())
-                    .then(|| tab_shell.is_some_and(|pid| !ctx.procs.children(pid).is_empty()));
-                programs.sweep(shell_busy);
-                status.runs.extend(programs.records.runs(tab, ctx.now));
+                programs.sweep(&ctx.procs, live.get(pty).and_then(|(pid, _)| *pid));
+                status.runs.extend(programs.status.records.runs(tab, ctx.now));
             }
             let harness = shell_pid.and_then(|pid| ctx.procs.find_harness(pid, provider));
             let context_check = match (harness, w.context_check) {

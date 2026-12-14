@@ -225,8 +225,11 @@ Signals, in priority order per harness:
 
 Claude Code sends `OSC 7501 ; ?` when it starts and reports only if the
 terminal answers. The hub answers (`ESC ] 7501 ; ? ESC \`, `program::QUERY_REPLY`)
-for every tab, once per query, as it receives the bytes from `ptyd` and
-before it passes them to the page. The answer then reaches the program ahead
+for every tab as it receives the bytes from `ptyd` and before it passes them
+to the page: once for the queries in one chunk of output, and not again
+within 250 ms (`program::QueryAnswers`, `ANSWER_EVERY`), so output that
+repeats the sequence (a file printed with `cat`) cannot flood the write
+queue. The answer then reaches the program ahead
 of xterm.js's answer to the device-attributes request (`CSI c`) the program
 sends right after the query, which a program reads as "not supported" when it
 arrives first. xterm.js has no handler for OSC 7501 and answers nothing for
@@ -239,8 +242,12 @@ runs (`RunKind::Program`, `program::Records::runs`): its title or app as the
 label, its message as the latest words, its progress, and what it waits on.
 Each tab keeps its own records (`program::TabPrograms`). Its working and
 blocked records go when the tab's shell has no process running under it, as
-the protocol has a terminal drop them when the program exits; its done,
-error and idle records stay listed for half an hour.
+the protocol has a terminal drop them when the program exits
+(`TabPrograms::sweep`); its done, error and idle records stay listed for
+half an hour. A report for a record that already ended starts a new run
+with its own start, as when the same tool runs again later in the tab. A
+run that waits on the user leads the pill, which says so in its head, and a
+screen reader hears it once.
 
 The harness process is found by walking the process tree from the PTY's shell.
 The engine re-reads the process tree and status files every two seconds while

@@ -279,36 +279,66 @@ impl Records {
     }
 }
 
-/// What one shell tab's programs report: the tab's own scanner and records.
+/// One terminal's program status: its records and when it last answered a
+/// query. The main tab's tracker and each shell tab keep one.
+#[derive(Debug, Default)]
+pub struct ProgramStatus {
+    pub records: Records,
+    answers: QueryAnswers,
+    queries: usize,
+}
+
+impl ProgramStatus {
+    /// Takes one parsed sequence from the terminal's output.
+    pub fn take(&mut self, parsed: Parsed, now: SystemTime) {
+        match parsed {
+            Parsed::Query => self.queries += 1,
+            Parsed::Report(report) => self.records.apply(report, now),
+        }
+    }
+
+    /// Ends a chunk of output: whether the terminal answers the queries it
+    /// carried, with `QUERY_REPLY`.
+    pub fn answer(&mut self) -> bool {
+        let queries = std::mem::take(&mut self.queries);
+        self.answers.due(queries, Instant::now())
+    }
+
+    /// The protocol's exit rule: working and blocked records go when the
+    /// program that sent them is gone. `running` is whether it still runs,
+    /// or `None` when the process table could not be read, which says
+    /// nothing.
+    pub fn sweep(&mut self, running: Option<bool>) {
+        if running == Some(false) {
+            self.records.drop_live();
+        }
+    }
+}
+
+/// What one shell tab's programs report: the tab's own scanner and status.
 #[derive(Debug, Default)]
 pub struct TabPrograms {
     scanner: super::osc::OscScanner,
-    answers: QueryAnswers,
-    pub records: Records,
+    pub status: ProgramStatus,
 }
 
 impl TabPrograms {
     /// Reads a chunk of the tab's output. Returns whether the terminal
-    /// answers a query it carried, with `QUERY_REPLY`.
+    /// answers a query it carried.
     pub fn feed(&mut self, bytes: &[u8], now: SystemTime) -> bool {
-        let mut queries = 0;
         for event in self.scanner.feed(bytes) {
-            match event {
-                super::osc::OscEvent::Program(Parsed::Query) => queries += 1,
-                super::osc::OscEvent::Program(Parsed::Report(r)) => self.records.apply(r, now),
-                _ => {}
+            if let super::osc::OscEvent::Program(parsed) = event {
+                self.status.take(parsed, now);
             }
         }
-        self.answers.due(queries, Instant::now())
+        self.status.answer()
     }
 
-    /// Applies the protocol's exit rule to a shell tab: working and blocked
-    /// records go once the tab's shell runs nothing. `shell_busy` is `None`
-    /// when the process table could not be read, which says nothing.
-    pub fn sweep(&mut self, shell_busy: Option<bool>) {
-        if shell_busy == Some(false) {
-            self.records.drop_live();
-        }
+    /// A program in the tab runs while the tab's shell has a process under
+    /// it; a shell missing from a readable table runs nothing.
+    pub fn sweep(&mut self, procs: &super::proctree::ProcTable, shell: Option<u32>) {
+        let running = (!procs.is_empty()).then(|| shell.is_some_and(|pid| !procs.children(pid).is_empty()));
+        self.status.sweep(running);
     }
 }
 
@@ -434,11 +464,13 @@ mod tests {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let mut tab = TabPrograms::default();
         assert!(tab.feed(b"\x1b]7501;?\x07\x1b]7501;state=working:app=mup\x07\x1b]7501;state=done:id=a\x07", t0));
-        tab.sweep(None);
-        tab.sweep(Some(true));
-        assert_eq!(tab.records.runs("tab-1", t0).len(), 2, "a failed ps or a busy shell keeps them");
-        tab.sweep(Some(false));
-        let runs = tab.records.runs("tab-1", t0);
+        let busy = crate::status::proctree::ProcTable::parse("  10     1  100  0.0 /bin/zsh\n  11    10  100  0.0 mup\n");
+        let idle = crate::status::proctree::ProcTable::parse("  10     1  100  0.0 /bin/zsh\n");
+        tab.sweep(&crate::status::proctree::ProcTable::default(), Some(10));
+        tab.sweep(&busy, Some(10));
+        assert_eq!(tab.status.records.runs("tab-1", t0).len(), 2, "a failed ps or a busy shell keeps them");
+        tab.sweep(&idle, Some(10));
+        let runs = tab.status.records.runs("tab-1", t0);
         assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["tab-1:a"]);
     }
 

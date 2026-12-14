@@ -243,6 +243,9 @@ try {
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.locator('.run-pill .run-pill-head').click();
     await page.locator('.run-pill-card').waitFor();
+    // A screen reader hears that a program waits on the user.
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('[role=status]')].some((el) => el.textContent === 'mup doctor: waits on your approval'));
     // A lead that waits on the user says so in the head and does not sweep.
     assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
     assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
