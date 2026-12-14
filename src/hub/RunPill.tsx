@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Run } from "./api";
-import { isRunning, lastWords, pillRuns, runLabel, runSpan, runStateLabel } from "./runs";
+import { announceChanges, isRunning, lastWords, pillRuns, runLabel, runSpan, runStateLabel } from "./runs";
 
 /** Re-renders every `every` ms while `on`, for times that count up. */
 function useTick(on: boolean, every: number) {
@@ -87,13 +87,8 @@ export default function RunPill({
   const [said, setSaid] = useState("");
   const states = useRef(new Map<string, string>());
   useEffect(() => {
-    const key = (r: Run) => (isRunning(r) && r.waiting ? `waiting:${r.waiting}` : r.state);
-    const changed = (runs ?? []).filter((r) => {
-      const before = states.current.get(r.id);
-      if (before === undefined) return isRunning(r) && !!r.waiting;
-      return before !== key(r) && (before === "running" || before.startsWith("waiting:")) && (!isRunning(r) || !!r.waiting);
-    });
-    states.current = new Map((runs ?? []).map((r) => [r.id, key(r)]));
+    const { said: changed, next } = announceChanges(states.current, runs ?? []);
+    states.current = next;
     if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
   // Cleared once said, so nothing repeats it later.

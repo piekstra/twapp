@@ -187,11 +187,12 @@ Signals, in priority order per harness:
     ends it as it says, a result as well as a notification. Every run still going is stopped when the harness
     exits, or when it began before the harness process did
     (`startedAt` in its status file). A poll whose process table is empty (a
-    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12: the
-    ones running, newest first, then those that ended in the last half hour; a
-    foreground call that took under 10 seconds is never listed or kept.
-    Codex records a command only once it completes (`CommandExecution`
-    items), so Codex sessions list no runs.
+    failed `ps`) ends nothing. `SessionStatus.runs` lists at most 12 of these
+    agent runs: the ones running, newest first, then those that ended in the
+    last half hour; a foreground call that took under 10 seconds is never
+    listed or kept. Programs in shell tabs come after them, in any harness's
+    session (below). Codex records a command only once it completes
+    (`CommandExecution` items), so Codex sessions list no agent runs.
   - The terminal title: a `◐`/`◑` prefix means the harness is working. `✳`
     marks both idle and a pending dialog, so the title never decides
     `needs_approval` alone.
@@ -956,18 +957,21 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   `⌘`-click on a file path previews it; a path may be relative to the
   session directory or start with `~/`. Resting the pointer on an image path
   shows its thumbnail, read from the file each time.
-- **Runs.** While the agent runs a command, or one ended in the last three
-  minutes, a status pill sits over the main tab's top-right corner, where
-  harness interfaces rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It
-  names the run that matters most (the newest running one, else a fresh
-  failure, else the latest to end), counts the others, and shows the time
-  it has run; a thin line under it moves while that run runs and takes the
-  run's color once it ends. A click opens it in place into every run it
+- **Runs.** While the agent runs a command or a program in a shell tab
+  reports over OSC 7501, or one ended in the last three minutes, a status
+  pill sits over the main tab's top-right corner, where harness interfaces
+  rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It names the run that
+  matters most (one waiting on the user, else the newest running one, else
+  a fresh failure, else the latest to end), counts the others, and shows the
+  time it has run, or what a waiting lead waits on; a thin line under it
+  moves while that run works and takes the run's color once it ends or
+  waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
   holds, with each run's command and what it last said; Escape on the pill
   or a click outside closes it. The details list the same runs, and those
   that ended in the last half hour, in a Running section above the summary,
   and a session's row in the list shows a turning ring with the number of
-  commands its agent runs now. What a run last said is a monitor's latest
+  runs going now. A program run shows its progress and, while it waits,
+  what on (`waits on your approval`) in the approval color. What a run last said is a monitor's latest
   event, or the last line of its output file: for the session on screen,
   `hub_run_outputs` reads the files of the runs the status engine listed
   (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every

@@ -125,10 +125,13 @@ pub struct PollContext {
 
 impl PollContext {
     pub fn gather(roots: &StatusRoots) -> Self {
+        // Taken before the process table, so a program report made after
+        // `now` is never judged by a table read before it reported.
+        let now = SystemTime::now();
         Self {
             procs: ProcTable::snapshot(),
             claude_files: claude::read_status_files(&roots.claude_sessions),
-            now: SystemTime::now(),
+            now,
             roots: roots.clone(),
         }
     }
@@ -467,7 +470,7 @@ impl StatusTracker {
         s.title_busy = self.title_busy;
         // A terminal drops a program's working and blocked records when it
         // exits. A failed `ps` leaves the table empty and says nothing.
-        self.program.sweep((!ctx.procs.is_empty()).then_some(harness_pid.is_some()));
+        self.program.sweep((!ctx.procs.is_empty()).then_some(harness_pid.is_some()), ctx.now);
         s.program_blocked = self
             .program
             .records
@@ -764,9 +767,10 @@ mod tests {
         assert!(t.feed_output(b"\x1b]7501;?\x1b\\\x1b[c"));
         assert!(!t.feed_output(b"\x1b]7501;state=blocked:app=claude-code:kind=permission\x07"));
         assert_eq!(t.program.records.blocked().and_then(|r| r.kind.as_deref()), Some("permission"));
-        t.program.sweep(None);
+        let later = SystemTime::now() + std::time::Duration::from_secs(1);
+        t.program.sweep(None, later);
         assert!(t.program.records.blocked().is_some(), "a failed ps says nothing");
-        t.program.sweep(Some(false));
+        t.program.sweep(Some(false), later);
         assert!(t.program.records.blocked().is_none());
     }
 

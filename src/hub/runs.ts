@@ -72,3 +72,24 @@ export function runStateLabel(run: Run): string {
 export function lastWords(run: Run, outputs: Record<string, string> | undefined): string | null {
   return run.last_event ?? outputs?.[run.id] ?? null;
 }
+
+/** How a run stands for announcing: its state, or what it waits on. */
+function heard(run: Run): string {
+  return isRunning(run) && run.waiting ? `waiting:${run.waiting}` : run.state;
+}
+
+/**
+ * The runs a screen reader is told about since the last reading, and the
+ * reading to keep: a run that ended, and one that started waiting on the
+ * user (including one first seen waiting). A run that goes back to work,
+ * or does not change, is not said again.
+ */
+export function announceChanges(prev: Map<string, string>, runs: Run[]): { said: Run[]; next: Map<string, string> } {
+  const said = runs.filter((r) => {
+    const before = prev.get(r.id);
+    if (before === undefined) return isRunning(r) && !!r.waiting;
+    const wasLive = before === "running" || before.startsWith("waiting:");
+    return wasLive && before !== heard(r) && (!isRunning(r) || !!r.waiting);
+  });
+  return { said, next: new Map(runs.map((r) => [r.id, heard(r)])) };
+}

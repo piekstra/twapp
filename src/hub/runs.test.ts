@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Run } from "./api";
-import { PILL_FRESH_MS, lastWords, pillRuns, runLabel, runSpan, runStateLabel, spanLabel } from "./runs";
+import { PILL_FRESH_MS, announceChanges, lastWords, pillRuns, runLabel, runSpan, runStateLabel, spanLabel } from "./runs";
 
 const now = Date.parse("2099-01-01T09:20:00Z");
 
@@ -74,4 +74,24 @@ it("leads the pill with a run that waits on the user", () => {
     run({ id: "waiting", kind: "program", waiting: "permission", started_at: "2099-01-01T09:00:00Z" }),
   ];
   expect(pillRuns(runs, now).map((r) => r.id)).toEqual(["waiting", "newer"]);
+});
+
+it("tells a screen reader when a run ends or starts waiting, once", () => {
+  const ids = (said: Run[]) => said.map((r) => r.id);
+  const working = run({ id: "p", kind: "program" });
+  const waiting = run({ id: "p", kind: "program", waiting: "permission" });
+  // First seen waiting: said; first seen working: not.
+  let step = announceChanges(new Map(), [waiting]);
+  expect(ids(step.said)).toEqual(["p"]);
+  expect(ids(announceChanges(new Map(), [working]).said)).toEqual([]);
+  // Unchanged: not said again. Back to work: silent. Waiting again: said.
+  step = announceChanges(step.next, [waiting]);
+  expect(ids(step.said)).toEqual([]);
+  step = announceChanges(step.next, [working]);
+  expect(ids(step.said)).toEqual([]);
+  step = announceChanges(step.next, [waiting]);
+  expect(ids(step.said)).toEqual(["p"]);
+  // Waiting, then failed: said.
+  step = announceChanges(step.next, [run({ id: "p", kind: "program", state: "failed", ended_at: "2099-01-01T09:19:00Z" })]);
+  expect(ids(step.said)).toEqual(["p"]);
 });

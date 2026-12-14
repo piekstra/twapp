@@ -224,9 +224,12 @@ impl Records {
     }
 
     /// Drops the working and blocked records, as a terminal does when the
-    /// program that sent them exits. Done, error and idle records stay.
-    pub fn drop_live(&mut self) {
-        self.records.retain(|_, r| !matches!(r.state, PState::Working | PState::Blocked));
+    /// program that sent them exits. Done, error and idle records stay, and
+    /// so does a record reported at or after `seen`: the process table that
+    /// found the program gone was read then, so it says nothing about a
+    /// program that started and reported since.
+    pub fn drop_live(&mut self, seen: SystemTime) {
+        self.records.retain(|_, r| !matches!(r.state, PState::Working | PState::Blocked) || r.updated >= seen);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -305,12 +308,12 @@ impl ProgramStatus {
     }
 
     /// The protocol's exit rule: working and blocked records go when the
-    /// program that sent them is gone. `running` is whether it still runs,
-    /// or `None` when the process table could not be read, which says
-    /// nothing.
-    pub fn sweep(&mut self, running: Option<bool>) {
+    /// program that sent them is gone. `running` is whether it still runs in
+    /// the process table read at `seen`, or `None` when the table could not
+    /// be read, which says nothing.
+    pub fn sweep(&mut self, running: Option<bool>, seen: SystemTime) {
         if running == Some(false) {
-            self.records.drop_live();
+            self.records.drop_live(seen);
         }
     }
 }
@@ -319,7 +322,7 @@ impl ProgramStatus {
 #[derive(Debug, Default)]
 pub struct TabPrograms {
     scanner: super::osc::OscScanner,
-    pub status: ProgramStatus,
+    status: ProgramStatus,
 }
 
 impl TabPrograms {
@@ -335,10 +338,16 @@ impl TabPrograms {
     }
 
     /// A program in the tab runs while the tab's shell has a process under
-    /// it; a shell missing from a readable table runs nothing.
-    pub fn sweep(&mut self, procs: &super::proctree::ProcTable, shell: Option<u32>) {
+    /// it; a shell missing from a readable table runs nothing. `seen` is when
+    /// the table was read.
+    pub fn sweep(&mut self, procs: &super::proctree::ProcTable, shell: Option<u32>, seen: SystemTime) {
         let running = (!procs.is_empty()).then(|| shell.is_some_and(|pid| !procs.children(pid).is_empty()));
-        self.status.sweep(running);
+        self.status.sweep(running, seen);
+    }
+
+    /// The tab's programs as runs (`Records::runs`).
+    pub fn runs(&self, tab: &str, now: SystemTime) -> Vec<Run> {
+        self.status.records.runs(tab, now)
     }
 }
 
@@ -427,8 +436,10 @@ mod tests {
         assert!(!r.records.contains_key("ums/gate") && r.records.contains_key(""));
         r.apply(set("state=blocked:id=x"), t0);
         r.apply(set("state=done:id=y"), t0);
-        r.drop_live();
-        assert_eq!(r.records.keys().collect::<Vec<_>>(), vec!["y"]);
+        r.apply(set("state=blocked:id=z"), t0 + Duration::from_secs(10));
+        // A process table read before z reported says nothing about z.
+        r.drop_live(t0 + Duration::from_secs(5));
+        assert_eq!(r.records.keys().collect::<Vec<_>>(), vec!["y", "z"]);
         r.apply(set("state=clear"), t0);
         assert!(r.is_empty());
     }
@@ -466,11 +477,14 @@ mod tests {
         assert!(tab.feed(b"\x1b]7501;?\x07\x1b]7501;state=working:app=mup\x07\x1b]7501;state=done:id=a\x07", t0));
         let busy = crate::status::proctree::ProcTable::parse("  10     1  100  0.0 /bin/zsh\n  11    10  100  0.0 mup\n");
         let idle = crate::status::proctree::ProcTable::parse("  10     1  100  0.0 /bin/zsh\n");
-        tab.sweep(&crate::status::proctree::ProcTable::default(), Some(10));
-        tab.sweep(&busy, Some(10));
-        assert_eq!(tab.status.records.runs("tab-1", t0).len(), 2, "a failed ps or a busy shell keeps them");
-        tab.sweep(&idle, Some(10));
-        let runs = tab.status.records.runs("tab-1", t0);
+        let after = t0 + Duration::from_secs(1);
+        tab.sweep(&crate::status::proctree::ProcTable::default(), Some(10), after);
+        tab.sweep(&busy, Some(10), after);
+        assert_eq!(tab.runs("tab-1", t0).len(), 2, "a failed ps or a busy shell keeps them");
+        tab.sweep(&idle, Some(10), t0);
+        assert_eq!(tab.runs("tab-1", t0).len(), 2, "a table read before the report says nothing");
+        tab.sweep(&idle, Some(10), after);
+        let runs = tab.runs("tab-1", t0);
         assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["tab-1:a"]);
     }
 
