@@ -2193,11 +2193,14 @@ impl Hub {
                 // supported". It goes on `ops` directly, not through
                 // `Hub::write`, which would take it for the user typing a draft.
                 if answer {
-                    let _ = self.ops.send(TerminalOp::Write {
+                    let op = TerminalOp::Write {
                         key: key.clone(),
                         tab: tab.clone(),
                         data: crate::status::program::QUERY_REPLY.to_vec(),
-                    });
+                    };
+                    if self.ops.send(op).is_err() {
+                        log::warn!("the OSC 7501 answer for {} {} was not queued: the terminal writer stopped", key, tab);
+                    }
                 }
                 if let Some(channel) = channel {
                     let _ = channel.send(InvokeResponseBody::Raw(bytes));
