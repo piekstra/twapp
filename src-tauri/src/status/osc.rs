@@ -1,8 +1,9 @@
 //! Streaming scanner for the OSC sequences a harness writes to its terminal.
 //!
-//! Only window titles (OSC 0 and 2) and desktop notifications (OSC 9 and
-//! OSC 777) matter to the status engine. Everything else passes through
-//! untouched: the scanner never modifies the byte stream, it only watches it.
+//! Window titles (OSC 0 and 2), desktop notifications (OSC 9 and OSC 777)
+//! and program status reports (OSC 7501) matter to the status engine.
+//! Everything else passes through untouched: the scanner never modifies the
+//! byte stream, it only watches it.
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -12,6 +13,9 @@ const MAX_PAYLOAD: usize = 4096;
 pub enum OscEvent {
     Title(String),
     Notify { title: Option<String>, body: String },
+    /// An OSC 7501 report, or the query asking whether the terminal reads
+    /// them (`status::program`).
+    Program(super::program::Parsed),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +123,7 @@ fn parse_payload(payload: &str) -> Option<OscEvent> {
     let (code, rest) = payload.split_once(';').unwrap_or((payload, ""));
     match code {
         "0" | "2" => Some(OscEvent::Title(rest.to_string())),
+        "7501" => super::program::parse(rest).map(OscEvent::Program),
         "9" => {
             // ConEmu reuses OSC 9 for numbered sub-commands such as progress
             // (`9;4;1;50`); those are not notifications.
@@ -219,5 +224,31 @@ mod tests {
         let mut s = OscScanner::new();
         assert!(s.feed(b"\x1b]0;half\x18rest\x07").is_empty());
         assert_eq!(s.feed(b"\x1b]0;ok\x07"), vec![OscEvent::Title("ok".into())]);
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+    use crate::status::program::{PState, Parsed, Report};
+
+    #[test]
+    fn program_reports_and_queries_split_across_reads() {
+        let mut s = OscScanner::new();
+        let stream = b"\x1b]7501;?\x1b\\\x1b[c\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07";
+        let mut events = Vec::new();
+        for chunk in stream.chunks(3) {
+            events.extend(s.feed(chunk));
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], OscEvent::Program(Parsed::Query));
+        let OscEvent::Program(Parsed::Report(Report::Set { state, msg, .. })) = &events[1] else { panic!("{events:?}") };
+        assert_eq!((*state, msg.as_deref()), (PState::Blocked, Some("trust this folder")));
+    }
+
+    #[test]
+    fn a_broken_report_yields_nothing() {
+        let mut s = OscScanner::new();
+        assert!(s.feed(b"\x1b]7501;state=paused\x07\x1b]7501;app=x\x07").is_empty());
     }
 }

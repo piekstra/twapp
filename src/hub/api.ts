@@ -42,7 +42,9 @@ export interface Run {
   /** The tool call that started it. */
   id: string;
   task_id: string | null;
-  kind: "shell" | "monitor";
+  /** A Bash call, a Monitor call, or a program in a shell tab that reports
+   * its state over OSC 7501. */
+  kind: "shell" | "monitor" | "program";
   /** The agent's one-line description of the call. */
   description: string | null;
   command: string;
@@ -52,8 +54,12 @@ export interface Run {
   state: RunState;
   exit_code: number | null;
   output_path: string | null;
-  /** The latest event a monitor reported. */
+  /** The latest event a monitor reported, or a program's message. */
   last_event: string | null;
+  /** How far a program says it is, in percent. */
+  progress?: number;
+  /** What a program waits on: "permission", "question", "auth" or "input". */
+  waiting?: string;
 }
 
 /** Memory and CPU of every process under a session's live terminals. */

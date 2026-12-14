@@ -411,6 +411,9 @@ struct HubTab {
     channel: Option<Channel<InvokeResponseBody>>,
     /// Typed into the tab's shell once it starts, without Enter.
     pending_input: Option<String>,
+    /// What programs in the tab report over OSC 7501. The main tab's harness
+    /// reports to the session's tracker instead.
+    programs: Arc<Mutex<crate::status::program::TabPrograms>>,
 }
 
 impl HubTab {
@@ -424,6 +427,7 @@ impl HubTab {
             size: DEFAULT_SIZE,
             channel: None,
             pending_input: None,
+            programs: Arc::default(),
         }
     }
 }
@@ -2160,22 +2164,33 @@ impl Hub {
     fn on_ptyd_event(&self, event: ClientEvent) {
         match event {
             ClientEvent::Output { pty, bytes } => {
-                let (tracker, channel) = {
+                let (key, tab, tracker, programs, channel) = {
                     let mut inner = self.inner.lock();
                     let Some((key, tab)) = inner.pty_index.get(&pty).cloned() else {
                         return;
                     };
                     let Some(session) = inner.session(&key) else { return };
                     let tracker = (tab == MAIN_TAB).then(|| Arc::clone(&session.tracker));
-                    let channel = session
-                        .tabs
-                        .iter()
-                        .find(|t| t.tab == tab)
-                        .and_then(|t| t.channel.clone());
-                    (tracker, channel)
+                    let t = session.tabs.iter().find(|t| t.tab == tab);
+                    let programs = t.filter(|_| tab != MAIN_TAB).map(|t| Arc::clone(&t.programs));
+                    let channel = t.and_then(|t| t.channel.clone());
+                    (key, tab, tracker, programs, channel)
                 };
-                if let Some(tracker) = tracker {
-                    tracker.lock().feed_output(&bytes);
+                let queries = match (tracker, programs) {
+                    (Some(tracker), _) => tracker.lock().feed_output(&bytes),
+                    (None, Some(programs)) => programs.lock().feed(&bytes, SystemTime::now()),
+                    (None, None) => 0,
+                };
+                // Answered here, before the terminal sees the bytes, so the
+                // reply reaches the program ahead of the terminal's answer to
+                // the device-attributes request it sends next: a program reads
+                // that answer arriving first as "not supported".
+                for _ in 0..queries {
+                    let _ = self.ops.send(TerminalOp::Write {
+                        key: key.clone(),
+                        tab: tab.clone(),
+                        data: crate::status::program::QUERY_REPLY.to_vec(),
+                    });
                 }
                 if let Some(channel) = channel {
                     let _ = channel.send(InvokeResponseBody::Raw(bytes));
@@ -2306,6 +2321,8 @@ impl Hub {
             restored: bool,
             viewing: bool,
             context_check: Option<(u32, bool)>,
+            /// The other tabs' live PTYs and what their programs report.
+            shells: Vec<(String, u64, Arc<Mutex<crate::status::program::TabPrograms>>)>,
         }
         let work: Vec<Work> = {
             let inner = self.inner.lock();
@@ -2323,6 +2340,12 @@ impl Hub {
                         restored: s.restored,
                         viewing: focused && selected.as_deref() == Some(s.key.as_str()),
                         context_check: s.context_check,
+                        shells: s
+                            .tabs
+                            .iter()
+                            .skip(1)
+                            .filter_map(|t| t.pty.map(|pty| (t.tab.clone(), pty, Arc::clone(&t.programs))))
+                            .collect(),
                     })
                 })
                 .collect()
@@ -2364,6 +2387,17 @@ impl Hub {
                 }
             }
             drop(tracker);
+            for (tab, pty, programs) in &w.shells {
+                let mut programs = programs.lock();
+                // The protocol drops working and blocked records when their
+                // program exits; in a shell tab, that is when the shell has
+                // nothing running under it. A failed `ps` says nothing.
+                let tab_shell = live.get(pty).and_then(|(pid, _)| *pid);
+                if !ctx.procs.is_empty() && tab_shell.is_none_or(|pid| ctx.procs.children(pid).is_empty()) {
+                    programs.records.drop_live();
+                }
+                status.runs.extend(programs.records.runs(tab, ctx.now));
+            }
             let harness = shell_pid.and_then(|pid| ctx.procs.find_harness(pid, provider));
             let context_check = match (harness, w.context_check) {
                 (Some(pid), Some((checked, _))) if pid == checked => w.context_check,

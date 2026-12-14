@@ -58,3 +58,12 @@ it("prefers a monitor's latest event over the output file's last line", () => {
   expect(lastWords(run({}), { t: "tail" })).toBe("tail");
   expect(lastWords(run({}), undefined)).toBeNull();
 });
+
+it("says what a program in a shell tab reports", () => {
+  expect(runStateLabel(run({ kind: "program", waiting: "permission" }))).toBe("waits on your approval");
+  expect(runStateLabel(run({ kind: "program", waiting: "input" }))).toBe("waits on you");
+  expect(runStateLabel(run({ kind: "program", progress: 40 }))).toBe("40%");
+  expect(runStateLabel(run({ kind: "program" }))).toBe("running");
+  expect(runStateLabel(run({ kind: "program", state: "failed" }))).toBe("error");
+  expect(lastWords(run({ kind: "program", last_event: "Fixing gh" }), undefined)).toBe("Fixing gh");
+});

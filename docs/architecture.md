@@ -149,7 +149,10 @@ Signals, in priority order per harness:
   - `~/.claude/sessions/<pid>.json`, matched to the harness process under the
     PTY: `status` is `busy`, `idle` or `waiting`, and `waitingFor` says why.
     Files left behind by crashed sessions are ignored unless their pid is alive
-    and descends from the session's shell.
+    and descends from the session's shell. Its `waiting` comes first; a
+    blocked OSC 7501 record (below) comes before its `busy` and `idle`,
+    because Claude Code reports its folder-trust prompt that way before it
+    writes a status file at all.
   - The transcript tail: `stop_reason: end_turn` followed by
     `system/turn_duration` marks a finished turn. Also read from it: the
     `ai-title`, the latest `away_summary`, and the last assistant text.
@@ -193,17 +196,51 @@ Signals, in priority order per harness:
     marks both idle and a pending dialog, so the title never decides
     `needs_approval` alone.
 - **Codex**
+  - A blocked OSC 7501 record (below), which Codex sends unasked for its
+    approval prompts, its startup hooks prompt included.
   - The rollout tail in `~/.codex/sessions/`: `task_started`, `task_complete`
     and `turn_aborted` events.
   - The terminal title: a braille spinner prefix means the harness is working.
   - Desktop notifications Codex emits in the PTY (OSC 9) when it requests
     approval.
 - **Antigravity**
-  - The terminal title and PTY output activity.
+  - A blocked or working OSC 7501 record, should it send one, then the
+    terminal title and PTY output activity.
 - **Every harness**
+  - OSC 7501, the Program Status Protocol (`status/program.rs`, revision 0.4
+    of https://www.superlogical.com/rex/docs/build/program-status): the main
+    tab's records are the harness's own. Any blocked record means
+    `needs_approval`, its message as the detail (the root's when the root is
+    blocked), unless the title shows the working spinner, which means the
+    harness moved on; a working record counts as `working` where the
+    harness's own files say nothing. The records follow the protocol: each
+    report replaces its record, `clear` removes a record and everything
+    under it, a child without `app` takes its ancestor's, a report that
+    breaks a rule (an unknown state, a bad id, bad base64, a control
+    character in its text, a limit) is dropped whole, and working and
+    blocked records go when the harness process exits.
   - OSC 9 and OSC 777 notification sequences mark the session as needing
     attention.
   - PTY exit and the process tree decide `shell` and `exited`.
+
+Claude Code sends `OSC 7501 ; ?` when it starts and reports only if the
+terminal answers. The hub answers (`ESC ] 7501 ; ? ESC \`, `program::QUERY_REPLY`)
+for every tab, once per query, as it receives the bytes from `ptyd` and
+before it passes them to the page. The answer then reaches the program ahead
+of xterm.js's answer to the device-attributes request (`CSI c`) the program
+sends right after the query, which a program reads as "not supported" when it
+arrives first. xterm.js has no handler for OSC 7501 and answers nothing for
+it. Replayed output is never scanned, so a reattach does not answer a query
+twice.
+
+A program in one of the session's other tabs that reports with OSC 7501 (a
+command-line tool such as `mup`, run by hand) is listed among the session's
+runs (`RunKind::Program`, `program::Records::runs`): its title or app as the
+label, its message as the latest words, its progress, and what it waits on.
+Each tab keeps its own records (`program::TabPrograms`). Its working and
+blocked records go when the tab's shell has no process running under it, as
+the protocol has a terminal drop them when the program exits; its done,
+error and idle records stay listed for half an hour.
 
 The harness process is found by walking the process tree from the PTY's shell.
 The engine re-reads the process tree and status files every two seconds while

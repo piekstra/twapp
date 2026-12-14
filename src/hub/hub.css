@@ -2426,6 +2426,14 @@ kbd {
   --run-tone: var(--state-quiet);
 }
 
+.tone-waiting {
+  --run-tone: var(--state-approval);
+}
+
+.run-row.tone-waiting .run-meta {
+  color: var(--state-approval);
+}
+
 .run-dot {
   width: 6px;
   height: 6px;
@@ -2457,7 +2465,7 @@ kbd {
   white-space: nowrap;
 }
 
-.tone-error .run-meta {
+.run-row.tone-error .run-meta {
   color: var(--state-error);
 }
 

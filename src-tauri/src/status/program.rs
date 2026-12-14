@@ -1,0 +1,391 @@
+//! OSC 7501, the Program Status Protocol (revision 0.4,
+//! https://www.superlogical.com/rex/docs/build/program-status): a program
+//! tells its terminal what it is doing as records, each a state with an
+//! optional id, kind, progress, app, title and message.
+//!
+//! The harnesses use it: Codex reports unasked, and Claude Code reports once
+//! the terminal answers its `OSC 7501 ; ?` query. Command-line programs run
+//! in a shell tab report the same way. `parse` reads one sequence's payload;
+//! `Records` keeps a terminal's records as the protocol says a terminal does.
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use base64::Engine as _;
+
+use super::runs::{Run, RunKind, RunState};
+
+/// The reply that tells a program the terminal supports the protocol, with
+/// the states and kinds every revision defines.
+pub const QUERY_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
+
+const MAX_KEY: usize = 16;
+const MAX_MSG: usize = 2048;
+const MAX_MSG_ENCODED: usize = 2732;
+const MAX_TITLE: usize = 192;
+const MAX_TITLE_ENCODED: usize = 256;
+const MAX_ID: usize = 128;
+const MAX_DEPTH: usize = 8;
+/// The protocol lets a terminal keep at least 64 records and at most 256.
+const MAX_RECORDS: usize = 64;
+/// How long a finished record of a program in a shell tab stays listed.
+const ENDED_KEEP_SECS: u64 = 30 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+/// One report, already checked against the protocol's rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    /// Replaces the record `id` ("" is the root).
+    Set {
+        state: PState,
+        id: String,
+        kind: Option<String>,
+        progress: Option<u8>,
+        app: Option<String>,
+        title: Option<String>,
+        msg: Option<String>,
+    },
+    /// Removes the record `id` and every record beneath it; "" removes all.
+    Clear { id: String },
+}
+
+/// What an `OSC 7501` sequence carried: a report, or the query a program
+/// sends to learn whether the terminal supports the protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed {
+    Query,
+    Report(Report),
+}
+
+/// Reads the payload after `7501;`. `None` means the sequence is ignored, as
+/// the protocol asks for a report that breaks one of its rules.
+pub fn parse(payload: &str) -> Option<Parsed> {
+    if payload.trim_start().starts_with('?') {
+        return Some(Parsed::Query);
+    }
+    let mut pairs: BTreeMap<&str, &str> = BTreeMap::new();
+    for pair in payload.split(':') {
+        // A malformed pair is skipped; the rest still count.
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if key.len() > MAX_KEY {
+            return None;
+        }
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase()) {
+            continue;
+        }
+        if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(&b)) {
+            continue;
+        }
+        pairs.insert(key, value);
+    }
+    let id = pairs.get("id").copied().unwrap_or("");
+    if !id.is_empty() && !valid_id(id) {
+        return None;
+    }
+    let state = match pairs.get("state").copied()? {
+        "clear" => return Some(Parsed::Report(Report::Clear { id: id.to_string() })),
+        "idle" => PState::Idle,
+        "working" => PState::Working,
+        "done" => PState::Done,
+        "blocked" => PState::Blocked,
+        "error" => PState::Error,
+        _ => return None,
+    };
+    let kind = pairs
+        .get("kind")
+        .filter(|_| state == PState::Blocked)
+        .filter(|k| matches!(**k, "permission" | "question" | "auth"))
+        .map(|k| k.to_string());
+    let progress = pairs
+        .get("progress")
+        .filter(|_| matches!(state, PState::Working | PState::Blocked))
+        .and_then(|p| p.parse::<u8>().ok())
+        .filter(|p| *p <= 100);
+    let app = pairs.get("app").filter(|a| valid_name(a)).map(|a| a.to_string());
+    let title = text(pairs.get("title").copied(), MAX_TITLE_ENCODED, MAX_TITLE)?;
+    let msg = text(pairs.get("msg").copied(), MAX_MSG_ENCODED, MAX_MSG)?;
+    Some(Parsed::Report(Report::Set { state, id: id.to_string(), kind, progress, app, title, msg }))
+}
+
+/// Decodes a base64 text value. `Some(None)` when absent or empty; `None`
+/// when it breaks a rule, which discards the whole report.
+fn text(value: Option<&str>, max_encoded: usize, max_decoded: usize) -> Option<Option<String>> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else { return Some(None) };
+    if value.len() > max_encoded {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(value.trim_end_matches('='))
+        .ok()?;
+    let s = String::from_utf8(bytes).ok()?;
+    if s.len() > max_decoded || s.chars().any(|c| (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32))) {
+        return None;
+    }
+    // Shown as text, so nothing in it may reorder what is displayed.
+    let s: String = s.chars().filter(|c| !matches!(*c as u32, 0x202a..=0x202e | 0x2066..=0x2069)).collect();
+    Some((!s.is_empty()).then_some(s))
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= MAX_ID && id.split('/').count() <= MAX_DEPTH && id.split('/').all(valid_name)
+}
+
+/// One record as the terminal keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub id: String,
+    pub state: PState,
+    pub kind: Option<String>,
+    pub progress: Option<u8>,
+    /// The record's own app, or its nearest ancestor's.
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
+    /// When the record was first reported, and when it last changed.
+    pub since: SystemTime,
+    pub updated: SystemTime,
+    /// When it went to done, error or idle.
+    pub ended: Option<SystemTime>,
+}
+
+/// A terminal's records.
+#[derive(Debug, Default)]
+pub struct Records {
+    records: BTreeMap<String, Record>,
+}
+
+impl Records {
+    pub fn apply(&mut self, report: Report, now: SystemTime) {
+        match report {
+            Report::Clear { id } => {
+                self.records.retain(|k, _| !(id.is_empty() || *k == id || k.starts_with(&format!("{id}/"))));
+            }
+            Report::Set { state, id, kind, progress, app, title, msg } => {
+                let app = app.or_else(|| self.inherited_app(&id));
+                let prev = self.records.get(&id);
+                let since = prev.map(|r| r.since).unwrap_or(now);
+                let live = matches!(state, PState::Working | PState::Blocked);
+                let ended = if live { None } else { prev.and_then(|r| r.ended).or(Some(now)) };
+                self.records.insert(id.clone(), Record { id, state, kind, progress, app, title, msg, since, updated: now, ended });
+                while self.records.len() > MAX_RECORDS {
+                    let Some(oldest) = self.records.values().min_by_key(|r| r.updated).map(|r| r.id.clone()) else { break };
+                    self.records.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    fn inherited_app(&self, id: &str) -> Option<String> {
+        let mut at = id;
+        while !at.is_empty() {
+            at = at.rfind('/').map(|i| &at[..i]).unwrap_or("");
+            if let Some(app) = self.records.get(at).and_then(|r| r.app.clone()) {
+                return Some(app);
+            }
+        }
+        None
+    }
+
+    /// Drops the working and blocked records, as a terminal does when the
+    /// program that sent them exits. Done, error and idle records stay.
+    pub fn drop_live(&mut self) {
+        self.records.retain(|_, r| !matches!(r.state, PState::Working | PState::Blocked));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// The record a harness waits with: the root when it is blocked, else
+    /// any blocked record.
+    pub fn blocked(&self) -> Option<&Record> {
+        let mut blocked = self.records.values().filter(|r| r.state == PState::Blocked);
+        let first = blocked.next()?;
+        Some(if first.id.is_empty() { first } else { self.records.get("").filter(|r| r.state == PState::Blocked).unwrap_or(first) })
+    }
+
+    pub fn any_working(&self) -> bool {
+        self.records.values().any(|r| r.state == PState::Working)
+    }
+
+    /// The records of programs in a shell tab, as runs: live ones, and ended
+    /// ones for half an hour.
+    pub fn runs(&self, tab: &str, now: SystemTime) -> Vec<Run> {
+        self.records
+            .values()
+            .filter(|r| r.ended.is_none_or(|e| now.duration_since(e).map(|d| d.as_secs() < ENDED_KEEP_SECS).unwrap_or(true)))
+            .map(|r| {
+                let app = r.app.clone().unwrap_or_else(|| "program".into());
+                Run {
+                    id: format!("{tab}:{}", if r.id.is_empty() { &app } else { &r.id }),
+                    task_id: None,
+                    kind: RunKind::Program,
+                    description: r.title.clone().or_else(|| Some(app.clone())),
+                    command: app,
+                    background: false,
+                    started_at: stamp(r.since),
+                    ended_at: r.ended.map(stamp),
+                    state: match r.state {
+                        PState::Working | PState::Blocked => RunState::Running,
+                        PState::Done => RunState::Done,
+                        PState::Error => RunState::Failed,
+                        PState::Idle => RunState::Stopped,
+                    },
+                    exit_code: None,
+                    output_path: None,
+                    last_event: r.msg.clone(),
+                    progress: r.progress,
+                    waiting: (r.state == PState::Blocked).then(|| r.kind.clone().unwrap_or_else(|| "input".into())),
+                }
+            })
+            .collect()
+    }
+}
+
+/// What one shell tab's programs report: the tab's own scanner and records.
+#[derive(Debug, Default)]
+pub struct TabPrograms {
+    scanner: super::osc::OscScanner,
+    pub records: Records,
+}
+
+impl TabPrograms {
+    /// Reads a chunk of the tab's output and returns how many queries it
+    /// carried, each of which the terminal answers with `QUERY_REPLY`.
+    pub fn feed(&mut self, bytes: &[u8], now: SystemTime) -> usize {
+        let mut queries = 0;
+        for event in self.scanner.feed(bytes) {
+            match event {
+                super::osc::OscEvent::Program(Parsed::Query) => queries += 1,
+                super::osc::OscEvent::Program(Parsed::Report(r)) => self.records.apply(r, now),
+                _ => {}
+            }
+        }
+        queries
+    }
+}
+
+fn stamp(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn set(p: &str) -> Report {
+        match parse(p) {
+            Some(Parsed::Report(r)) => r,
+            other => panic!("{p}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reads_what_the_harnesses_send() {
+        // Claude Code 2.1.346, once the query is answered.
+        assert_eq!(
+            set("state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI="),
+            Report::Set {
+                state: PState::Blocked,
+                id: String::new(),
+                kind: Some("permission".into()),
+                progress: None,
+                app: Some("claude-code".into()),
+                title: None,
+                msg: Some("trust this folder".into()),
+            }
+        );
+        // Codex 0.177.4, unasked.
+        let Report::Set { id, kind, .. } = set("state=blocked:app=codex:kind=permission:id=startup/hooks") else { panic!() };
+        assert_eq!((id.as_str(), kind.as_deref()), ("startup/hooks", Some("permission")));
+        assert_eq!(parse("?"), Some(Parsed::Query));
+    }
+
+    #[test]
+    fn follows_the_parsing_rules() {
+        // Malformed pairs are skipped, unknown keys ignored, the last of a
+        // repeated key wins, spaces around keys and values go.
+        let Report::Set { state, progress, app, .. } = set("junk: state = working :progress=5:progress=40:color=red:app=mup") else { panic!() };
+        assert_eq!((state, progress, app.as_deref()), (PState::Working, Some(40), Some("mup")));
+        // Kind only with blocked; progress only with working or blocked; an
+        // invalid progress or app is absent.
+        let Report::Set { kind, progress, app, .. } = set("state=done:kind=permission:progress=50:app=bad app") else { panic!() };
+        assert_eq!((kind, progress, app), (None, None, None));
+        let Report::Set { progress, .. } = set("state=working:progress=140") else { panic!() };
+        assert_eq!(progress, None);
+        // A value with a byte outside the grammar is a malformed pair, skipped.
+        let Report::Set { msg, .. } = set("state=working:msg=!!!") else { panic!() };
+        assert_eq!(msg, None);
+        // Padding is optional.
+        let Report::Set { msg, .. } = set("state=working:msg=aGk") else { panic!() };
+        assert_eq!(msg.as_deref(), Some("hi"));
+        // Discarded whole: no or unknown state, a bad id, bad base64, a control
+        // character in decoded text, text over its limit, a key over 16 bytes.
+        for p in [
+            "app=x",
+            "state=paused",
+            "state=working:id=a//b",
+            "state=working:msg=a",
+            "state=working:msg=YQdi",
+            &format!("state=working:title={}", base64::engine::general_purpose::STANDARD.encode("t".repeat(193))),
+            "state=working:abcdefghijklmnopq=1",
+        ] {
+            assert_eq!(parse(p), None, "{p}");
+        }
+        assert_eq!(set("state=clear:id=build"), Report::Clear { id: "build".into() });
+    }
+
+    #[test]
+    fn records_replace_clear_inherit_and_drop() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut r = Records::default();
+        r.apply(set("state=working:app=mdep:title=cmVsZWFzZQ"), t0);
+        r.apply(set("state=working:id=ums/gate:msg=aGk"), t0);
+        r.apply(set("state=blocked:id=ums/gate:kind=permission"), t0 + Duration::from_secs(5));
+        let gate = r.records.get("ums/gate").unwrap();
+        assert_eq!((gate.app.as_deref(), gate.msg.as_deref(), gate.since), (Some("mdep"), None, t0));
+        assert_eq!(r.blocked().map(|b| b.id.as_str()), Some("ums/gate"));
+        r.apply(set("state=clear:id=ums"), t0);
+        assert!(!r.records.contains_key("ums/gate") && r.records.contains_key(""));
+        r.apply(set("state=blocked:id=x"), t0);
+        r.apply(set("state=done:id=y"), t0);
+        r.drop_live();
+        assert_eq!(r.records.keys().collect::<Vec<_>>(), vec!["y"]);
+        r.apply(set("state=clear"), t0);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn shell_tab_records_are_runs() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut r = Records::default();
+        r.apply(set("state=working:app=mup:progress=40:msg=Rml4aW5nIGdo"), t0);
+        let runs = r.runs("tab-1", t0);
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!((run.id.as_str(), run.kind, run.state, run.progress), ("tab-1:mup", RunKind::Program, RunState::Running, Some(40)));
+        assert_eq!(run.last_event.as_deref(), Some("Fixing gh"));
+        // A character outside base64 discards the whole report.
+        assert_eq!(parse("state=blocked:app=mup:kind=permission:msg=UnVuIDMgZml4ZXM_"), None);
+        r.apply(set("state=blocked:app=mup:kind=permission:msg=UnVuIDMgZml4ZXM"), t0);
+        assert_eq!(r.runs("tab-1", t0)[0].waiting.as_deref(), Some("permission"));
+        r.apply(set("state=done:app=mup:msg=ZG9uZQ"), t0 + Duration::from_secs(60));
+        let done = &r.runs("tab-1", t0 + Duration::from_secs(60))[0];
+        assert_eq!((done.state, done.ended_at.is_some()), (RunState::Done, true));
+        assert!(r.runs("tab-1", t0 + Duration::from_secs(60 + ENDED_KEEP_SECS)).is_empty());
+    }
+}

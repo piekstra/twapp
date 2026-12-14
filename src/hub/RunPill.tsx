@@ -15,7 +15,7 @@ function useTick(on: boolean, every: number) {
 function tone(run: Run): string {
   switch (run.state) {
     case "running":
-      return "working";
+      return run.waiting ? "waiting" : "working";
     case "failed":
       return "error";
     case "done":
@@ -28,7 +28,9 @@ function tone(run: Run): string {
 /** One run: what it is, how it stands, its command and what it last said. */
 export function RunRow({ run, outputs, now }: { run: Run; outputs?: Record<string, string>; now: number }) {
   const words = lastWords(run, outputs);
-  const kind = run.kind === "monitor" ? "monitor" : run.background ? "background" : null;
+  const kind = run.kind === "monitor" ? "monitor" : run.kind === "program" ? "shell tab" : run.background ? "background" : null;
+  // A program says how far it is or what it waits on; show that while it runs.
+  const told = isRunning(run) && (run.waiting || run.progress != null);
   return (
     <li className={`run-row tone-${tone(run)}`}>
       <span className="run-dot" aria-hidden="true" />
@@ -36,7 +38,7 @@ export function RunRow({ run, outputs, now }: { run: Run; outputs?: Record<strin
         {runLabel(run)}
       </span>
       <span className="run-meta">
-        {isRunning(run) ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
+        {isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
       </span>
       {(kind || run.description) && (
         <span className="run-detail">

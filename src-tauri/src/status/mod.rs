@@ -9,6 +9,7 @@ pub mod images;
 pub mod osc;
 pub mod outside;
 pub mod proctree;
+pub mod program;
 pub mod runs;
 
 pub use engine::{PollContext, SessionProbe, SessionStatus, Signals, State, StatusTracker, decide};

@@ -42,14 +42,23 @@ export function runSpan(run: Run, now: number): string {
   return spanLabel(end - start);
 }
 
+const WAITING: Record<string, string> = {
+  permission: "waits on your approval",
+  question: "waits on your answer",
+  auth: "waits on a login",
+};
+
 /** The run's state in words: "running", "exit 1", "stopped". */
 export function runStateLabel(run: Run): string {
   switch (run.state) {
     case "running":
-      return run.background ? "running" : "running now";
+      if (run.waiting) return WAITING[run.waiting] ?? "waits on you";
+      if (run.progress != null) return `${run.progress}%`;
+      return run.background || run.kind === "program" ? "running" : "running now";
     case "done":
       return run.kind === "monitor" ? "ended" : "done";
     case "failed":
+      if (run.kind === "program") return "error";
       return run.exit_code === null ? "failed" : `exit ${run.exit_code}`;
     case "stopped":
       return "stopped";
