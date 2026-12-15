@@ -49,7 +49,7 @@ Run `twapp <command> --help` for flags.
 - Summaries cache: `~/.local/state/twapp/summaries/`.
 - Status feeds: `~/.local/state/twapp/feeds/<digest of the session key>/` (owner-only), the agent tab's `STATUS_FEED_DIR`; removed when the session is closed, archived or deleted. The root is twapp's own: each window start removes every entry in it that no open session holds and nothing wrote for 24 hours.
 - Running agents: `~/.local/state/twapp/last-active.json` (owner-only; written by the window), which sessions have one and what it runs in the background, and the last restart that stopped any with how waking each went, until it is done with and dismissed or a day old.
-- Journal: `~/.local/share/twapp/journal/` (`activity/` trail, `days/` and `periods/` entries as `.json` and `.md`).
+- Journal: `~/.local/share/twapp/journal/` (`activity/` trail, `programs/` how the programs agents ran ended, `days/` and `periods/` entries as `.json` and `.md`).
 
 **Harnesses:** `defaults.agent_providers` in `config.yaml` lists the harnesses offered for new sessions (Claude, Codex, Antigravity). Each session keeps its active harness and a separate conversation id per harness; switching stages a migration briefing when the target has no conversation yet. Default permissions are Claude-only.
 
