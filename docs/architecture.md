@@ -1084,7 +1084,8 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
   holds, with each run's command and what it last said; Escape on the pill
   or a click outside closes it. The details list the same runs, and those
-  that ended in the last half hour, in a Running section above the summary,
+  that ended in the last half hour, in a Running section above the summary
+  (folded to its count until opened, then kept as the user left it),
   and a session's row in the list shows a turning ring with the number of
   runs going now. A program run shows its progress and, while it waits,
   what on (`waits on your approval`) in the approval color. A run whose

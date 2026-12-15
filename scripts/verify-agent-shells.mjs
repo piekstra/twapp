@@ -74,10 +74,11 @@ async function overflowing(page, selector) {
   }, selector);
 }
 
-async function open(browser, theme, width, snapshot) {
+async function open(browser, theme, width, snapshot, runsOpen = true) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
   await page.route('https://api.github.com/**', (r) => r.abort());
-  await page.addInitScript(({ theme, width, snapshot, outputs }) => {
+  await page.addInitScript(({ theme, width, snapshot, outputs, runsOpen }) => {
+    if (runsOpen && localStorage.getItem('twapp-runs-open') === null) localStorage.setItem('twapp-runs-open', '1');
     localStorage.setItem('twapp-layout', JSON.stringify({ mode: 'right', sidebarWidth: width, switcherCollapsedLanes: [] }));
     window.__THEME = theme;
     window.__outputReads = 0;
@@ -144,7 +145,7 @@ async function open(browser, theme, width, snapshot) {
         return null;
       },
     };
-  }, { theme, width, snapshot, outputs });
+  }, { theme, width, snapshot, outputs, runsOpen });
   await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1437');
   return page;
 }
@@ -306,6 +307,26 @@ try {
       feed: detail({ condition: 'ended', records: [rec({ id: 'web/run', title: 'Run', state: 'done' }), rec({ id: 'web/check', title: 'Check', state: 'error', msg: 'Error rate above baseline' })], end: { state: 'done', kind: null, exit: 0, msg: 'web serves 7.0.2 in staging' } }),
     }),
   ];
+  // The section starts folded to its count, and keeps what the user chose.
+  {
+    const page = await open(browser, 'dark', 340, snapshotWith(feeds, []), false);
+    const head = page.locator('.runs-head');
+    await head.waitFor();
+    assert.equal(await head.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('.runs-card .run-row').count(), 0);
+    assert.equal(await page.locator('.runs-count').innerText(), '1 running');
+    await head.click();
+    await page.locator('.runs-card .run-row').first().waitFor();
+    await page.reload();
+    await page.locator('.runs-card .run-row').first().waitFor();
+    await head.click();
+    await page.reload();
+    await head.waitFor();
+    assert.equal(await page.locator('.runs-card .run-row').count(), 0);
+    await page.locator('.session-panel').screenshot({ path: path.join(dir, 'running-folded.png') });
+    results.push('folded: ok');
+    await page.close();
+  }
   for (const theme of ['light', 'dark']) for (const width of [260, 340, 480]) {
     const page = await open(browser, theme, width, snapshotWith(feeds, []));
     const card = page.locator('.runs-card');
