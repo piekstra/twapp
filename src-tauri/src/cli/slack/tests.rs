@@ -1841,8 +1841,59 @@ fn a_long_command_slack_refuses_is_answered_in_the_window() {
     let post = world.state().posts[0].clone();
     assert_eq!(post.whole, Some(Whole::Refused));
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
-    assert!(slack.text(&post.ts).contains("approve it in the twapp window (Slack did not take the whole command)"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("approve it in the twapp window (Slack did not confirm the whole command)"), "{}", slack.text(&post.ts));
     assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("thread")).count(), 1, "not tried again");
+}
+
+#[test]
+fn a_long_command_whose_reply_did_not_confirm_is_sent_again_only_on_resume() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.approval(&["make"; 40].join("\n"));
+    *slack.fail_on.borrow_mut() = Some("thread".into());
+    *slack.fail.borrow_mut() = Some(CallError::Unsure("slck messages send exited cleanly but printed no ts".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    *slack.fail.borrow_mut() = None;
+    engine.tick(&world.host, chrono::Utc::now());
+    let sends = || slack.calls.borrow().iter().filter(|c| c.starts_with("thread")).count();
+    assert_eq!((sends(), world.state().posts[0].whole.clone()), (1, Some(Whole::Unsure)));
+    assert!(world.state().routes["studio"].error.is_none(), "the route goes on");
+    assert!(actions(&slack.cards.borrow()[&ts]).is_empty());
+    assert!(slack.text(&ts).contains("may be in this thread"), "{}", slack.text(&ts));
+
+    request_resume_at(&world.dir.join("state/state.json"), &["studio".into()]).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(sends(), 2);
+    assert_eq!(actions(&slack.cards.borrow()[&ts]).len(), 2);
+}
+
+#[test]
+fn an_open_long_card_from_an_older_version_is_shortened() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let command = ["make"; 40].join("\n");
+    world.approval(&command);
+    engine.tick(&world.host, chrono::Utc::now());
+    // As an older version left it: the whole command on the card, no reply.
+    let path = world.dir.join("state/state.json");
+    let mut state = world.state();
+    let old = Card { text: "Approval".into(), blocks: command_blocks(&command) };
+    state.posts[0].whole = None;
+    state.posts[0].shown = old.digest();
+    save_state(&path, &state).unwrap();
+    let ts = state.posts[0].ts.clone();
+    slack.cards.borrow_mut().insert(ts.clone(), old);
+    slack.threads.borrow_mut().clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(command_on(&slack.cards.borrow()[&ts]).lines().count(), 6);
+    assert_eq!(command_on(&slack.threads.borrow()[0].1), command);
 }
 
 #[test]

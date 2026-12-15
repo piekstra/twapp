@@ -609,8 +609,9 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   lines or 600 characters is a reply in the card's thread, and the card shows
   its start, how much that is and a link to the rest (`approvals::start`).
   Approve and Deny go on the card only once that reply is posted
-  (`Post::whole`); when Slack refuses it, the request is answered in the
-  window. `kept_back` holds back
+  (`Post::whole`). When Slack refuses it, or the send does not confirm, the
+  request is answered in the window; `twapp slack resume` sends an
+  unconfirmed one again. `kept_back` holds back
   a request that seems to hold a secret, has control, invisible or
   reordering characters, or does not fit: its card has no words of the
   request and no buttons, and points to the window.
@@ -618,7 +619,10 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   Claude is launched with `--settings "$TWAPP_CLAUDE_SETTINGS"`, which adds a
   `PermissionRequest` hook running `twapp permission-hook`; the user's own
   settings files are not touched. The hook acts only where the session's own
-  route takes dialogs. Claude Code shows its dialog while the hook runs and
+  route takes dialogs. A Bash dialog's request is titled "Claude asks:
+  <description>" when the call's description is one line of at most 120
+  characters; a longer one stays in the context under "Claude asks to run a
+  command". Claude Code shows its dialog while the hook runs and
   takes whichever answer comes first, but leaves the hook running after an
   answer in the session, so the hook watches the session's state: it asks
   only once the dialog has stood for `DIALOG_GRACE`, and withdraws the request

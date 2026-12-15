@@ -272,6 +272,10 @@ pub struct Post {
 pub enum Whole {
     /// In the card's thread, with a link to it when slck printed one.
     InThread(Option<String>),
+    /// Sent and not confirmed: recorded before the call, so a window that
+    /// quits during it, or a call that hangs, does not post it twice. The
+    /// card gets no buttons; `twapp slack resume` sends it again.
+    Unsure,
     /// Slack would not take it: the request is answered in the window.
     Refused,
 }
@@ -953,6 +957,7 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
                 let rest = match post.and_then(|p| p.whole.as_ref()) {
                     Some(Whole::InThread(Some(link))) if is_link(link) => format!("<{}|Read the whole command> in this thread.", link),
                     Some(Whole::InThread(_)) => "The whole command is in this thread.".to_string(),
+                    Some(Whole::Unsure) => "The whole command may be in this thread (its send did not confirm), and is in the twapp window.".to_string(),
                     None if ask.is_open() => "The whole command is on its way to this thread.".to_string(),
                     _ => "The whole command is in the twapp window.".to_string(),
                 };
@@ -1054,7 +1059,7 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Op
         (AskKind::Decision, true) => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
         (AskKind::Decision, false) => "pick an option, or reply in this thread (a number picks that option). The first answer counts.",
         (_, true) if unread && whole.is_none() => "the buttons come once the whole command is in this thread. You can also answer in the twapp window.",
-        (_, true) if unread => "approve it in the twapp window (Slack did not take the whole command), or reply in this thread to deny it and say what to change.",
+        (_, true) if unread => "approve it in the twapp window (Slack did not confirm the whole command), or reply in this thread to deny it and say what to change.",
         (_, true) => "approve it in the twapp window (Slack's buttons are off), or reply in this thread to deny it and say what to change.",
         (_, false) if ask.dialog => "approve or deny; a reply in this thread denies it and tells the session what to change. The session shows the same question, and the first answer counts.",
         (_, false) => "approve, and the session runs exactly this command, once. Deny it, or reply in this thread to deny it and say what to change.",
@@ -1467,6 +1472,7 @@ impl<S: Slack> Engine<S> {
             state.sending.retain(|s| s.route != name);
             for post in state.posts.iter_mut().filter(|p| p.route == name) {
                 post.attaching.clear();
+                post.whole = post.whole.take().filter(|w| *w != Whole::Unsure);
             }
             self.retry_at.remove(&name);
             log_line(&self.state_path, &format!("route {} resumed", name));
@@ -1959,15 +1965,25 @@ impl<S: Slack> Engine<S> {
             // buttons on its card.
             if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole.is_none()).and_then(whole_command) {
                 called = true;
+                state.posts[index].whole = Some(Whole::Unsure);
+                self.save(state)?;
                 let stands = match self.slack.post_reply(&to, &post.ts, &whole) {
-                    Ok(posted) => Whole::InThread(posted.permalink),
+                    Ok(posted) => Some(Whole::InThread(posted.permalink)),
                     Err(e) if refuses_card(&e) => {
                         log_line(&self.state_path, &format!("Slack refused the whole command of {} {} from {}: {}; it is answered in the window", post.kind.noun(), post.ask, post.session, e.message()));
-                        Whole::Refused
+                        Some(Whole::Refused)
                     }
-                    Err(e) => return Err(e),
+                    Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                        log_line(&self.state_path, &format!("the whole command of {} {} from {} may be in its thread: {}; not sent again", post.kind.noun(), post.ask, post.session, e.message()));
+                        Some(Whole::Unsure)
+                    }
+                    Err(e) => {
+                        state.posts[index].whole = None;
+                        self.save(state)?;
+                        return Err(e);
+                    }
                 };
-                state.posts[index].whole = Some(stands);
+                state.posts[index].whole = stands;
                 self.save(state)?;
             }
             // Files first, so the card the same pass shows says where they are.
