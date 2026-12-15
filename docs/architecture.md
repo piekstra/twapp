@@ -1159,7 +1159,10 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   for days, so it is not shown as work. `isWatcher` (`hub/runs.ts`) takes a
   monitor, a known waiting command (`twapp decision wait`, `twapp action
   wait`, `twapp blocker wait`, `slck watch wait`, `slck watch listen`), and a background command whose description
-  starts with "Wait for" or "Watch" and names no end ("until"). One that
+  starts with "Wait for" or "Watch" and names no end ("until"), and one that
+  sleeps in a loop until a time (`hub/waits.ts`), until that time comes: what
+  it does next is work. A command with no description that waits in such a
+  loop is named by what it waits for ("Wait until 3:18 PM"). One that
   reports progress or waits on the user is work, and how long a run has run
   says nothing. Watchers neither lead the pill nor count in it: with nothing
   else to show, the pill is a small eye with their number, which opens into

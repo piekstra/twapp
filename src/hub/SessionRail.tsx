@@ -21,13 +21,13 @@ export function StateDot({ session }: { session: SessionView }) {
 
 /** A turning ring and the number of commands the session's agent works on
  * now, and a faint eye while others only watch for something. */
-export function RunsChip({ session }: { session: SessionView }) {
-  const running = workRuns(session.status.runs).filter(isRunning);
-  const watching = watchers(session.status.runs);
+export function RunsChip({ session, now }: { session: SessionView; now: number }) {
+  const running = workRuns(session.status.runs, now).filter(isRunning);
+  const watching = watchers(session.status.runs, now);
   return (
     <>
       {running.length > 0 && (
-        <span className="rail-runs" title={`Running: ${running.map(runLabel).join(", ")}`}>
+        <span className="rail-runs" title={`Running: ${running.map((r) => runLabel(r, now)).join(", ")}`}>
           <svg className="rail-runs-ring" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
             <circle cx="5" cy="5" r="3.75" fill="none" strokeWidth="1.5" />
             <path d="M5 1.25a3.75 3.75 0 0 1 3.75 3.75" fill="none" strokeWidth="1.5" strokeLinecap="round" />
@@ -37,7 +37,7 @@ export function RunsChip({ session }: { session: SessionView }) {
         </span>
       )}
       {watching.length > 0 && (
-        <span className="rail-watching" title={`Watching: ${watching.map(watchedLabel).join(", ")}`}>
+        <span className="rail-watching" title={`Watching: ${watching.map((r) => watchedLabel(r, now)).join(", ")}`}>
           <EyeIcon />
           <span className="sr-only">{watching.length} watching</span>
         </span>
@@ -269,7 +269,7 @@ export default function SessionRail({
               </span>
             )}
             {s.quick_task && <QuickMark done={!!s.quick_task.done} />}
-            <RunsChip session={s} />
+            <RunsChip session={s} now={now} />
             {!suspended && !blocked && <span className="rail-since">{sinceLabel(s.status.since, now)}</span>}
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
           </div>

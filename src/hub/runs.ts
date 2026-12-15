@@ -1,11 +1,27 @@
 import type { FeedDetail, FeedRecord, Run } from "./api";
+import { clockLabel, sleepLoop } from "./waits";
 
 /** How long an ended run stays in the status pill. The panel lists it for
  * the half hour the backend keeps it. */
 export const PILL_FRESH_MS = 3 * 60_000;
 
-export function runLabel(run: Run): string {
-  return run.description || run.command.split("\n")[0] || "command";
+/** The agent's description, else what a sleep loop waits for or goes on to
+ * do, else the command. */
+export function runLabel(run: Run, now: number): string {
+  if (run.description) return run.description;
+  const loop = sleepLoop(run);
+  if (loop && isRunning(run)) {
+    if (loop.until == null) return `Wait until ${loop.condition}`;
+    if (now < loop.until) return `Wait until ${clockLabel(loop.until, now)}`;
+  }
+  return (loop?.then || run.command).split("\n")[0] || "command";
+}
+
+/** Whether a run sleeps until a time that has not come. After it, whatever
+ * the command goes on to do is work. */
+function waitsForTime(run: Run, now: number): boolean {
+  const until = sleepLoop(run)?.until;
+  return until != null && now < until;
 }
 
 export function isRunning(run: Run): boolean {
@@ -19,31 +35,32 @@ const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
 /**
  * Whether a run waits for something to happen rather than working towards an
  * end: a monitor, a known waiting command, or a background command whose
- * description says so and names no end ("until"). A run that reports progress, or waits on the user, is
+ * description says so and names no end ("until"), or one that sleeps until a
+ * time, which nothing can hurry or fail. A run that reports progress, or waits on the user, is
  * work whatever it is called. How long it has run says nothing: a build may
  * be long too.
  */
-export function isWatcher(run: Run): boolean {
+export function isWatcher(run: Run, now: number): boolean {
   if (run.waiting || run.progress != null || run.feed) return false;
   if (run.kind === "monitor") return true;
-  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? ""));
+  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? "") || (isRunning(run) && waitsForTime(run, now)));
 }
 
 /** The watchers running now. */
-export function watchers(runs: Run[] | undefined): Run[] {
-  return (runs ?? []).filter((r) => isRunning(r) && isWatcher(r));
+export function watchers(runs: Run[] | undefined, now: number): Run[] {
+  return (runs ?? []).filter((r) => isRunning(r) && isWatcher(r, now));
 }
 
 /** The runs shown as work: all but watchers, and a watcher that failed. One
  * that ended otherwise clears quietly: what it waited for came, and the
  * agent took it up. */
-export function workRuns(runs: Run[] | undefined): Run[] {
-  return (runs ?? []).filter((r) => r.state === "failed" || !isWatcher(r));
+export function workRuns(runs: Run[] | undefined, now: number): Run[] {
+  return (runs ?? []).filter((r) => r.state === "failed" || !isWatcher(r, now));
 }
 
 /** What a watcher waits for: its label without "Wait for the next". */
-export function watchedLabel(run: Run): string {
-  return runLabel(run).replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run);
+export function watchedLabel(run: Run, now: number): string {
+  return runLabel(run, now).replace(/^wait (?=until )/i, "").replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run, now);
 }
 
 /** "since 7:35 AM", with the day when that was not today; "watching" when
@@ -60,7 +77,7 @@ export function sinceClock(run: Run, now: number): string {
  * (those waiting on the user first) newest first, then those that ended in
  * the last few minutes, failures first. Watchers are not among them. */
 export function pillRuns(runs: Run[] | undefined, now: number): Run[] {
-  const list = workRuns(runs);
+  const list = workRuns(runs, now);
   const running = list
     .filter(isRunning)
     .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.started_at.localeCompare(a.started_at));

@@ -357,6 +357,29 @@ try {
       feed: detail({ condition: 'ended', records: [rec({ id: 'web/run', title: 'Run', state: 'done' }), rec({ id: 'web/check', title: 'Check', state: 'error', msg: 'Error rate above baseline' })], end: { state: 'done', kind: null, exit: 0, msg: 'web serves 7.0.2 in staging' } }),
     }),
   ];
+  // Commands that sleep until a clock time are watched, named by the time.
+  {
+    const at = new Date(Date.now() + 20 * 60_000);
+    const hhmm = at.toISOString().slice(11, 16).replace(':', '');
+    const sleeps = at.getUTCDate() === new Date().getUTCDate() ? `until [ "$(date -u +%H%M)" -ge ${hhmm} ]; do sleep 20; done; ./check`
+      : `until [ "$(date +%s)" -ge ${Math.floor(at / 1000)} ]; do sleep 20; done; ./check`;
+    const page = await open(browser, 'light', 340, snapshotWith([
+      run({ id: 'w1', background: true, description: null, started_at: ago(60), command: sleeps }),
+    ], []));
+    const time = await page.evaluate((t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), Math.floor(at / 60_000) * 60_000);
+    await page.locator('.run-pill.watching').waitFor();
+    assert.equal(await page.locator('.run-pill-bar').count(), 0);
+    assert.ok((await page.locator('.watchers-head').innerText()).includes(`until ${time}`), await page.locator('.watchers-head').innerText());
+    await page.locator('.run-pill-head').click();
+    const row = page.locator('.run-pill .run-row');
+    assert.equal(await row.locator('.run-label').innerText(), `Wait until ${time}`);
+    assert.ok((await row.locator('.run-command').innerText()).startsWith('until ['));
+    await page.waitForTimeout(400);
+    await page.locator('.run-pill').screenshot({ path: path.join(dir, 'clock-wait.png') });
+    results.push('clock wait: ok');
+    await page.close();
+  }
+
   // A run that says how far it is fills the pill's bar; another sweeps it.
   for (const theme of ['light', 'dark']) {
     const page = await open(browser, theme, 340, snapshotWith([run({
