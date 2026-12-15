@@ -1439,7 +1439,42 @@ one harness process, plus an xterm buffer in the webview.
 The GUI records the hosted sessions, their rail order and lanes, the selected session and
 the per-session last-viewed time in `~/.config/twapp/hub.json`. On start it
 attaches to every PTY `ptyd` still holds. Sessions from the last run that `ptyd`
-no longer holds come back as `suspended`, and each resumes only when selected.
+no longer holds come back as `suspended`. Those whose agent a restart stopped
+are woken (below); the rest resume only when selected.
+
+### Waking what a restart stopped
+
+`cli/last_active.rs` is the record, `gui/last_active.rs` the waking.
+
+- **The record.** Every poll writes the sessions with a running agent to
+  `~/.local/state/twapp/last-active.json` when they changed, synced to disk:
+  whether each is mid-turn and what it runs in the background, together with
+  the boot session (`kern.bootsessionuuid`) and the terminal host's pid.
+  Stopping a session on purpose (suspend, close, archive) takes it out at the
+  next poll. An agent that ended otherwise stays for `ENDED_FOR`, since a
+  shutdown can end agents moments before the window.
+- **Finding a restart.** When the boot session or the host's pid differs from
+  the record's, every agent in it ended with the old host
+  (`Record::on_host`). Nothing is compared with the running terminals, so the
+  session in view, which starts as soon as the page shows it, is found too. A
+  window that only quit finds the same host and wakes nothing. Sessions an
+  earlier restart left unwoken within a day stay on the list.
+- **Waking.** `wake_loop` waits `SETTLE` after finding them, then starts
+  `AT_ONCE` at a time with `Hub::wake` without selecting them, those with work
+  under way first. An agent that has not started within `START_WITHIN`, or
+  that stops again, is marked failed. Each step is written before it is
+  taken, so a window that quits midway goes on from there.
+- **Telling.** A session that was mid-turn or had something in the background
+  gets one message once it has waited for input for `CALM` with nothing typed.
+  A resumed conversation reads as waiting before Claude has drawn its input, so
+  the clock starts once Claude listens on its message socket, or after
+  `READY_WITHIN` for a Claude that does not.
+  One held by a dialog is told after the user answers it.
+- **Showing.** The snapshot carries `restart` until the user dismisses the
+  note (`RestartNote.tsx`); `twapp wake --last-active --dry-run` prints the
+  same from the file.
+
+`restart.wake_sessions` sets `auto`, `ask` or `off`; an unknown value asks.
 
 ## CLI hand-off
 
@@ -1464,6 +1499,7 @@ long conversation) holds up no other:
 | `{"set_lane": {"key": "<dir>", "lane": "blocked"}}` | File a hosted session in a lane (`twapp lane`). |
 | `{"close": "<dir>"}` | Stop a hosted session and remove it from the window (`twapp close`, `twapp delete`). |
 | `{"suspend": {"key": "<dir>", "force": false}}` | Stop a hosted session's main terminal and keep the session, as Stop in Resources does; refused while it starts, works on a turn or waits on a prompt unless `force` (`twapp suspend`). `changed` says whether it was running. |
+| `"wake_last_active"` | Wake the sessions the last restart stopped, failed ones again (`twapp wake --last-active`). `changed` is false when there is nothing to wake. |
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
 | `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
@@ -1471,7 +1507,7 @@ long conversation) holds up no other:
 
 A session opened with a command (new, forked or resumed from the CLI) starts
 immediately, whether or not it is on screen. A session restored from the last
-run starts only when it is selected.
+run starts when it is selected, or when a restart stopped its agent (Restore).
 
 `twapp suspend` and `twapp wake` stop and start a session's agent while it
 stays in the window, so its decisions, actions, blockers and notes stay under

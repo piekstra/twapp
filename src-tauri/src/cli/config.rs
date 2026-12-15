@@ -199,6 +199,37 @@ pub fn get_wake_sessions() -> bool {
         .unwrap_or(true)
 }
 
+/// What the window does on finding that a restart stopped running agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeAfterRestart {
+    /// Wake them.
+    Auto,
+    /// Offer to.
+    Ask,
+    /// Nothing; `twapp wake --last-active` still wakes them.
+    Off,
+}
+
+/// `restart.wake_sessions` from `config.yaml`: `auto` (the default), `ask` or
+/// `off`.
+pub fn get_wake_after_restart() -> WakeAfterRestart {
+    std::fs::read_to_string(config_file()).map_or(WakeAfterRestart::Auto, |c| wake_after_restart_in(&c))
+}
+
+fn wake_after_restart_in(content: &str) -> WakeAfterRestart {
+    let value = serde_yaml::from_str::<serde_yaml::Value>(content).ok().and_then(|y| y.get("restart")?.get("wake_sessions").cloned());
+    match value {
+        None | Some(serde_yaml::Value::Bool(true)) => WakeAfterRestart::Auto,
+        Some(serde_yaml::Value::Bool(false)) => WakeAfterRestart::Off,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("auto") => WakeAfterRestart::Auto,
+            Some("off") => WakeAfterRestart::Off,
+            // A value it does not know starts nothing by itself.
+            _ => WakeAfterRestart::Ask,
+        },
+    }
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -614,6 +645,20 @@ impl GlobalConfig {
 #[cfg(test)]
 mod agent_provider_tests {
     use super::*;
+
+    #[test]
+    fn waking_after_a_restart_is_automatic_unless_set() {
+        for (yaml, expected) in [
+            ("theme: dark", WakeAfterRestart::Auto),
+            ("restart:\n  wake_sessions: auto", WakeAfterRestart::Auto),
+            ("restart:\n  wake_sessions: ask", WakeAfterRestart::Ask),
+            ("restart:\n  wake_sessions: off", WakeAfterRestart::Off),
+            ("restart:\n  wake_sessions: false", WakeAfterRestart::Off),
+            ("restart:\n  wake_sessions: sometimes", WakeAfterRestart::Ask),
+        ] {
+            assert_eq!(wake_after_restart_in(yaml), expected, "{}", yaml);
+        }
+    }
 
     #[test]
     fn configured_harnesses_are_deduplicated_without_reordering() {

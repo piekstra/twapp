@@ -11,6 +11,7 @@ pub mod group;
 pub mod fork;
 pub mod harness;
 pub mod hub_link;
+pub mod last_active;
 pub mod models;
 pub mod migration;
 pub mod notes;
@@ -377,6 +378,13 @@ pub enum Commands {
     /// the session
     #[command(after_help = "Examples:\n  twapp wake --dir ~/work/ABC-12 --background   Resume it without switching to it, and print its address\n  twapp wake --timeout 0                         Start it and return without waiting\n\nSend the woken session its instructions as a message, not as typed input.")]
     Wake {
+        /// Wake every session whose agent a restart of the Mac stopped, a few
+        /// at a time, in the background
+        #[arg(long, conflicts_with_all = ["dir", "background", "timeout"])]
+        last_active: bool,
+        /// With --last-active: list them, and how far waking them is, only
+        #[arg(long, requires = "last_active")]
+        dry_run: bool,
         /// Target session directory (default: current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -875,7 +883,8 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Done { summary, undo, dir } => quick::cmd_done(dir.as_deref(), summary.as_deref(), undo),
         Commands::Close { dir } => cmd_close(dir.as_deref()),
         Commands::Suspend { dir, force } => cmd_suspend(dir.as_deref(), force),
-        Commands::Wake { dir, background, timeout } => cmd_wake(dir.as_deref(), background, timeout),
+        Commands::Wake { last_active: true, dry_run, .. } => last_active::run_command(dry_run),
+        Commands::Wake { dir, background, timeout, .. } => cmd_wake(dir.as_deref(), background, timeout),
         Commands::Relay { command: RelayCommands::List { json } } => relay::cmd_relay_list(json),
         Commands::Slack { command } => slack::run_command(command, hosted_effort),
         Commands::Watch { command } => match command {

@@ -396,6 +396,18 @@ export interface HubSnapshot {
   host_error: string | null;
   /** Quick tasks archived once done, newest first. */
   completed?: CompletedTask[];
+  /** The last restart that stopped agents, until the user dismisses its note. */
+  restart?: RestartReport | null;
+}
+
+export interface RestartReport {
+  /** What ended the agents ("The Mac restarted at 09:30 on 2030-01-02"). */
+  cause: string;
+  /** Waking them has begun. */
+  started: boolean;
+  /** None of them is waiting or starting. */
+  settled: boolean;
+  sessions: { key: string; name: string; outcome: "waiting" | "starting" | "woken" | "told" | "failed"; error: string | null }[];
 }
 
 export interface QuickTask {
@@ -480,6 +492,8 @@ export const hubApi = {
   open: (directory: string) => invoke<string>("hub_open", { directory }),
   select: (key: string) => invoke("hub_select", { key }),
   reorder: (keys: string[]) => invoke("hub_reorder", { keys }),
+  restartWake: () => invoke<boolean>("hub_restart_wake"),
+  restartDismiss: () => invoke("hub_restart_dismiss"),
   setLane: (key: string, lane: Lane) => invoke("hub_set_lane", { key, lane }),
   dismissName: (key: string, name: string) => invoke("hub_dismiss_name", { key, name }),
   dismissTicket: (key: string, ticket: string) => invoke("hub_dismiss_ticket", { key, ticket }),
