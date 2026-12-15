@@ -132,8 +132,13 @@ impl Restart {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The record's format. A file from a later one is set aside, not rewritten.
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default)]
+    version: u32,
     /// The boot the agents ran in, and the terminal host's process id.
     #[serde(default)]
     pub boot: String,
@@ -143,6 +148,12 @@ pub struct Record {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default)]
     pub restart: Option<Restart>,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self { version: VERSION, boot: String::new(), host: 0, agents: BTreeMap::new(), restart: None }
+    }
 }
 
 /// What a round of polling saw of one session.
@@ -159,7 +170,8 @@ pub enum Seen {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boot {
-    pub id: String,
+    /// `None` when the system did not say: no sign of a restart.
+    pub id: Option<String>,
     pub at: Option<String>,
 }
 
@@ -174,7 +186,7 @@ pub fn boot() -> Boot {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
     Boot {
-        id: read("kern.bootsessionuuid").unwrap_or_default(),
+        id: read("kern.bootsessionuuid").filter(|id| !id.is_empty()),
         at: read("kern.boottime").as_deref().and_then(boot_time),
     }
 }
@@ -189,12 +201,28 @@ pub fn path() -> PathBuf {
     dirs::home_dir().unwrap_or_default().join(".local/state/twapp/last-active.json")
 }
 
-/// The record, or an empty one when there is none. One that does not parse
-/// is set aside: it only says what to wake.
-pub fn load(path: &Path) -> Record {
-    let Ok(text) = std::fs::read_to_string(path) else { return Record::default() };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
-        log::warn!("{} does not parse ({}); starting a new one", path.display(), e);
+/// The record, or an empty one when there is none.
+pub fn read(path: &Path) -> Result<Record, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Record::default()),
+        Err(e) => return Err(format!("reading {}: {}", path.display(), e)),
+    };
+    let record: Record = serde_json::from_str(&text).map_err(|e| format!("{} does not parse: {}", path.display(), e))?;
+    if record.version > VERSION {
+        return Err(format!("{} is from a later twapp", path.display()));
+    }
+    Ok(record)
+}
+
+/// The record for the window, which writes it from now on. One it cannot
+/// read is kept beside it as `last-active.json.bad`.
+pub fn open(path: &Path) -> Record {
+    read(path).unwrap_or_else(|e| {
+        log::warn!("{}; keeping it as .bad and starting a new one", e);
+        if let Err(e) = std::fs::rename(path, path.with_extension("json.bad")) {
+            log::warn!("setting {} aside: {}", path.display(), e);
+        }
         Record::default()
     })
 }
@@ -213,11 +241,13 @@ impl Record {
     /// Mac restarted, every agent recorded was stopped with the old one:
     /// they become the ones to wake. Returns whether there are any new.
     pub fn on_host(&mut self, boot: &Boot, host: Option<u32>, now: chrono::DateTime<chrono::Utc>) -> bool {
-        let rebooted = self.boot != boot.id;
+        let rebooted = boot.id.as_ref().is_some_and(|id| *id != self.boot);
         if !rebooted && host.is_none_or(|h| h == self.host) {
             return false;
         }
-        self.boot = boot.id.clone();
+        if let Some(id) = &boot.id {
+            self.boot = id.clone();
+        }
         self.host = host.unwrap_or(0);
         let agents = std::mem::take(&mut self.agents);
         // Those an earlier restart stopped and nothing woke yet still wait.
@@ -254,6 +284,21 @@ impl Record {
             sessions,
         });
         true
+    }
+
+    /// Drop what is no longer needed: the commands of a session that was told,
+    /// and a restart that is done with, once dismissed or a day old. Commands
+    /// can hold anything, so they are not kept for longer than they serve.
+    pub fn tidy(&mut self, now: chrono::DateTime<chrono::Utc>) {
+        let Some(restart) = self.restart.as_mut() else { return };
+        for s in restart.sessions.iter_mut().filter(|s| s.outcome == Outcome::Told) {
+            s.agent.background.clear();
+        }
+        let done = restart.settled() && restart.sessions.iter().all(|s| s.outcome != Outcome::Woken || !s.has_news());
+        let old = chrono::DateTime::parse_from_rfc3339(&restart.found_at).is_ok_and(|at| now - at.with_timezone(&chrono::Utc) >= chrono::Duration::days(1));
+        if restart.sessions.is_empty() || (done && restart.dismissed) || (restart.settled() && old) {
+            self.restart = None;
+        }
     }
 
     /// Take in what a round saw of every session in the window. `ended` keeps
@@ -295,26 +340,42 @@ pub fn label(description: Option<&str>, command: &str) -> String {
     )
 }
 
-/// `twapp wake --last-active`.
-pub fn run_command(dry_run: bool) -> i32 {
-    let mut record = load(&path());
+/// `twapp wake --last-active`. With `dry_run` it exits 1 when a session did
+/// not start and 2 while some are not awake yet.
+pub fn run_command(dry_run: bool, json: bool) -> i32 {
+    match list(dry_run, json) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            1
+        }
+    }
+}
+
+fn list(dry_run: bool, json: bool) -> Result<i32, String> {
+    let mut record = read(&path())?;
     if dry_run {
         // The window may not have looked since the restart.
         record.on_host(&boot(), None, chrono::Utc::now());
     } else {
-        match super::hub_link::wake_last_active() {
-            Ok(true) => println!("Waking them in the window, a few at a time. `twapp wake --last-active --dry-run` shows how far it is."),
-            Ok(false) => println!("Nothing to wake."),
-            Err(e) => {
-                eprintln!("Error: {}", e);
-                return 1;
-            }
+        let started = super::hub_link::wake_last_active()?;
+        if !json {
+            println!("{}", if started { "Waking them in the window, a few at a time. `twapp wake --last-active --dry-run` shows how far it is." } else { "Nothing to wake." });
         }
-        record = load(&path());
+        record = read(&path())?;
+    }
+    let code = match &record.restart {
+        Some(r) if dry_run && !r.settled() => 2,
+        Some(r) if dry_run && r.sessions.iter().any(|s| s.outcome == Outcome::Failed) => 1,
+        _ => 0,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&record.restart).map_err(|e| e.to_string())?);
+        return Ok(code);
     }
     let Some(restart) = record.restart else {
         println!("No restart has stopped a session's agent.");
-        return 0;
+        return Ok(0);
     };
     println!("{}; {} sessions had a running agent:", restart.cause(), restart.sessions.len());
     for s in &restart.sessions {
@@ -331,7 +392,7 @@ pub fn run_command(dry_run: bool) -> i32 {
             println!("      was running: {}", command);
         }
     }
-    0
+    Ok(code)
 }
 
 #[cfg(test)]
@@ -343,11 +404,11 @@ mod tests {
     }
 
     fn first_boot() -> Boot {
-        Boot { id: "boot-1".into(), at: Some("2030-01-01T09:30:00+00:00".into()) }
+        Boot { id: Some("boot-1".into()), at: Some("2030-01-01T09:30:00+00:00".into()) }
     }
 
     fn second_boot() -> Boot {
-        Boot { id: "boot-2".into(), at: Some("2030-01-02T09:30:00+00:00".into()) }
+        Boot { id: Some("boot-2".into()), at: Some("2030-01-02T09:30:00+00:00".into()) }
     }
 
     fn running() -> Record {
@@ -398,12 +459,38 @@ mod tests {
         sessions[0].outcome = Outcome::Woken;
         sessions[1].outcome = Outcome::Told;
         record.observe(vec![("/w/watching".into(), Seen::Starting("Watching".into()))], &mut HashMap::new(), Instant::now());
-        let third = Boot { id: "boot-3".into(), at: None };
+        let third = Boot { id: Some("boot-3".into()), at: None };
         assert!(record.on_host(&third, Some(30), chrono::Utc::now()));
         let restart = record.restart.unwrap();
         let left: Vec<(&str, usize)> = restart.sessions.iter().map(|s| (s.key.as_str(), s.agent.background.len())).collect();
         assert_eq!(left, [("/w/watching", 1), ("/w/older", 0)]);
         assert!(restart.sessions.iter().all(|s| s.outcome == Outcome::Waiting));
+    }
+
+    #[test]
+    fn a_boot_the_system_does_not_name_is_no_restart() {
+        let mut record = running();
+        let before = record.clone();
+        assert!(!record.on_host(&Boot { id: None, at: None }, Some(10), chrono::Utc::now()));
+        assert_eq!(record, before);
+    }
+
+    #[test]
+    fn commands_are_forgotten_once_told_and_a_restart_once_done_with() {
+        let now = chrono::Utc::now();
+        let mut record = running();
+        record.on_host(&second_boot(), Some(20), now);
+        let restart = record.restart.as_mut().unwrap();
+        restart.dismissed = true;
+        restart.sessions.iter_mut().for_each(|s| s.outcome = Outcome::Woken);
+        record.tidy(now);
+        assert_eq!(record.restart.as_ref().unwrap().sessions[0].agent.background.len(), 1, "still to be told");
+        record.restart.as_mut().unwrap().sessions[0].outcome = Outcome::Told;
+        record.restart.as_mut().unwrap().dismissed = false;
+        record.tidy(now);
+        assert!(record.restart.as_ref().unwrap().sessions[0].agent.background.is_empty());
+        record.tidy(now + chrono::Duration::days(2));
+        assert!(record.restart.is_none());
     }
 
     #[test]
@@ -442,11 +529,17 @@ mod tests {
     fn the_record_survives_the_disk() {
         let dir = std::env::temp_dir().join(format!("twapp-last-active-{}", uuid::Uuid::new_v4()));
         let path = dir.join("last-active.json");
-        assert_eq!(load(&path), Record::default());
+        assert_eq!(read(&path), Ok(Record::default()));
         let mut record = running();
         record.on_host(&second_boot(), Some(20), chrono::Utc::now());
         save(&path, &record).unwrap();
-        assert_eq!(load(&path), record);
+        assert_eq!(read(&path), Ok(record));
+        for unreadable in ["{", r#"{"version": 99}"#] {
+            std::fs::write(&path, unreadable).unwrap();
+            assert!(read(&path).is_err());
+            assert_eq!(open(&path), Record::default());
+            assert_eq!(std::fs::read_to_string(dir.join("last-active.json.bad")).unwrap(), unreadable, "kept, not written over");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

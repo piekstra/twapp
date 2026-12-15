@@ -375,8 +375,9 @@ pub enum Commands {
     /// Start a session's agent in the window, resuming its own conversation:
     /// a suspended session, or one closed, archived or unarchived. Prints the
     /// session's message address once it takes messages. Types nothing into
-    /// the session
-    #[command(after_help = "Examples:\n  twapp wake --dir ~/work/ABC-12 --background   Resume it without switching to it, and print its address\n  twapp wake --timeout 0                         Start it and return without waiting\n\nSend the woken session its instructions as a message, not as typed input.")]
+    /// the session. With --last-active, every session a restart of the Mac
+    /// stopped instead
+    #[command(after_help = "Examples:\n  twapp wake --dir ~/work/ABC-12 --background   Resume it without switching to it, and print its address\n  twapp wake --timeout 0                         Start it and return without waiting\n  twapp wake --last-active                       Wake every session the last restart stopped\n  twapp wake --last-active --dry-run             List them and how far waking them is\n\nWith --last-active --dry-run, exit 1 means a session did not start and 2 that some are not awake yet.\n\nSend the woken session its instructions as a message, not as typed input.")]
     Wake {
         /// Wake every session whose agent a restart of the Mac stopped, a few
         /// at a time, in the background
@@ -385,6 +386,9 @@ pub enum Commands {
         /// With --last-active: list them, and how far waking them is, only
         #[arg(long, requires = "last_active")]
         dry_run: bool,
+        /// With --last-active: print them as JSON
+        #[arg(long, requires = "last_active")]
+        json: bool,
         /// Target session directory (default: current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -883,7 +887,7 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Done { summary, undo, dir } => quick::cmd_done(dir.as_deref(), summary.as_deref(), undo),
         Commands::Close { dir } => cmd_close(dir.as_deref()),
         Commands::Suspend { dir, force } => cmd_suspend(dir.as_deref(), force),
-        Commands::Wake { last_active: true, dry_run, .. } => last_active::run_command(dry_run),
+        Commands::Wake { last_active: true, dry_run, json, .. } => last_active::run_command(dry_run, json),
         Commands::Wake { dir, background, timeout, .. } => cmd_wake(dir.as_deref(), background, timeout),
         Commands::Relay { command: RelayCommands::List { json } } => relay::cmd_relay_list(json),
         Commands::Slack { command } => slack::run_command(command, hosted_effort),

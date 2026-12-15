@@ -1457,12 +1457,14 @@ are woken (below); the rest resume only when selected.
   the record's, every agent in it ended with the old host
   (`Record::on_host`). Nothing is compared with the running terminals, so the
   session in view, which starts as soon as the page shows it, is found too. A
-  window that only quit finds the same host and wakes nothing. Sessions an
+  window that only quit finds the same host and wakes nothing, and neither
+  does a boot session or a host the window cannot read. Sessions an
   earlier restart left unwoken within a day stay on the list.
 - **Waking.** `wake_loop` waits `SETTLE` after finding them, then starts
   `AT_ONCE` at a time with `Hub::wake` without selecting them, those with work
   under way first. An agent that has not started within `START_WITHIN`, or
-  that stops again, is marked failed. Each step is written before it is
+  that stops again, is marked failed; it may show no agent for `GONE_FOR`
+  first, and a failed one that turns out to run counts as awake. Each step is written before it is
   taken, so a window that quits midway goes on from there.
 - **Telling.** A session that was mid-turn or had something in the background
   gets one message once it has waited for input for `CALM` with nothing typed.
@@ -1474,7 +1476,14 @@ are woken (below); the rest resume only when selected.
   note (`RestartNote.tsx`); `twapp wake --last-active --dry-run` prints the
   same from the file.
 
-`restart.wake_sessions` sets `auto`, `ask` or `off`; an unknown value asks.
+- **Keeping.** A told session's commands are cleared, and the restart goes
+  from the file once every session is done with and the note is dismissed, or
+  after a day. A file that does not parse, or from a later format
+  (`VERSION`), is kept as `last-active.json.bad`.
+
+`restart.wake_sessions` sets `auto`, `ask` or `off`; a value or a file that
+cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
+step from what the window sees of it.
 
 ## CLI hand-off
 

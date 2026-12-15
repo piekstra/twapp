@@ -1246,14 +1246,19 @@ impl Hub {
     /// Keep the record of running agents for the next restart, after finding
     /// those the last one stopped. Returns whether any were.
     fn record_agents(&self) -> bool {
+        // Until the host is known, the sessions show as stopped whatever the
+        // record says, and taking that in would empty it.
+        if self.daemon_pid.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return false;
+        }
         let found = self.find_stopped();
         let sessions: Vec<(String, bool, SessionStatus)> =
             self.inner.lock().sessions.iter().map(|s| (s.key.clone(), s.main_running(), s.status.clone())).collect();
         let seen = sessions
             .into_iter()
             .map(|(key, running, status)| {
-                let name = read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
-                let seen = super::last_active::seen(&name, running, &status);
+                let name = || read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
+                let seen = super::last_active::seen(name, running, &status);
                 (key, seen)
             })
             .collect();

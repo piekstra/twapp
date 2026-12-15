@@ -27,6 +27,10 @@ const AT_ONCE: usize = 2;
 const START_WITHIN: Duration = Duration::from_secs(180);
 /// How long a woken agent must have waited for input before it is told.
 const CALM: Duration = Duration::from_secs(5);
+/// How long a session must show no agent before that counts as stopped. The
+/// shell comes first and starts slowly on a busy Mac, and a poll under way
+/// while the terminal is made does not see it yet.
+const GONE_FOR: Duration = Duration::from_secs(15);
 /// How long to hold a message for a Claude that does not say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
@@ -61,7 +65,7 @@ struct RestartSession {
 impl LastActive {
     pub fn open() -> Self {
         let path = last_active::path();
-        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::load(&path), ended: HashMap::new() }), path }
+        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::open(&path), ended: HashMap::new() }), path }
     }
 
     /// Change the record and write it if that changed it.
@@ -69,6 +73,7 @@ impl LastActive {
         let mut inner = self.inner.lock();
         let before = inner.record.clone();
         let result = change(&mut inner);
+        inner.record.tidy(chrono::Utc::now());
         if inner.record != before {
             if let Err(e) = last_active::save(&self.path, &inner.record) {
                 log::warn!("writing {}: {}", self.path.display(), e);
@@ -139,14 +144,14 @@ impl LastActive {
 }
 
 /// What a poll's status says about a session's agent.
-pub fn seen(name: &str, running: bool, status: &SessionStatus) -> Seen {
+pub fn seen(name: impl FnOnce() -> String, running: bool, status: &SessionStatus) -> Seen {
     match status.state {
         State::Suspended => Seen::Stopped,
         State::Exited | State::Shell => Seen::Ended,
-        State::Starting if running => Seen::Starting(name.to_string()),
+        State::Starting if running => Seen::Starting(name()),
         State::Starting => Seen::Ended,
         State::Working | State::NeedsApproval | State::YourTurn | State::Errored => Seen::Running(Agent {
-            name: name.to_string(),
+            name: name(),
             since: status.since.clone(),
             mid_turn: matches!(status.state, State::Working | State::NeedsApproval),
             background: status
@@ -164,9 +169,89 @@ pub fn seen(name: &str, running: bool, status: &SessionStatus) -> Seen {
 #[derive(Default)]
 struct Timers {
     starting: HashMap<String, Instant>,
+    gone: HashMap<String, Instant>,
     /// Since when each has waited for input, and been ready for it too.
     waits: HashMap<String, Instant>,
     calm: HashMap<String, Instant>,
+}
+
+/// What the window knows of a session being woken.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    /// `None`: it is not in the window any more.
+    state: Option<State>,
+    /// How long ago this window started it.
+    started: Option<Duration>,
+    /// How long it has shown no agent: only a shell, or no terminal.
+    gone: Option<Duration>,
+    /// How long it has waited for input, with nothing typed.
+    waits: Option<Duration>,
+    /// How long its harness has been ready for that input.
+    ready: Option<Duration>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keep,
+    /// It is still starting and counts towards `AT_ONCE`.
+    Starting,
+    Wake,
+    Woken,
+    Tell,
+    Fail(&'static str),
+    /// The user closed, archived or stopped it meanwhile.
+    Drop,
+}
+
+fn step(outcome: Outcome, has_news: bool, look: Look) -> Step {
+    let Some(state) = look.state else {
+        return if matches!(outcome, Outcome::Told | Outcome::Failed) { Step::Keep } else { Step::Drop };
+    };
+    let stopped = look.gone.is_some_and(|d| d >= GONE_FOR);
+    match outcome {
+        Outcome::Waiting => Step::Wake,
+        Outcome::Starting if stopped => Step::Fail("its agent stopped again"),
+        Outcome::Starting if state == State::Suspended => match look.started {
+            Some(_) => Step::Drop,
+            // The window that was starting it quit.
+            None => Step::Wake,
+        },
+        Outcome::Starting if !matches!(state, State::Starting | State::Shell | State::Exited) => Step::Woken,
+        Outcome::Starting if look.started.is_some_and(|d| d >= START_WITHIN) => Step::Fail("it did not finish starting within 3 minutes"),
+        Outcome::Starting => Step::Starting,
+        Outcome::Woken if !has_news => Step::Keep,
+        Outcome::Woken if stopped => Step::Fail("its agent stopped again"),
+        Outcome::Woken if state == State::Suspended => Step::Drop,
+        Outcome::Woken if look.ready.is_some_and(|d| d >= CALM) || look.waits.is_some_and(|d| d >= READY_WITHIN + CALM) => Step::Tell,
+        // It came up after all, or the user started it.
+        Outcome::Failed if matches!(state, State::Working | State::NeedsApproval | State::YourTurn) => Step::Woken,
+        Outcome::Woken | Outcome::Told | Outcome::Failed => Step::Keep,
+    }
+}
+
+impl Timers {
+    /// How long `holds` has been true of a session.
+    fn held(timers: &mut HashMap<String, Instant>, key: &str, holds: bool) -> Option<Duration> {
+        if !holds {
+            timers.remove(key);
+            return None;
+        }
+        Some(timers.entry(key.to_string()).or_insert_with(Instant::now).elapsed())
+    }
+
+    fn look(&mut self, hub: &Hub, key: &str) -> Look {
+        let waits = hub.waits_for_input(key);
+        let state = hub.agent_state(key);
+        Look {
+            state,
+            gone: Self::held(&mut self.gone, key, matches!(state, Some(State::Shell | State::Exited))),
+            started: self.starting.get(key).map(Instant::elapsed),
+            waits: Self::held(&mut self.waits, key, waits),
+            // A resumed conversation reads as waiting for input before its
+            // harness has drawn the input, and what is typed then is lost.
+            ready: Self::held(&mut self.calm, key, waits && hub.harness_ready(key)),
+        }
+    }
 }
 
 pub fn wake_loop(hub: Arc<Hub>) {
@@ -189,65 +274,40 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
     }
     let mut changed = false;
     let mut starting = 0;
-    for s in &restart.sessions {
-        let state = hub.agent_state(&s.key);
-        match (s.outcome, state) {
-            // Closed or archived meanwhile.
-            (Outcome::Waiting | Outcome::Starting | Outcome::Woken, None) => {
-                last.drop_session(&s.key);
-                changed = true;
+    let mut to_wake = Vec::new();
+    for s in restart.sessions.iter().filter(|s| s.outcome != Outcome::Told) {
+        match step(s.outcome, s.has_news(), timers.look(hub, &s.key)) {
+            Step::Keep => continue,
+            Step::Starting => {
+                starting += 1;
+                timers.starting.entry(s.key.clone()).or_insert_with(Instant::now);
+                continue;
             }
-            (Outcome::Starting, Some(State::Starting)) => {
-                if timers.starting.entry(s.key.clone()).or_insert_with(Instant::now).elapsed() < START_WITHIN {
-                    starting += 1;
-                } else {
-                    last.set(&s.key, Outcome::Failed, Some("it did not finish starting within 3 minutes".into()));
-                    changed = true;
-                }
+            Step::Wake => {
+                to_wake.push(&s.key);
+                continue;
             }
-            (Outcome::Starting, Some(State::Exited | State::Shell | State::Suspended)) | (Outcome::Woken, Some(State::Exited | State::Shell)) if s.outcome == Outcome::Starting || s.has_news() => {
-                last.set(&s.key, Outcome::Failed, Some("its agent stopped again".into()));
-                changed = true;
+            Step::Woken => last.set(&s.key, Outcome::Woken, None),
+            Step::Tell => {
+                // Recorded first, so a window that quits here does not tell
+                // it twice.
+                last.set(&s.key, Outcome::Told, None);
+                hub.send_blocker_update(&s.key, &restart.message(s), true);
             }
-            (Outcome::Starting, Some(_)) => {
-                last.set(&s.key, Outcome::Woken, None);
-                changed = true;
-            }
-            (Outcome::Woken, Some(_)) if s.has_news() => {
-                if !hub.waits_for_input(&s.key) {
-                    timers.calm.remove(&s.key);
-                    timers.waits.remove(&s.key);
-                    continue;
-                }
-                // A resumed conversation reads as waiting for input before
-                // its harness has drawn the input, and what is typed then is
-                // lost.
-                let waits = timers.waits.entry(s.key.clone()).or_insert_with(Instant::now).elapsed();
-                if !hub.harness_ready(&s.key) && waits < READY_WITHIN {
-                    timers.calm.remove(&s.key);
-                } else if timers.calm.entry(s.key.clone()).or_insert_with(Instant::now).elapsed() >= CALM {
-                    // Recorded first, so a window that quits here does not
-                    // tell it twice.
-                    last.set(&s.key, Outcome::Told, None);
-                    hub.send_blocker_update(&s.key, &restart.message(s), true);
-                    changed = true;
-                }
-            }
-            _ => {}
+            Step::Fail(why) => last.set(&s.key, Outcome::Failed, Some(why.into())),
+            Step::Drop => last.drop_session(&s.key),
         }
+        changed = true;
     }
-    for s in restart.sessions.iter().filter(|s| s.outcome == Outcome::Waiting).take(AT_ONCE.saturating_sub(starting)) {
-        if !hub.is_hosted(&s.key) {
-            continue;
-        }
-        last.set(&s.key, Outcome::Starting, None);
-        timers.starting.insert(s.key.clone(), Instant::now());
+    for key in to_wake.into_iter().take(AT_ONCE.saturating_sub(starting)) {
+        last.set(key, Outcome::Starting, None);
+        timers.starting.insert(key.clone(), Instant::now());
         hub.emit_changed();
         // Starting one already running (the session in view starts by itself)
         // does nothing.
-        if let Err(e) = hub.wake(&s.key, false) {
-            log::warn!("waking {} after a restart: {}", s.key, e);
-            last.set(&s.key, Outcome::Failed, Some(e));
+        if let Err(e) = hub.wake(key, false) {
+            log::warn!("waking {} after a restart: {}", key, e);
+            last.set(key, Outcome::Failed, Some(e));
         }
         changed = true;
     }
@@ -270,7 +330,7 @@ mod tests {
         let mut status = SessionStatus::in_state_now(State::Working);
         status.runs = vec![run("shell", true, "running"), run("shell", false, "running"), run("shell", true, "done"), run("monitor", false, "running"), run("program", true, "running")];
         status.background_agents = vec!["Read the docs".into()];
-        let Seen::Running(agent) = seen("Api", true, &status) else { panic!("it runs") };
+        let Seen::Running(agent) = seen(|| "Api".into(), true, &status) else { panic!("it runs") };
         assert!(agent.mid_turn);
         assert_eq!(agent.background, ["Watch (`./watch.sh`)", "Watch (`./watch.sh`)", "Subagent: Read the docs"]);
         for (state, expected) in [
@@ -279,8 +339,44 @@ mod tests {
             (State::Shell, Seen::Ended),
             (State::Starting, Seen::Starting("Api".into())),
         ] {
-            assert_eq!(seen("Api", true, &SessionStatus::in_state_now(state)), expected);
+            assert_eq!(seen(|| "Api".into(), true, &SessionStatus::in_state_now(state)), expected);
         }
-        assert!(matches!(seen("Api", true, &SessionStatus::in_state_now(State::YourTurn)), Seen::Running(a) if !a.mid_turn));
+        assert!(matches!(seen(|| "Api".into(), true, &SessionStatus::in_state_now(State::YourTurn)), Seen::Running(a) if !a.mid_turn));
+    }
+
+    #[test]
+    fn each_step_of_waking_follows_from_what_the_window_sees() {
+        let secs = |n| Some(Duration::from_secs(n));
+        let at = |state| Look { state: Some(state), ..Default::default() };
+        let just = |state| Look { started: secs(1), ..at(state) };
+        for (outcome, news, look, expected) in [
+            (Outcome::Waiting, false, at(State::Suspended), Step::Wake),
+            (Outcome::Waiting, false, at(State::Exited), Step::Wake),
+            (Outcome::Waiting, false, Look::default(), Step::Drop),
+            (Outcome::Starting, false, just(State::Starting), Step::Starting),
+            (Outcome::Starting, false, Look { started: Some(START_WITHIN), ..at(State::Starting) }, Step::Fail("it did not finish starting within 3 minutes")),
+            (Outcome::Starting, false, just(State::Exited), Step::Starting),
+            (Outcome::Starting, false, Look { gone: secs(2), ..at(State::Shell) }, Step::Starting),
+            (Outcome::Starting, false, Look { gone: Some(GONE_FOR), ..just(State::Shell) }, Step::Fail("its agent stopped again")),
+            (Outcome::Woken, true, Look { gone: secs(2), ..at(State::Shell) }, Step::Keep),
+            (Outcome::Starting, false, just(State::Suspended), Step::Drop),
+            (Outcome::Starting, false, at(State::Suspended), Step::Wake),
+            (Outcome::Starting, false, just(State::YourTurn), Step::Woken),
+            (Outcome::Starting, false, just(State::NeedsApproval), Step::Woken),
+            (Outcome::Woken, false, Look { ready: secs(60), ..at(State::YourTurn) }, Step::Keep),
+            (Outcome::Woken, true, Look { waits: secs(10), ..at(State::YourTurn) }, Step::Keep),
+            (Outcome::Woken, true, Look { waits: secs(10), ready: secs(1), ..at(State::YourTurn) }, Step::Keep),
+            (Outcome::Woken, true, Look { waits: secs(10), ready: Some(CALM), ..at(State::YourTurn) }, Step::Tell),
+            (Outcome::Woken, true, Look { waits: secs(90), ..at(State::YourTurn) }, Step::Tell),
+            (Outcome::Woken, true, at(State::NeedsApproval), Step::Keep),
+            (Outcome::Woken, true, Look { gone: Some(GONE_FOR), ..at(State::Exited) }, Step::Fail("its agent stopped again")),
+            (Outcome::Woken, true, at(State::Suspended), Step::Drop),
+            (Outcome::Told, true, Look { ready: secs(60), ..at(State::YourTurn) }, Step::Keep),
+            (Outcome::Failed, true, Look::default(), Step::Keep),
+            (Outcome::Failed, true, at(State::Shell), Step::Keep),
+            (Outcome::Failed, true, at(State::YourTurn), Step::Woken),
+        ] {
+            assert_eq!(step(outcome, news, look), expected, "{:?} {} {:?}", outcome, news, look);
+        }
     }
 }

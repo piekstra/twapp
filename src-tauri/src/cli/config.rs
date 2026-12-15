@@ -211,21 +211,31 @@ pub enum WakeAfterRestart {
 }
 
 /// `restart.wake_sessions` from `config.yaml`: `auto` (the default), `ask` or
-/// `off`.
+/// `off`. A setting that cannot be read asks, since the user may have meant
+/// `off`, and is logged once.
 pub fn get_wake_after_restart() -> WakeAfterRestart {
-    std::fs::read_to_string(config_file()).map_or(WakeAfterRestart::Auto, |c| wake_after_restart_in(&c))
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let set = match std::fs::read_to_string(config_file()) {
+        Ok(content) => wake_after_restart_in(&content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WakeAfterRestart::Auto),
+        Err(e) => Err(e.to_string()),
+    };
+    set.unwrap_or_else(|e| {
+        WARNED.call_once(|| log::warn!("restart.wake_sessions in config.yaml: {}; asking before waking sessions", e));
+        WakeAfterRestart::Ask
+    })
 }
 
-fn wake_after_restart_in(content: &str) -> WakeAfterRestart {
-    let value = serde_yaml::from_str::<serde_yaml::Value>(content).ok().and_then(|y| y.get("restart")?.get("wake_sessions").cloned());
-    match value {
-        None | Some(serde_yaml::Value::Bool(true)) => WakeAfterRestart::Auto,
-        Some(serde_yaml::Value::Bool(false)) => WakeAfterRestart::Off,
-        Some(v) => match v.as_str().map(str::trim) {
-            Some("auto") => WakeAfterRestart::Auto,
-            Some("off") => WakeAfterRestart::Off,
-            // A value it does not know starts nothing by itself.
-            _ => WakeAfterRestart::Ask,
+fn wake_after_restart_in(content: &str) -> Result<WakeAfterRestart, String> {
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(content).map_err(|e| e.to_string())?;
+    match yaml.get("restart").and_then(|r| r.get("wake_sessions")) {
+        None | Some(serde_yaml::Value::Null | serde_yaml::Value::Bool(true)) => Ok(WakeAfterRestart::Auto),
+        Some(serde_yaml::Value::Bool(false)) => Ok(WakeAfterRestart::Off),
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("auto") => Ok(WakeAfterRestart::Auto),
+            Some("ask") => Ok(WakeAfterRestart::Ask),
+            Some("off") => Ok(WakeAfterRestart::Off),
+            _ => Err(format!("{:?} is not auto, ask or off", v)),
         },
     }
 }
@@ -649,14 +659,16 @@ mod agent_provider_tests {
     #[test]
     fn waking_after_a_restart_is_automatic_unless_set() {
         for (yaml, expected) in [
-            ("theme: dark", WakeAfterRestart::Auto),
-            ("restart:\n  wake_sessions: auto", WakeAfterRestart::Auto),
-            ("restart:\n  wake_sessions: ask", WakeAfterRestart::Ask),
-            ("restart:\n  wake_sessions: off", WakeAfterRestart::Off),
-            ("restart:\n  wake_sessions: false", WakeAfterRestart::Off),
-            ("restart:\n  wake_sessions: sometimes", WakeAfterRestart::Ask),
+            ("theme: dark", Some(WakeAfterRestart::Auto)),
+            ("", Some(WakeAfterRestart::Auto)),
+            ("restart:\n  wake_sessions: auto", Some(WakeAfterRestart::Auto)),
+            ("restart:\n  wake_sessions: ask", Some(WakeAfterRestart::Ask)),
+            ("restart:\n  wake_sessions: Off", Some(WakeAfterRestart::Off)),
+            ("restart:\n  wake_sessions: false", Some(WakeAfterRestart::Off)),
+            ("restart:\n  wake_sessions: sometimes", None),
+            ("restart: [", None),
         ] {
-            assert_eq!(wake_after_restart_in(yaml), expected, "{}", yaml);
+            assert_eq!(wake_after_restart_in(yaml).ok(), expected, "{}", yaml);
         }
     }
 
