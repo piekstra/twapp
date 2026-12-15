@@ -636,7 +636,7 @@ impl HubSession {
             blockers: super::blockers::open_blockers(Path::new(&self.key)),
             asks: crate::cli::asks::open_asks(Path::new(&self.key)),
             yaks: crate::cli::yaks::load(Path::new(&self.key)),
-            pulls: crate::cli::pulls::visible(Path::new(&self.key)),
+            pulls: crate::cli::pulls::brief(Path::new(&self.key)),
             pull_marker: crate::cli::pulls::marker_of(Path::new(&self.key)),
             ticket_history: crate::cli::ticket_history::earlier(
                 Path::new(&self.key),
@@ -710,6 +710,7 @@ impl HubInner {
     fn take_session(&mut self, key: &str) -> Option<Vec<u64>> {
         let at = self.sessions.iter().position(|s| s.key == key)?;
         let session = self.sessions.remove(at);
+        crate::cli::pulls::forget(Path::new(key));
         let ptys: Vec<u64> = session.tabs.iter().filter_map(|t| t.pty).collect();
         for p in &ptys {
             self.pty_index.remove(p);
@@ -2127,6 +2128,7 @@ impl Hub {
                 inner.pty_index.remove(p);
             }
             inner.sessions.retain(|s| s.key != key);
+            crate::cli::pulls::forget(Path::new(key));
             if inner.selected.as_deref() == Some(key) {
                 inner.selected = inner.sessions.first().map(|s| s.key.clone());
             }
@@ -3410,6 +3412,15 @@ pub async fn hub_pulls_refresh(key: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The descriptions of the session's pull requests, by URL. The snapshot
+/// leaves them out.
+#[tauri::command]
+pub async fn hub_pull_bodies(key: String) -> Result<std::collections::BTreeMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::cli::pulls::bodies(Path::new(&key)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Stop showing one of the session's pull requests.
