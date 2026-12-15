@@ -71,7 +71,8 @@ pub struct AskDay {
 
 impl DayFacts {
     pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty() && self.wrapped_up.is_empty() && self.blockers.iter().all(|b| !b.changed_today())
+        // How a program ended is a detail of a day's work, not work by itself.
+        self.sessions.iter().all(SessionDay::only_programs) && self.wrapped_up.is_empty() && self.blockers.iter().all(|b| !b.changed_today())
     }
 }
 
@@ -103,6 +104,12 @@ pub struct SessionDay {
     /// How the programs its agent ran ended that day, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<ProgramDay>,
+}
+
+impl SessionDay {
+    fn only_programs(&self) -> bool {
+        !self.programs.is_empty() && self.headlines.is_empty() && self.prompts.is_empty() && self.replies.is_empty() && self.notes.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -296,7 +303,12 @@ pub fn gather(day: NaiveDate, inputs: &Inputs) -> DayFacts {
     for p in super::read_programs(inputs.root, day) {
         entry(&p.key, &p.session, &mut sessions);
         let programs = &mut sessions.get_mut(&p.key).expect("inserted").programs;
-        programs.push(ProgramDay { app: p.app, title: p.title, outcome: p.outcome, msg: p.msg });
+        programs.push(ProgramDay {
+            app: p.app,
+            title: truncate_chars(p.title.trim(), PROMPT_CHARS),
+            outcome: p.outcome,
+            msg: p.msg.map(|m| truncate_chars(m.trim(), PROMPT_CHARS)),
+        });
         if programs.len() > MAX_PROGRAMS {
             programs.remove(0);
         }
@@ -560,16 +572,20 @@ mod tests {
         old.resolved_at = Some(at(11, 9));
         std::fs::write(dir.join(crate::cli::blockers::FILE_NAME), serde_json::to_string(&vec![open, done, old]).unwrap()).unwrap();
 
-        for (run, key, at) in [("r1", key.as_str(), at(22, 13)), ("r2", "/s/gone", at(22, 14)), ("r3", key.as_str(), at(23, 9))] {
+        for (run, key, at) in [("r1", key.as_str(), at(22, 13)), ("r2", "/s/gone", at(22, 14)), ("r3", key.as_str(), at(23, 9)), ("r4", "/s/gone", at(25, 9))] {
             super::super::record_program(&root, &super::super::ProgramRun {
                 run: run.into(), at, key: key.into(), session: "Closed since".into(), app: "shipit".into(),
-                title: format!("release {run}"), outcome: "done".into(), msg: None,
+                title: format!("release {run}"), outcome: "done".into(), msg: Some("m".repeat(1000)),
             }).unwrap();
         }
 
         let sources = [Source { key: dir.to_string_lossy().to_string(), dir: dir.clone(), data, retired: None }];
         let efforts = HashMap::from([(key.clone(), "Reporting".to_string())]);
         let facts = gather(day, &Inputs { root: &root, sources: &sources, efforts: &efforts, transcripts: &roots });
+        assert!(!facts.is_empty());
+        let next = gather("2026-09-25".parse().unwrap(), &Inputs { root: &root, sources: &[], efforts: &efforts, transcripts: &roots });
+        assert_eq!((next.sessions.len(), next.is_empty()), (1, true), "a day with nothing but programs is no work day");
+        assert!(next.sessions[0].programs[0].msg.as_ref().unwrap().chars().count() <= PROMPT_CHARS + 1);
         assert_eq!(facts.sessions.len(), 2);
         let s = &facts.sessions[0];
         let titles = |s: &SessionDay| s.programs.iter().map(|p| p.title.clone()).collect::<Vec<_>>();

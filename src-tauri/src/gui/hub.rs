@@ -2552,8 +2552,8 @@ impl Hub {
                 let transitioned = status.state != w.before;
                 if status != session.status {
                     changed.push(session.key.clone());
-                    programs.extend(status.runs.iter().filter_map(|r| crate::journal::ProgramRun::of(&session.key, r)));
                 }
+                programs.extend(status.runs.iter().filter_map(|r| crate::journal::ProgramRun::of(&session.key, r)));
                 session.status = status;
                 if context_check.map(|c| c.1) != session.context_check.map(|c| c.1) {
                     context_changed = true;
@@ -2610,16 +2610,19 @@ impl Hub {
         self.update_badge();
     }
 
-    /// Keep how programs ended for the journal, each once.
+    /// Keep how programs ended for the journal, each once. One that could not
+    /// be written is tried again on the next poll, while its feed is there.
     fn record_programs(&self, programs: Vec<crate::journal::ProgramRun>) {
-        let mut recorded = self.recorded.lock();
         for mut p in programs {
-            if !recorded.insert(p.run.clone()) {
+            if self.recorded.lock().contains(&p.run) {
                 continue;
             }
             p.session = read_session(Path::new(&p.key)).map(|d| d.name).unwrap_or_default();
-            if let Err(e) = crate::journal::record_program(&crate::journal::default_root(), &p) {
-                log::warn!("journal a program's end: {}", e);
+            match crate::journal::record_program(&crate::journal::default_root(), &p) {
+                Ok(_) => {
+                    self.recorded.lock().insert(p.run);
+                }
+                Err(e) => log::warn!("journal a program's end: {}", e),
             }
         }
     }
