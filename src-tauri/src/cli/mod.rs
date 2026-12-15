@@ -16,6 +16,7 @@ pub mod models;
 pub mod migration;
 pub mod notes;
 pub mod permissions;
+mod progress;
 pub mod pulls;
 pub mod quick;
 pub mod relay;
@@ -171,6 +172,21 @@ pub enum Commands {
         /// The session asking (default: the current directory)
         #[arg(long)]
         dir: Option<String>,
+    },
+    /// Run a command and show how far it is in the window, read from what it prints
+    #[command(after_help = "Progress is read from lines such as \"8,500 of 22,303\", \"[3/12]\" or \"42%\". Output passes through unchanged, and the command's exit code is kept.\n\nExamples:\n  twapp progress \"Backfill orders\" -- ./backfill --all\n  twapp progress \"Load rows\" --total 5000 --match 'processed=(\\d+)' -- python load.py\n  twapp progress \"Migrate\" -- sh -c './export && ./import'")]
+    Progress {
+        /// What the command does, as the user should see it
+        title: String,
+        /// A regular expression for the lines that say how far it is: groups named done, total or percent, or one group, the number done
+        #[arg(long = "match", value_name = "REGEX")]
+        pattern: Option<String>,
+        /// How many there are in all, when the output does not say
+        #[arg(long)]
+        total: Option<i64>,
+        /// The command and its arguments, after --
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
     /// Tell the sessions waiting on a pull request, ticket or repository what happened to it
     Report {
@@ -869,6 +885,12 @@ pub fn run(cmd: Commands) -> i32 {
             PrCommands::Remove { url, dir } => pulls::cmd_remove(&url, dir.as_deref()),
             PrCommands::Marker { trailer, dir } => pulls::cmd_marker(trailer, dir.as_deref()),
         },
+        Commands::Progress { title, pattern, total, command } => {
+            return progress::cmd_progress(&title, pattern.as_deref(), total, &command).unwrap_or_else(|e| {
+                eprintln!("twapp progress: {}", e);
+                127
+            });
+        }
         Commands::Report { text, on, dir } => who::cmd_report(&text, &on, dir.as_deref()),
         Commands::Who { refs, all, json, dir } => who::cmd_who(&refs, all, dir.as_deref(), json),
         Commands::Yaks { json, dir, all, days } => {

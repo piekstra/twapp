@@ -291,6 +291,12 @@ under 10 seconds. When several runs tie to one command (`a && b`), the latest
 started shows on it and the others are listed on their own. A run whose
 `parent` names another run in the directory shows under that run.
 
+A command that writes no feed gets one from `twapp progress "<title>" -- <command>`
+(`cli/progress.rs`): it passes the command's output through unchanged, reads
+how far it is from lines such as `8,500 of 22,303` (or `--match`), and exits
+with the command's code. It forwards SIGTERM, SIGINT and SIGHUP to the command.
+The session context and the twapp skill tell agents to use it for long work.
+
 A run's condition comes from the crate (`Feed::condition` for
 `Here::this_host`): running, ended, lost (no end and no process), or unknown
 (written in another boot session or pid namespace, as every unfinished run
