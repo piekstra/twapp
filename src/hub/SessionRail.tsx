@@ -4,6 +4,7 @@ import { getDarkModeAccentColor } from "../color";
 import { dropTarget, groupsOf, hiddenFromList, laneRows, leavesGroup, type Drop, type ListRow } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
+import { feedWaitSummary, feedWaits } from "./feedWaits";
 import { keptOpenBy } from "./quickTask";
 
 export function StateDot({ session }: { session: SessionView }) {
@@ -204,6 +205,7 @@ export default function SessionRail({
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
     const blocked = blockedLabel(s, now);
+    const waits = feedWaitSummary(feedWaits(s));
     const shortcut = shortcutIndex.get(s.key);
     const keptBy = keptOpenBy(s);
     return (
@@ -261,6 +263,7 @@ export default function SessionRail({
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
           </div>
           {blocked && <div className="rail-blocked">{blocked}</div>}
+          {waits && <div className="rail-waiting rail-asks decision">{waits}</div>}
           {(s.asks?.length ?? 0) > 0 && (
             <div className={`rail-waiting rail-asks${s.asks!.some((a) => a.kind === "decision" || a.kind === "approval") ? " decision" : ""}`}>{askSummary(s.asks!)}</div>
           )}

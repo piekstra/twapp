@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { isImageFile } from "../utils/file";
 import Linkify, { ExternalLink } from "./Linkify";
 import { RUN_IN_SHELL_EVENT, copyText, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { FeedLink } from "./RunPill";
+import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
 /** Opens a file in the preview overlay, from the session's directory. */
@@ -202,9 +204,56 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
   );
 }
 
-/** Open asks grouped by kind, decisions first, oldest first within a kind. */
-export default function AskList({ items, now, showSession, onSelect, onPreview, folded = [] }: {
+/** What a program waits on the user for. Its command is copied or typed into a
+ * shell, never run by the window. */
+function WaitRow({ wait, session, showSession, onSelect }: { wait: FeedWait; session: SessionView; showSession?: boolean; onSelect?: (key: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="ask-row ask-wait">
+      <div className="ask-top">
+        <span className="ask-title">{wait.label}</span>
+      </div>
+      {wait.msg && <div className="ask-context">{wait.msg}</div>}
+      <div className="ask-meta">
+        <span className="ask-after">Asked by {wait.program}{wait.title ? `: ${wait.title}` : ""}</span>
+        {showSession && (
+          <button className="link-button" onClick={() => onSelect?.(session.key)} title="Go to the session">{session.name}</button>
+        )}
+      </div>
+      {wait.url && <div className="ask-meta"><FeedLink url={wait.url} label="Open" /></div>}
+      {wait.command && (
+        <div className="ask-command">
+          <code>{wait.command}</code>
+          <button
+            type="button"
+            className="button ghost small"
+            aria-label={`Copy command: ${wait.label}`}
+            onClick={() => copyText(wait.command!).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(console.error)}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+          <span className="sr-only" role="status">{copied ? "Copied" : ""}</span>
+          {session.tabs.length > 0 && (
+            <button
+              type="button"
+              className="button ghost small"
+              onClick={() => window.dispatchEvent(new CustomEvent(RUN_IN_SHELL_EVENT, { detail: { key: session.key, command: wait.command } }))}
+              title="Open a shell tab in the session with this command typed in, for you to check and run with Enter"
+            >
+              Run in a shell tab
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Programs waiting on the user first, then open asks grouped by kind, decisions first, oldest first within a kind. */
+export default function AskList({ items, waits = [], now, showSession, onSelect, onPreview, folded = [] }: {
   items: Item[];
+  /** What programs the agent runs wait on the user for. */
+  waits?: { wait: FeedWait; session: SessionView }[];
   now: number;
   showSession?: boolean;
   onSelect?: (key: string) => void;
@@ -216,6 +265,16 @@ export default function AskList({ items, now, showSession, onSelect, onPreview, 
   const [open, setOpen] = useState<Partial<Record<AskKind, boolean>>>({});
   return (
     <div className="ask-list">
+      {waits.length > 0 && (
+        <div className="ask-group">
+          <div className="ask-group-head static" title="Programs the agent runs that wait on you. Each leaves the list when its program moves on">
+            Waiting programs<span className="count">{waits.length}</span>
+          </div>
+          {waits.map(({ wait, session }) => (
+            <WaitRow key={`${session.key}:${wait.key}`} wait={wait} session={session} showSession={showSession} onSelect={onSelect} />
+          ))}
+        </div>
+      )}
       {GROUPS.map((g) => {
         const rows = items.filter((i) => i.ask.kind === g.kind).sort((a, b) => a.ask.created_at.localeCompare(b.ask.created_at));
         if (rows.length === 0) return null;
