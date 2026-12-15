@@ -318,11 +318,11 @@ Reply in the message's thread to answer a decision (a number picks that option; 
 **Permission dialogs.** With `permission_dialogs: true`, a Claude Code permission dialog that waits more than about 20 seconds in a session is asked in Slack as well. The dialog stays in the session, and the first answer counts. It covers Bash commands and web fetches. File edits stay in the session, since asking would post the file's contents, and so do connector (MCP) tools. `twapp slack status` shows whether it is on for each route; only `true` turns it on. twapp adds a `PermissionRequest` hook to the sessions it launches and leaves your Claude settings alone, so a running session takes it up when it is next started.
 
 Every call goes through `slck --profile <profile>` (3.2.93 or later; 3.2.94 for buttons; 3.2.95 for pictures on the card), so tokens stay in slck's keychain entries. Only items raised after a route first appears are posted. A failing route is retried on a growing wait, up to 30 minutes, and shows as **failing** in the panel. A route stops, shown as **stopped**, until `twapp slack resume` or a change to the route, when:
-- a call hangs, since it may be waiting on a keychain prompt;
+- a call hangs, since it may be waiting on a keychain prompt (the route starts again by itself once another route on the same profile works);
 - a send may have posted without confirming it;
 - a credential, channel or permission error comes three times in a row.
 
-Other routes carry on. `twapp slack status [--json]` shows each route, its state, whether its cards carry buttons (and why not), its posts and its last error.
+The window shows a note with **Try again** while a route is stopped. Other routes carry on. `twapp slack status [--json]` shows each route, its state, whether its cards carry buttons (and why not), its posts and its last error.
 
 ### Files
 

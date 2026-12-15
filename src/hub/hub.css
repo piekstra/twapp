@@ -3471,6 +3471,13 @@ kbd {
   color: var(--state-error);
 }
 
+.slack-note-why {
+  margin: 2px 0 1px;
+  font-weight: 400;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
 .restart-note-list {
   list-style: none;
   margin: 8px 0 2px;

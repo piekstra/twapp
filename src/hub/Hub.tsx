@@ -19,6 +19,7 @@ import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
 import RestartNote from "./RestartNote";
+import SlackNote, { stoppedRoutes } from "./SlackNote";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
@@ -804,6 +805,7 @@ export default function Hub() {
     setOverview((v) => !v || !current);
   };
   const needingCount = sessions.filter((s) => s.attention).length;
+  const slackStopped = stoppedRoutes(hub.sessions);
   const split = layout.mode === "split";
   const sidebarSide: "left" | "right" = layout.mode === "left" ? "left" : "right";
 
@@ -975,9 +977,10 @@ export default function Hub() {
       {!split && sidebarSide === "left" && (layout.sidebarThin ? thin("left", "sidebar", toggleSidebar) : sidebar(false))}
 
       <main className="hub-main">
-        {(restartError || opening || hub.restart) && (
+        {(restartError || opening || hub.restart || slackStopped.length > 0) && (
           <div className="window-banners">
             {hub.restart && <RestartNote restart={hub.restart} onSelect={hub.select} />}
+            {slackStopped.map((r) => <SlackNote key={`${r.route} ${r.error}`} route={r} />)}
             {restartError && (
               <div className="opening-banner error" role="alert">
                 Could not restart the window: {restartError}

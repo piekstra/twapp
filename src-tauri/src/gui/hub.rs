@@ -514,10 +514,10 @@ fn draft_after(draft: bool, data: &[u8]) -> bool {
 }
 
 /// Whether a message submitted now starts the session's next turn: its turn
-/// ended, even while agents it started in the background still work (the
-/// state then says how many, which it does not during a turn).
+/// ended, even while agents or commands it left in the background still run
+/// (the state then says how many, which it does not during a turn).
 fn takes_messages(status: &crate::status::SessionStatus) -> bool {
-    status.state == State::YourTurn || (status.state == State::Working && status.detail.is_some() && !status.background_agents.is_empty())
+    status.state == State::YourTurn || (status.state == State::Working && status.detail.is_some())
 }
 
 impl HubSession {
@@ -3161,6 +3161,12 @@ pub async fn hub_restart_wake() -> Result<bool, String> {
     require_hub()?.wake_last_active()
 }
 
+/// Start a stopped Slack route's calls again, as `twapp slack resume` does.
+#[tauri::command]
+pub fn hub_slack_resume(route: String) -> Result<(), String> {
+    crate::cli::slack::request_resume(&[route])
+}
+
 /// Close the window's note about the last restart.
 #[tauri::command]
 pub fn hub_restart_dismiss() -> Result<(), String> {
@@ -3834,10 +3840,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_whose_background_agents_work_takes_messages_between_turns() {
+    fn a_session_whose_background_work_runs_takes_messages_between_turns() {
         let status = |state, detail: Option<&str>, agents: &[&str]| SessionStatus { detail: detail.map(Into::into), background_agents: agents.iter().map(|a| a.to_string()).collect(), ..SessionStatus::in_state_now(state) };
         assert!(takes_messages(&status(State::YourTurn, None, &[])));
         assert!(takes_messages(&status(State::Working, Some("1 background agent running"), &["Draw"])));
+        assert!(takes_messages(&status(State::Working, Some("1 background command running"), &[])));
         assert!(!takes_messages(&status(State::Working, None, &["Draw"])), "mid-turn");
         assert!(!takes_messages(&status(State::NeedsApproval, Some("Bash"), &["Draw"])));
     }

@@ -153,7 +153,9 @@ Signals, in priority order per harness:
 
 - **Claude Code**
   - `~/.claude/sessions/<pid>.json`, matched to the harness process under the
-    PTY: `status` is `busy`, `idle` or `waiting`, and `waitingFor` says why.
+    PTY: `status` is `busy`, `idle`, `shell` or `waiting`, and `waitingFor`
+    says why. `shell` is no turn, but a command running: one the agent left
+    in the background, or the user's own `!` command.
     Files left behind by crashed sessions are ignored unless their pid is alive
     and descends from the session's shell. Its `waiting` comes first; a
     blocked OSC 7501 record (below) comes before its `busy` and `idle`,
@@ -167,7 +169,10 @@ Signals, in priority order per harness:
     finished turn and its transcript changed in the last 30 minutes. A
     session whose turn ended while its agents still run stays `working`,
     because Claude resumes on its own when they report back; the agents'
-    descriptions show in the details and go to the summarizer.
+    descriptions show in the details and go to the summarizer. So does one
+    whose background commands still run (`shell`). In both cases the state
+    says how many run, which it never does during a turn, and that is how
+    the window knows the session takes an answer now (`takes_messages`).
   - Runs (`status/runs.rs`): the commands the agent runs with its Bash tool
     and the monitors it starts, read from the transcript a few lines at a
     time (the first reading takes its last 4 MiB, later ones only what was
@@ -873,7 +878,15 @@ in `config.yaml` sets at least one route.
   - **Retry:** anything else (the network, rate limits), on a wait from
     one minute, doubling, at most 30 minutes.
 
-  A stop holds only its own route. `SessionView.slack` carries the route's
+  A route stopped by a call past the limit starts again by itself once a
+  later call by another route on the same profile works (`restart_hung`):
+  both read the same keychain entry, so no prompt holds it. It waits as
+  after any failure, longer each time. A send that may have posted, a
+  keychain error, and a route alone on its profile stay stopped.
+
+  A stop holds only its own route. The window shows a note while a route
+  that any of its sessions uses is stopped, with Try again (`hub_slack_resume`,
+  the same as `twapp slack resume`). `SessionView.slack` carries the route's
   name, label, state (`ok`, `failing`, `stopped`, `none`) and last error,
   which the panel shows as a badge and `twapp status` prints. `twapp slack
   resume [--route]` leaves its request in `resume.json`, which the window

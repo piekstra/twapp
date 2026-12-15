@@ -494,6 +494,7 @@ export const hubApi = {
   reorder: (keys: string[]) => invoke("hub_reorder", { keys }),
   restartWake: () => invoke<boolean>("hub_restart_wake"),
   restartDismiss: () => invoke("hub_restart_dismiss"),
+  slackResume: (route: string) => invoke("hub_slack_resume", { route }),
   setLane: (key: string, lane: Lane) => invoke("hub_set_lane", { key, lane }),
   dismissName: (key: string, name: string) => invoke("hub_dismiss_name", { key, name }),
   dismissTicket: (key: string, ticket: string) => invoke("hub_dismiss_ticket", { key, ticket }),
