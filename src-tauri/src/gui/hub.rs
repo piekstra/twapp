@@ -233,6 +233,8 @@ pub struct HubSnapshot {
     pub host_error: Option<String>,
     /// Quick tasks archived once done, newest first.
     pub completed: Vec<CompletedTask>,
+    /// The last restart that stopped agents, until the user closes the note.
+    pub restart: Option<super::last_active::RestartView>,
 }
 
 #[derive(Serialize, Clone)]
@@ -483,6 +485,37 @@ struct HubSession {
     /// The Slack route its decisions and actions go to, while
     /// `slack_asks` routes are set.
     slack: Option<crate::cli::slack::RouteShown>,
+}
+
+/// Whether text may sit in the main tab's input after `data`, which the page
+/// terminal sent. The terminal answers the harness on its own (it gained or
+/// lost focus, where the cursor is, what it supports, the mouse), and that is
+/// not typing: taken for it, looking at a session would hold back every
+/// message the window has for it until the user next pressed Enter there.
+fn draft_after(draft: bool, data: &[u8]) -> bool {
+    static REPORTS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(concat!(
+            r"(?s-u)\x1b\[[IO]",                             // focus
+            r"|\x1b\[[?>=]?[0-9;:]*(?:\$y|[cnRtx])|\x1b\[\?[0-9]*u", // cursor, device, mode, size, keyboard
+            r"|\x1b\[<[0-9;]*[Mm]|\x1b\[M...",              // mouse
+            r"|\x1b[\]P_^].*?(?:\x07|\x1b\\)",              // colors, versions
+        ))
+        .expect("a fixed pattern")
+    });
+    let typed = REPORTS.replace_all(data, &b""[..]);
+    match typed.iter().rposition(|b| matches!(b, b'\r' | 0x03)) {
+        _ if typed.is_empty() => draft,
+        // Pasted lines end in \r too, and Option-Enter starts a new line.
+        Some(at) if !typed.starts_with(b"\x1b[200~") && !(at > 0 && typed[at - 1] == 0x1b) => typed[at + 1..].iter().any(|b| !b.is_ascii_control()),
+        _ => true,
+    }
+}
+
+/// Whether a message submitted now starts the session's next turn: its turn
+/// ended, even while agents it started in the background still work (the
+/// state then says how many, which it does not during a turn).
+fn takes_messages(status: &crate::status::SessionStatus) -> bool {
+    status.state == State::YourTurn || (status.state == State::Working && status.detail.is_some() && !status.background_agents.is_empty())
 }
 
 impl HubSession {
@@ -837,6 +870,8 @@ pub struct Hub {
     /// running; kept here so a view that closes mid-measurement loses nothing.
     disk: Mutex<HashMap<String, super::disk::SessionDisk>>,
     disk_running: std::sync::atomic::AtomicBool,
+    /// The agents running now, kept for the next restart.
+    pub(super) last_active: super::last_active::LastActive,
 }
 
 impl Hub {
@@ -868,6 +903,7 @@ impl Hub {
             summarizer,
             disk: Mutex::new(HashMap::new()),
             disk_running: std::sync::atomic::AtomicBool::new(false),
+            last_active: super::last_active::LastActive::open(),
         });
         let _ = HUB.set(Arc::clone(&hub));
 
@@ -900,6 +936,8 @@ impl Hub {
         std::thread::spawn(move || poller.poll_loop());
         let listener = Arc::clone(&hub);
         std::thread::spawn(move || listener.socket_loop());
+        let waker = Arc::clone(&hub);
+        std::thread::spawn(move || super::last_active::wake_loop(waker));
         let checker = Arc::clone(&hub);
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
@@ -1133,12 +1171,14 @@ impl Hub {
     }
 
     pub fn snapshot(&self) -> HubSnapshot {
+        let restart = self.last_active.view();
         let inner = self.inner.lock();
         HubSnapshot {
             sessions: inner.sessions.iter().map(|s| s.view()).collect(),
             selected: inner.selected.clone(),
             host_error: inner.host_error.clone(),
             completed: inner.completed.clone(),
+            restart,
         }
     }
 
@@ -1184,15 +1224,15 @@ impl Hub {
 
     /// Running sessions the window may send a blocker's update to without
     /// cutting into work or into the user's typing: the main tab runs, the
-    /// turn has ended, no draft sits in the input, the session is not the one
-    /// in view, and it is not parked.
+    /// turn has ended (`takes_messages`), no draft sits in the input, the
+    /// session is not the one in view, and it is not parked.
     pub fn idle_out_of_view(&self) -> Vec<String> {
         let inner = self.inner.lock();
         inner
             .sessions
             .iter()
             .filter(|s| inner.selected.as_deref() != Some(s.key.as_str()))
-            .filter(|s| s.status.state == State::YourTurn && s.main_running() && !s.draft)
+            .filter(|s| takes_messages(&s.status) && s.main_running() && !s.draft)
             .filter(|s| s.lane.lane != Lane::Parked)
             .map(|s| s.key.clone())
             .collect()
@@ -1223,6 +1263,63 @@ impl Hub {
         }
     }
 
+    /// The state of a hosted session's agent; `None` when it is not in the
+    /// window.
+    pub(super) fn agent_state(&self, key: &str) -> Option<State> {
+        self.inner.lock().session(key).map(|s| if s.tabs[0].spawning { State::Starting } else { s.status.state })
+    }
+
+    /// Whether a session's harness is up as far as it says: a Claude listens
+    /// for messages from other sessions once its input is ready. Other
+    /// harnesses say nothing, so they count as ready.
+    pub(super) fn harness_ready(&self, key: &str) -> bool {
+        let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
+        let pid = self.inner.lock().session(key).and_then(|s| s.status.harness_pid);
+        provider != AgentProvider::Claude || pid.is_some_and(|pid| crate::cli::who::claude_socket(pid).exists())
+    }
+
+    /// Keep the record of running agents for the next restart, after finding
+    /// those the last one stopped. Returns whether any were.
+    fn record_agents(&self) -> bool {
+        // Until the host is known, the sessions show as stopped whatever the
+        // record says, and taking that in would empty it.
+        if self.daemon_pid.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return false;
+        }
+        let found = self.find_stopped();
+        let sessions: Vec<(String, bool, SessionStatus)> =
+            self.inner.lock().sessions.iter().map(|s| (s.key.clone(), s.main_running(), s.status.clone())).collect();
+        let seen = sessions
+            .into_iter()
+            .map(|(key, running, status)| {
+                let name = || read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
+                let seen = super::last_active::seen(name, running, &status);
+                (key, seen)
+            })
+            .collect();
+        self.last_active.observe(seen);
+        found
+    }
+
+    /// Compare the terminal host with the one the recorded agents ran under.
+    fn find_stopped(&self) -> bool {
+        // A host that does not say which it is says nothing about them.
+        match self.daemon_pid.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => false,
+            pid => self.last_active.on_host(pid),
+        }
+    }
+
+    /// Wake what the last restart stopped, now (`twapp wake --last-active`,
+    /// the note's button). False when there is nothing to wake.
+    pub fn wake_last_active(&self) -> Result<bool, String> {
+        self.ptyd()?;
+        self.find_stopped();
+        let started = self.last_active.start();
+        self.emit_changed();
+        Ok(started)
+    }
+
     /// Whether a session's agent waits for input with nothing typed in it, so
     /// a message submitted now starts its next turn. Unlike
     /// `idle_out_of_view`, the session in view and parked ones count: an
@@ -1232,7 +1329,7 @@ impl Hub {
             .lock()
             .sessions
             .iter()
-            .any(|s| s.key == key && s.status.state == State::YourTurn && s.main_running() && !s.draft)
+            .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
     /// Paste a blocker's update into its session's main tab, as the panel's
@@ -1489,6 +1586,7 @@ impl Hub {
             let kind = launch_kind(spawn.command.as_deref());
             if let Some(session) = self.inner.lock().session(key) {
                 session.launch_kind = Some(kind.to_string());
+                session.draft = false;
             }
             self.emit_changed();
             let capture = args.capture_started_at.clone().map(|at| {
@@ -1790,7 +1888,7 @@ impl Hub {
     pub fn write(&self, key: &str, tab: &str, data: Vec<u8>) {
         if tab == MAIN_TAB {
             if let Some(s) = self.inner.lock().session(key) {
-                s.draft = !data.contains(&b'\r');
+                s.draft = draft_after(s.draft, &data);
             }
         }
         // Sending a blocked session a message (such as asking it to check on
@@ -2497,7 +2595,7 @@ impl Hub {
         if newly_waiting {
             self.request_attention();
         }
-        if context_changed {
+        if self.record_agents() || context_changed {
             self.emit_changed();
         }
         if refresh_resources {
@@ -2717,6 +2815,10 @@ impl Hub {
                     None => HubReply::err("the session is not open in the window".to_string()),
                 }
             }
+            Ok(HubRequest::WakeLastActive) => match self.wake_last_active() {
+                Ok(started) => HubReply { changed: Some(started), ..HubReply::ok(None) },
+                Err(e) => HubReply::err(e),
+            },
             Ok(HubRequest::Suspend { key, force }) => {
                 let key = session_key(&key);
                 match self.suspend(&key, force) {
@@ -2949,6 +3051,8 @@ pub enum HubRequest {
     /// Start a session's agent in the window, resuming its conversation, and
     /// with `select` switch to it (`twapp wake`).
     Wake { key: String, select: bool },
+    /// Wake the sessions the last restart stopped (`twapp wake --last-active`).
+    WakeLastActive,
     /// Session files changed on disk (a rename from the CLI); redraw.
     Changed,
     /// Whether a hosted session shows a dialog that waits on the user
@@ -3021,6 +3125,21 @@ pub async fn hub_open(directory: String) -> Result<String, String> {
 #[tauri::command]
 pub fn hub_select(key: String) -> Result<(), String> {
     require_hub()?.select(&key);
+    Ok(())
+}
+
+/// Wake the sessions the last restart stopped.
+#[tauri::command]
+pub async fn hub_restart_wake() -> Result<bool, String> {
+    require_hub()?.wake_last_active()
+}
+
+/// Close the window's note about the last restart.
+#[tauri::command]
+pub fn hub_restart_dismiss() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.last_active.dismiss();
+    hub.emit_changed();
     Ok(())
 }
 
@@ -3671,6 +3790,30 @@ pub async fn hub_triage() -> Result<crate::summary::Triage, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_typing_leaves_a_draft() {
+        // What the terminal answers on its own changes nothing.
+        for report in ["\x1b[I", "\x1b[O", "\x1b[12;40R", "\x1b[?1;2c", "\x1b[?2026;2$y", "\x1b[<0;10;5M", "\x1b[<0;10;5m", "\x1b]11;rgb:0000/0000/0000\x07", "\x1bP>|xterm.js(6)\x1b\\", "\x1b[?0u", "\x1b[I\x1b[O"] {
+            assert!(!draft_after(false, report.as_bytes()), "{:?}", report);
+            assert!(draft_after(true, report.as_bytes()), "{:?}", report);
+        }
+        for typed in ["a", "\x1b[A", "\x1b[Ia", "\x1b\r", "\x1b[13;2u", "\x1b[200~one\rtwo\x1b[201~", "sent\rnext"] {
+            assert!(draft_after(false, typed.as_bytes()), "{:?}", typed);
+        }
+        for sent in ["\r", "hello\r", "\x03"] {
+            assert!(!draft_after(true, sent.as_bytes()), "{:?}", sent);
+        }
+    }
+
+    #[test]
+    fn a_session_whose_background_agents_work_takes_messages_between_turns() {
+        let status = |state, detail: Option<&str>, agents: &[&str]| SessionStatus { detail: detail.map(Into::into), background_agents: agents.iter().map(|a| a.to_string()).collect(), ..SessionStatus::in_state_now(state) };
+        assert!(takes_messages(&status(State::YourTurn, None, &[])));
+        assert!(takes_messages(&status(State::Working, Some("1 background agent running"), &["Draw"])));
+        assert!(!takes_messages(&status(State::Working, None, &["Draw"])), "mid-turn");
+        assert!(!takes_messages(&status(State::NeedsApproval, Some("Bash"), &["Draw"])));
+    }
 
     #[test]
     fn a_pasted_update_cannot_end_its_paste_or_type_keys() {

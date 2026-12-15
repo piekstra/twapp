@@ -82,6 +82,15 @@ pub enum Woke {
     StillStarting,
 }
 
+/// Wake the sessions the last restart stopped, starting the window first when
+/// none runs. `Ok(false)`: there is nothing to wake.
+pub fn wake_last_active() -> Result<bool, String> {
+    if matches!(exchange(&HubRequest::Ping, Duration::from_secs(10)), Err(NoReply::NotRunning)) {
+        start_window(true)?;
+    }
+    changed(request(&HubRequest::WakeLastActive)?)
+}
+
 /// Start a session's agent in the window, starting the window first when
 /// none runs.
 pub fn wake(directory: &str, select: bool) -> Result<Woke, String> {

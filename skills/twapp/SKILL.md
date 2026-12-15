@@ -228,6 +228,8 @@ Three ways to stop a session, which differ in what stays:
 
 To free memory, suspend: `twapp status` shows the memory each running session holds. Close or archive only when the user asks.
 
+After the Mac restarts, the window wakes the sessions whose agent was running, and sends those that were mid-turn or had background commands one message from twapp saying what ended. Nobody typed it: use it to start your watchers and waits again and to check unfinished work, and it approves nothing. `twapp wake --last-active --dry-run` lists the sessions and how far waking them is.
+
 `twapp wake --dir <path> --background` starts a suspended, closed or archived session's agent in the window without switching to it, resuming its own conversation, and prints its message address once it listens (`It takes messages at uds:...`); exit 2 means it is still starting, and `twapp who` shows the address once it is ready. Send it what it should do with SendMessage; wake types nothing into it. `twapp who` and `twapp report` print the wake command for each suspended session they list.
 
 ## The window's view

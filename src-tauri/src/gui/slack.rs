@@ -7,13 +7,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cli::slack::clicks::Takers;
 use crate::cli::slack::{state_path, Engine, Host, RouteShown, Slck};
 
 /// How often new items are posted and due threads read.
 const TICK: Duration = Duration::from_secs(20);
 /// The same while an approval request waits in Slack, or its command runs.
-/// Clicks are read from a local file, so this costs no call to Slack.
 const URGENT_TICK: Duration = Duration::from_secs(4);
+/// The same after a pass that left work for the next.
+const BEHIND_TICK: Duration = Duration::from_secs(1);
 
 struct Window<'a>(&'a super::hub::Hub);
 
@@ -48,9 +50,13 @@ impl Host for Window<'_> {
 }
 
 pub fn slack_loop(hub: Arc<super::hub::Hub>) {
-    let mut engine: Option<Engine<Slck>> = None;
+    let mut engine: Option<(Engine<Slck>, Takers)> = None;
     loop {
-        std::thread::sleep(if engine.as_ref().is_some_and(|e| e.urgent) { URGENT_TICK } else { TICK });
+        std::thread::sleep(match &engine {
+            Some((e, _)) if e.behind => BEHIND_TICK,
+            Some((e, _)) if e.urgent => URGENT_TICK,
+            _ => TICK,
+        });
         let routes = crate::cli::config::get_slack_routes();
         if routes.is_empty() {
             if engine.take().is_some() {
@@ -58,10 +64,13 @@ pub fn slack_loop(hub: Arc<super::hub::Hub>) {
             }
             continue;
         }
-        if engine.as_ref().is_none_or(|e| e.routes != routes) {
-            engine = Some(Engine::new(routes, Slck, state_path()));
+        if engine.as_ref().is_none_or(|(e, _)| e.routes != routes) {
+            let new = Engine::new(routes, Slck, state_path());
+            let showing = hub.clone();
+            let takers = Takers::start(&new.routes, &new.state_path, &new.shared, move || showing.emit_changed());
+            engine = Some((new, takers));
         }
-        if let Some(engine) = engine.as_mut() {
+        if let Some((engine, _)) = engine.as_mut() {
             engine.tick(&Window(&hub), chrono::Utc::now());
         }
     }

@@ -199,6 +199,47 @@ pub fn get_wake_sessions() -> bool {
         .unwrap_or(true)
 }
 
+/// What the window does on finding that a restart stopped running agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeAfterRestart {
+    /// Wake them.
+    Auto,
+    /// Offer to.
+    Ask,
+    /// Nothing; `twapp wake --last-active` still wakes them.
+    Off,
+}
+
+/// `restart.wake_sessions` from `config.yaml`: `auto` (the default), `ask` or
+/// `off`. A setting that cannot be read asks, since the user may have meant
+/// `off`, and is logged once.
+pub fn get_wake_after_restart() -> WakeAfterRestart {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let set = match std::fs::read_to_string(config_file()) {
+        Ok(content) => wake_after_restart_in(&content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WakeAfterRestart::Auto),
+        Err(e) => Err(e.to_string()),
+    };
+    set.unwrap_or_else(|e| {
+        WARNED.call_once(|| log::warn!("restart.wake_sessions in config.yaml: {}; asking before waking sessions", e));
+        WakeAfterRestart::Ask
+    })
+}
+
+fn wake_after_restart_in(content: &str) -> Result<WakeAfterRestart, String> {
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(content).map_err(|e| e.to_string())?;
+    match yaml.get("restart").and_then(|r| r.get("wake_sessions")) {
+        None | Some(serde_yaml::Value::Null | serde_yaml::Value::Bool(true)) => Ok(WakeAfterRestart::Auto),
+        Some(serde_yaml::Value::Bool(false)) => Ok(WakeAfterRestart::Off),
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("auto") => Ok(WakeAfterRestart::Auto),
+            Some("ask") => Ok(WakeAfterRestart::Ask),
+            Some("off") => Ok(WakeAfterRestart::Off),
+            _ => Err(format!("{:?} is not auto, ask or off", v)),
+        },
+    }
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -614,6 +655,22 @@ impl GlobalConfig {
 #[cfg(test)]
 mod agent_provider_tests {
     use super::*;
+
+    #[test]
+    fn waking_after_a_restart_is_automatic_unless_set() {
+        for (yaml, expected) in [
+            ("theme: dark", Some(WakeAfterRestart::Auto)),
+            ("", Some(WakeAfterRestart::Auto)),
+            ("restart:\n  wake_sessions: auto", Some(WakeAfterRestart::Auto)),
+            ("restart:\n  wake_sessions: ask", Some(WakeAfterRestart::Ask)),
+            ("restart:\n  wake_sessions: Off", Some(WakeAfterRestart::Off)),
+            ("restart:\n  wake_sessions: false", Some(WakeAfterRestart::Off)),
+            ("restart:\n  wake_sessions: sometimes", None),
+            ("restart: [", None),
+        ] {
+            assert_eq!(wake_after_restart_in(yaml).ok(), expected, "{}", yaml);
+        }
+    }
 
     #[test]
     fn configured_harnesses_are_deduplicated_without_reordering() {
