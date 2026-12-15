@@ -2845,7 +2845,9 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+/* 24 px with the border, the least a pointer target should be. */
 .run-pill.watching:not(.open) .run-pill-head {
+  min-height: 22px;
   padding: 3px 8px;
 }
 

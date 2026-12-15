@@ -197,7 +197,8 @@ try {
     await pill.locator('.run-pill-head').click();
     const list = pill.locator('.run-pill-card');
     await list.waitFor();
-    assert.equal(await list.locator('.run-row').count(), 4, 'an ended run older than a few minutes stays out of the pill');
+    assert.equal(await list.locator('.run-row').count(), 3, 'an ended run older than a few minutes stays out of the pill');
+    assert.equal(await list.locator('.watchers-names').innerText(), 'Watching 1: apply', 'watchers fold here as in the panel');
     await page.screenshot({ path: path.join(dir, `pill-open-${theme}-${width}.png`), clip: { x: 0, y: 0, width: 1280 - width + 40, height: 420 } });
 
     const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
@@ -239,7 +240,7 @@ try {
     const pill = page.locator('.run-pill');
     await page.getByRole('button', { name: '2 watching', exact: true }).waitFor();
     const box = await pill.boundingBox();
-    assert.ok(box.width < 50 && box.height < 26, `the eye stays small: ${box.width} by ${box.height}`);
+    assert.ok(box.width < 50 && box.height >= 24 && box.height < 28, `the eye stays small: ${box.width} by ${box.height}`);
     const card = page.locator('.runs-card');
     assert.equal(await card.locator('.runs-count').innerText(), '2 watching');
     assert.equal(await card.locator('.watchers-names').innerText(), 'Watching 2: social media comment, pull requests that need a review');

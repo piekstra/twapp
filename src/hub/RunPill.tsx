@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type FeedDetail, type Run } from "./api";
 import CopyButton from "./CopyButton";
+import EyeIcon from "./EyeIcon";
 import { FeedLink } from "./Linkify";
 import {
   FEED_STAGES,
@@ -32,16 +33,6 @@ function useTick(on: boolean, every: number) {
     const id = setInterval(() => setTick((t) => t + 1), every);
     return () => clearInterval(id);
   }, [on, every]);
-}
-
-/** Marks what only watches. */
-export function EyeIcon() {
-  return (
-    <svg className="eye-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round" aria-hidden="true">
-      <path d="M.9 6S2.7 2.6 6 2.6 11.1 6 11.1 6 9.3 9.4 6 9.4.9 6 .9 6z" />
-      <circle cx="6" cy="6" r="1.5" fill="currentColor" stroke="none" />
-    </svg>
-  );
 }
 
 function tone(run: Run): string {
@@ -184,6 +175,30 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
   );
 }
 
+/** The watchers in one line that opens into them; `after` sets it off from
+ * the work above it. */
+function Watchers({ watching, outputs, now, after }: { watching: Run[]; outputs?: Record<string, string>; now: number; after: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`watchers${after ? " after-runs" : ""}`}>
+      <button className="watchers-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <EyeIcon />
+        <span className="watchers-names" title={watching.map(runLabel).join("\n")}>
+          Watching {watching.length}
+          {!open && `: ${watching.map(watchedLabel).join(", ")}`}
+        </span>
+      </button>
+      {open && (
+        <ul className="run-list">
+          {watching.map((r) => (
+            <RunRow key={r.id} run={r} outputs={outputs} now={now} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /**
  * The status pill over the terminal's top-right corner: a capsule naming the
  * run that matters most, which opens in place into every run the pill holds.
@@ -307,11 +322,14 @@ export default function RunPill({
         </button>
         {lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />}
         {open && (
-          <ul className="run-list run-pill-card">
-            {[...shown, ...watching].map((r) => (
-              <RunRow key={r.id} run={r} outputs={outputs} now={now} />
-            ))}
-          </ul>
+          <div className="run-pill-card">
+            <ul className="run-list">
+              {(lead ? shown : watching).map((r) => (
+                <RunRow key={r.id} run={r} outputs={outputs} now={now} />
+              ))}
+            </ul>
+            {lead && watching.length > 0 && <Watchers watching={watching} outputs={outputs} now={now} after />}
+          </div>
         )}
       </div>
     </>
@@ -340,7 +358,6 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
       // Not kept past this visit.
     }
   };
-  const [watchersOpen, setWatchersOpen] = useState(false);
   const list = workRuns(runs);
   const watching = watchers(runs);
   useTick(list.some(isRunning) && open, 1000);
@@ -362,24 +379,7 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
           ))}
         </ul>
       )}
-      {open && watching.length > 0 && (
-        <div className={`watchers${list.length > 0 ? " after-runs" : ""}`}>
-          <button className="watchers-head" onClick={() => setWatchersOpen(!watchersOpen)} aria-expanded={watchersOpen}>
-            <EyeIcon />
-            <span className="watchers-names" title={watching.map(runLabel).join("\n")}>
-              Watching {watching.length}
-              {!watchersOpen && `: ${watching.map(watchedLabel).join(", ")}`}
-            </span>
-          </button>
-          {watchersOpen && (
-            <ul className="run-list">
-              {watching.map((r) => (
-                <RunRow key={r.id} run={r} outputs={outputs} now={now} />
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {open && watching.length > 0 && <Watchers watching={watching} outputs={outputs} now={now} after={list.length > 0} />}
     </section>
   );
 }

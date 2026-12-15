@@ -228,6 +228,7 @@ it("names what a watcher waits for and since when", () => {
   expect(watchedLabel(watcher({ description: "Watch the apply" }))).toBe("apply");
   expect(watchedLabel(watcher({ description: "Watch" }))).toBe("Watch");
   const at = new Date(2099, 0, 5, 7, 35);
+  expect(sinceClock(watcher({ started_at: "" }), now)).toBe("watching");
   const started = watcher({ started_at: at.toISOString() });
   const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   expect(sinceClock(started, at.getTime() + 3_600_000)).toBe(`since ${time}`);

@@ -46,10 +46,11 @@ export function watchedLabel(run: Run): string {
   return runLabel(run).replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run);
 }
 
-/** "since 7:35 AM", with the day when that was not today. */
+/** "since 7:35 AM", with the day when that was not today; "watching" when
+ * its start is not known. */
 export function sinceClock(run: Run, now: number): string {
   const at = new Date(run.started_at);
-  if (Number.isNaN(at.getTime())) return "";
+  if (Number.isNaN(at.getTime())) return "watching";
   const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (at.toDateString() === new Date(now).toDateString()) return `since ${time}`;
   return `since ${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;

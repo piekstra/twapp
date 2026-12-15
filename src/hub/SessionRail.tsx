@@ -5,7 +5,7 @@ import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedT
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { forYou, forYouPressing, forYouSummary } from "./forYou";
 import { keptOpenBy } from "./quickTask";
-import { EyeIcon } from "./RunPill";
+import EyeIcon from "./EyeIcon";
 import { isRunning, runLabel, watchedLabel, watchers, workRuns } from "./runs";
 
 export function StateDot({ session }: { session: SessionView }) {
