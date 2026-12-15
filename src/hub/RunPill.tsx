@@ -278,6 +278,8 @@ export default function RunPill({
   );
   if (empty) return status;
   const lead: Run | undefined = shown[0];
+  // How far the lead says it is; a run that does not say sweeps instead.
+  const known = lead && isRunning(lead) ? lead.progress : undefined;
   const watchingWords = `${watching.length} watching`;
   const others = shown.length - 1;
   const runningCount = shown.filter(isRunning).length;
@@ -311,7 +313,7 @@ export default function RunPill({
               <span className="run-dot" aria-hidden="true" />
               <span className="run-pill-label">{runLabel(lead)}</span>
               {others > 0 && <span className="run-pill-more">+{others}</span>}
-              <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? runSpan(lead, now) : runStateLabel(lead)}</span>
+              <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? `${known != null ? `${known}% · ` : ""}${runSpan(lead, now)}` : runStateLabel(lead)}</span>
             </>
           ) : (
             <>
@@ -320,7 +322,13 @@ export default function RunPill({
             </>
           )}
         </button>
-        {lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />}
+        {lead && known != null ? (
+          <div className="run-pill-bar filling" aria-hidden="true">
+            <span style={{ width: `${known}%` }} />
+          </div>
+        ) : (
+          lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />
+        )}
         {open && (
           <div className="run-pill-card">
             <ul className="run-list">

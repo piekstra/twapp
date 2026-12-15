@@ -117,6 +117,20 @@ The user can route sessions to Slack (`slack_asks` in twapp's `config.yaml`): th
 - The user may also let Claude Code's own permission dialogs be answered there. There is nothing for you to do: the dialog is asked in Slack while it waits in your session, and the first answer counts.
 - Ask the user things in Slack only through `twapp decision` and `twapp approval run`, which go where your route points. Never post a question for the user to another workspace or channel yourself, and never to another brand's workspace. With no route, ask in the window only.
 
+## Progress: how far a long command is
+
+The window shows the commands you run, but it knows how far one is only when the command says so. Run anything that works through many items, or takes longer than about a minute, through `twapp progress`, so the user sees it fill instead of asking you:
+
+```bash
+twapp progress "Backfill orders in staging" -- ./backfill --env staging
+twapp progress "Load rows" --total 5000 --match 'processed=(\d+)' -- python load.py
+```
+
+- It reads the command's output for lines like `8,500 of 22,303`, `[3/12]` or `42%`. When you write the script, print one every few seconds or every batch, with the total. For a script you cannot change, pass `--match` and, when the output never says how many there are, `--total`.
+- Output passes through unchanged and the exit code is the command's, so use it inside the Bash call as you would the command itself, in the background as usual. It goes around the command that does the work, not around a pipeline: use `-- sh -c '...'` for one.
+- Title it with what it does and where, in the user's words.
+- Commands that write a status feed themselves already show their progress; do not wrap them. `twapp progress` wraps a command as it starts and cannot pick up one already running.
+
 ## Notes
 
 `twapp note add "<text>"` adds a note the user sees in the session's panel; `twapp note list`, `twapp note remove <id>`. Notes are for the user: decisions to make, things to verify later.

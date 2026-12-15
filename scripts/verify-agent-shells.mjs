@@ -350,6 +350,24 @@ try {
       feed: detail({ condition: 'ended', records: [rec({ id: 'web/run', title: 'Run', state: 'done' }), rec({ id: 'web/check', title: 'Check', state: 'error', msg: 'Error rate above baseline' })], end: { state: 'done', kind: null, exit: 0, msg: 'web serves 7.0.2 in staging' } }),
     }),
   ];
+  // A run that says how far it is fills the pill's bar; another sweeps it.
+  for (const theme of ['light', 'dark']) {
+    const page = await open(browser, theme, 340, snapshotWith([run({
+      id: 'toolu_backfill', task_id: 'bfill', background: true, started_at: ago(3064), description: 'Backfill orders in staging', command: 'twapp progress "Backfill orders" -- ./backfill',
+      progress: 38, last_event: '8,500 of 22,303 orders',
+    })], []));
+    const bar = page.locator('.run-pill-bar');
+    await page.locator('.run-pill-bar.filling').waitFor();
+    assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
+    assert.match(await page.locator('.run-pill-time').innerText(), /^38% · 51m/);
+    await page.waitForTimeout(500);
+    const share = await bar.evaluate((el) => el.firstElementChild.getBoundingClientRect().width / el.getBoundingClientRect().width);
+    assert.ok(Math.abs(share - 0.38) < 0.01, `filled ${share}`);
+    await page.locator('.run-pill').screenshot({ path: path.join(dir, `progress-${theme}.png`) });
+    results.push(`progress ${theme}: ok`);
+    await page.close();
+  }
+
   // The section starts folded to its count, and keeps what the user chose.
   {
     const page = await open(browser, 'dark', 340, snapshotWith(feeds, []), false);

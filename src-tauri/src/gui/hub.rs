@@ -319,7 +319,9 @@ When the work waits on someone outside the session (a support case, a ticket, an
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
 twapp decision or twapp action, when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
 release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
-and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Follow the twapp \
+and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Start a script or loop that works through many items, or runs \
+longer than about a minute, with twapp progress '<what it does>' -- <command>, and have it print how far it is, such as 120 of 4000, \
+so the user sees it. Follow the twapp \
 skill for these; twapp note adds a note the user sees in the session panel. twapp --help lists the commands. Before merging, \
 releasing or deploying, run twapp who on the pull requests, tickets or repository involved and message the other sessions \
 that hold them. When the work waits on work in another session, record a blocker with --on instead of polling; when you \
