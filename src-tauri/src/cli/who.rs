@@ -311,9 +311,12 @@ pub fn cmd_report(text: &str, on: &[String], dir: Option<&str>) -> i32 {
             return 2;
         }
     };
-    let Some(snapshot) = super::hub_link::snapshot() else {
-        eprintln!("twapp is not running.");
-        return 1;
+    let snapshot = match super::hub_link::snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("{}.", e);
+            return 1;
+        }
     };
     let here = super::target_dir(dir);
     let reached = match report(&snapshot, &subjects, text, &here) {
@@ -367,9 +370,12 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
             return 2;
         }
     };
-    let Some(snapshot) = super::hub_link::snapshot() else {
-        eprintln!("twapp is not running.");
-        return 1;
+    let snapshot = match super::hub_link::snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("{}.", e);
+            return 1;
+        }
     };
     let here = super::target_dir(dir);
     // For a pull request no session here opened, the marker in its body

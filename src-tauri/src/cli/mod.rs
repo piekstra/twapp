@@ -1888,9 +1888,12 @@ fn build_and_launch(
 }
 
 fn cmd_status(json: bool) -> i32 {
-    let Some(snapshot) = hub_link::snapshot() else {
-        eprintln!("twapp is not running.");
-        return 1;
+    let snapshot = match hub_link::snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("{}.", e);
+            return 1;
+        }
     };
     if json {
         println!("{}", serde_json::to_string_pretty(&snapshot).unwrap_or_default());
@@ -2349,7 +2352,8 @@ pub(crate) fn target_dir(dir: Option<&str>) -> String {
 
 /// This session's entry in the window's snapshot.
 fn hosted_view(key: &str) -> Option<serde_json::Value> {
-    hub_link::snapshot()?
+    hub_link::snapshot()
+        .ok()?
         .get("sessions")?
         .as_array()?
         .iter()
@@ -2465,9 +2469,12 @@ fn cmd_group_under(under: &str, dir: Option<&str>) -> i32 {
 }
 
 fn cmd_group_backfill(write: bool) -> i32 {
-    let Some(snapshot) = hub_link::snapshot() else {
-        eprintln!("twapp is not running; --backfill works on the sessions in the window.");
-        return 1;
+    let snapshot = match hub_link::snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            eprintln!("{}; --backfill works on the sessions in the window.", e);
+            return 1;
+        }
     };
     let keys: Vec<String> = snapshot
         .get("sessions")

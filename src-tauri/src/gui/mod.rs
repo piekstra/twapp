@@ -158,6 +158,7 @@ pub fn run(args: GuiArgs) {
             hub::hub_watch_poll,
             hub::hub_watch_resume,
             hub::hub_pulls_refresh,
+            hub::hub_pull_bodies,
             hub::hub_pull_hide,
             hub::hub_blocker_set,
             hub::hub_blocker_note,

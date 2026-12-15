@@ -289,7 +289,7 @@ export function pullStates(pulls: Pull[]) {
     .join(" · ");
 }
 
-function PullCard({ pull, session, now, onPreview }: { pull: Pull; session: SessionView; now: number; onPreview: (path: string) => void }) {
+function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: string; session: SessionView; now: number; onPreview: (path: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const body = useRef<HTMLDivElement>(null);
@@ -297,7 +297,7 @@ function PullCard({ pull, session, now, onPreview }: { pull: Pull; session: Sess
   useLayoutEffect(() => {
     const el = body.current;
     if (el && !expanded) setClipped(el.scrollHeight > el.clientHeight + 1);
-  }, [info?.body, expanded]);
+  }, [text, expanded]);
   const mdComponents = markdownComponents(onPreview);
   return (
     <div className={`pull-card pull-${info?.state ?? "unknown"}`}>
@@ -321,16 +321,16 @@ function PullCard({ pull, session, now, onPreview }: { pull: Pull; session: Sess
           {info.author && <span>by {info.author}</span>}
         </div>
       )}
-      {info?.body && (
+      {text && (
         <div ref={body} className={`pull-body${expanded ? " expanded" : clipped ? "" : " whole"}`}>
           <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-            {info.body}
+            {text}
           </Markdown>
         </div>
       )}
       <div className="pull-actions">
         <ExternalLink url={pull.url} label="Open on GitHub" />
-        {info?.body && (clipped || expanded) && (
+        {text && (clipped || expanded) && (
           <button className="button ghost small" onClick={() => setExpanded(!expanded)}>
             {expanded ? "Show less" : "Show all"}
           </button>
@@ -353,6 +353,19 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
   const workedOn = pulls.filter((p) => p.worked_on);
   const mentioned = pulls.filter((p) => !p.worked_on);
   const [mentionedOpen, setMentionedOpen] = useState(workedOn.length === 0);
+  const [bodies, setBodies] = useState<Record<string, string>>({});
+  // Read again when a pull request was fetched or found since.
+  const fetched = pulls.reduce((latest, p) => (p.fetched_at && p.fetched_at > latest ? p.fetched_at : latest), "");
+  useEffect(() => {
+    let current = true;
+    hubApi
+      .pullBodies(session.key)
+      .then((found) => current && setBodies(found))
+      .catch(console.error);
+    return () => {
+      current = false;
+    };
+  }, [session.key, fetched, pulls.length]);
   const [refreshing, setRefreshing] = useState(false);
   const refresh = () => {
     setRefreshing(true);
@@ -374,7 +387,7 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
       {workedOn.length > 0 && (
         <div className="ask-group">
           <div className="ask-group-head static">Opened here<span className="count">{workedOn.length}</span></div>
-          {workedOn.map((p) => <PullCard key={p.url} pull={p} session={session} now={now} onPreview={onPreview} />)}
+          {workedOn.map((p) => <PullCard key={p.url} pull={p} text={bodies[p.url]} session={session} now={now} onPreview={onPreview} />)}
         </div>
       )}
       {mentioned.length > 0 && (
@@ -383,7 +396,7 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
             <svg className={`section-chevron${mentionedOpen ? " open" : ""}`} width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
             Mentioned<span className="count">{mentioned.length}</span>
           </button>
-          {mentionedOpen && mentioned.map((p) => <PullCard key={p.url} pull={p} session={session} now={now} onPreview={onPreview} />)}
+          {mentionedOpen && mentioned.map((p) => <PullCard key={p.url} pull={p} text={bodies[p.url]} session={session} now={now} onPreview={onPreview} />)}
         </div>
       )}
     </div>

@@ -36,7 +36,12 @@ fn exchange(req: &HubRequest, wait: Duration) -> Result<HubReply, NoReply> {
     let json = serde_json::to_string(req).map_err(|e| silent(&e))?;
     writeln!(stream, "{}", json).map_err(|e| silent(&e))?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(|e| silent(&e))?;
+    BufReader::new(stream).read_line(&mut line).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            NoReply::Silent(format!("nothing within {} s; try again, the Mac may be busy", wait.as_secs()))
+        }
+        _ => silent(&e),
+    })?;
     serde_json::from_str(&line).map_err(|e| silent(&e))
 }
 
@@ -108,6 +113,7 @@ pub fn wake(directory: &str, select: bool) -> Result<Woke, String> {
 }
 
 pub const WAKE_WAIT: Duration = Duration::from_secs(60);
+const SNAPSHOT_WAIT: Duration = Duration::from_secs(30);
 
 fn changed(reply: HubReply) -> Result<bool, String> {
     if reply.ok {
@@ -133,9 +139,11 @@ pub fn notify_changed() {
     let _ = request(&HubRequest::Changed);
 }
 
-/// The window's session list as JSON, or `None` when no window is running.
-pub fn snapshot() -> Option<serde_json::Value> {
-    request(&HubRequest::Snapshot).ok().and_then(|r| r.snapshot)
+/// The window's session list as JSON, or why there is none: no window runs,
+/// or the one that does took too long, which a busy Mac can cause.
+pub fn snapshot() -> Result<serde_json::Value, String> {
+    let reply = exchange(&HubRequest::Snapshot, SNAPSHOT_WAIT).map_err(|e| e.to_string())?;
+    reply.snapshot.ok_or_else(|| reply.error.unwrap_or_else(|| "the window refused the request".to_string()))
 }
 
 /// Open a session in the window from GUI launch arguments. A background open

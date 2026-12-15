@@ -78,7 +78,8 @@ pub struct Pull {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PullInfo {
     pub title: String,
-    #[serde(default)]
+    /// Left out of the window's snapshot; `bodies` has it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
     /// `open`, `draft`, `merged` or `closed`.
     pub state: String,
@@ -166,6 +167,38 @@ pub fn visible(dir: &Path) -> Vec<Pull> {
     let mut pulls: Vec<Pull> = load(dir).pulls.into_iter().filter(|p| !p.hidden).collect();
     pulls.sort_by(|a, b| b.worked_on.cmp(&a.worked_on).then_with(|| b.last_seen.cmp(&a.last_seen)));
     pulls
+}
+
+/// A log file's modification time and length, and its pull requests without
+/// their descriptions.
+type Brief = (std::time::SystemTime, u64, Vec<Pull>);
+
+/// `visible` without the descriptions, for the window's snapshot: a session
+/// can hold a thousand pull requests, and the window asks for every session's
+/// on each change. A log is read again only when its file changed.
+pub fn brief(dir: &Path) -> Vec<Pull> {
+    static READ: std::sync::Mutex<BTreeMap<PathBuf, Brief>> = std::sync::Mutex::new(BTreeMap::new());
+    let path = path_in(dir);
+    let stamp = std::fs::metadata(&path).and_then(|m| Ok((m.modified()?, m.len())));
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok((modified, len)) = stamp else {
+        read.remove(&path);
+        return Vec::new();
+    };
+    if let Some((_, _, pulls)) = read.get(&path).filter(|(m, l, _)| (*m, *l) == (modified, len)) {
+        return pulls.clone();
+    }
+    let mut pulls = visible(dir);
+    for info in pulls.iter_mut().filter_map(|p| p.info.as_mut()) {
+        info.body = String::new();
+    }
+    read.insert(path, (modified, len, pulls.clone()));
+    pulls
+}
+
+/// The descriptions of the pull requests to show, by URL; empty ones left out.
+pub fn bodies(dir: &Path) -> BTreeMap<String, String> {
+    visible(dir).into_iter().filter_map(|p| Some((p.url, p.info?.body))).filter(|(_, body)| !body.is_empty()).collect()
 }
 
 /// Every pull request URL in `text`, as (`owner/repo`, number).
@@ -623,6 +656,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_snapshot_leaves_descriptions_out_and_follows_the_log() {
+        let dir = TempDir::new("brief");
+        assert!(brief(dir.path()).is_empty());
+        let mut log = PullLog::default();
+        let mut pull = Pull::new("acme/web".to_string(), 7, "2026-10-01T10:00:00Z");
+        pull.info = Some(parse_view(&serde_json::json!({"title": "Add a page", "body": "Why it is needed", "state": "OPEN"})));
+        let url = pull.url.clone();
+        log.pulls.push(pull);
+        save(dir.path(), &log).unwrap();
+
+        let shown = brief(dir.path());
+        assert_eq!(shown[0].info.as_ref().unwrap().title, "Add a page");
+        assert!(!serde_json::to_string(&shown).unwrap().contains("body"));
+        assert_eq!(bodies(dir.path()), BTreeMap::from([(url, "Why it is needed".to_string())]));
+
+        log.pulls.push(Pull::new("acme/web".to_string(), 8, "2026-10-01T11:00:00Z"));
+        save(dir.path(), &log).unwrap();
+        assert_eq!(brief(dir.path()).len(), 2, "a changed log is read again");
+        std::fs::remove_file(path_in(dir.path())).unwrap();
+        assert!(brief(dir.path()).is_empty());
     }
 
     #[test]

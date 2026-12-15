@@ -187,7 +187,6 @@ export interface Yak {
 
 export interface PullInfo {
   title: string;
-  body: string;
   state: "open" | "draft" | "merged" | "closed";
   checks?: "passing" | "failing" | "pending" | null;
   review?: "approved" | "changes_requested" | "review_required" | null;
@@ -519,6 +518,8 @@ export const hubApi = {
   blockerCheck: (key: string, id: string, approve: boolean, once = false, command: string | null = null) =>
     invoke<boolean>("hub_blocker_check", { key, id, approve, once, command }),
   pullsRefresh: (key: string) => invoke("hub_pulls_refresh", { key }),
+  /** Each pull request's description by URL; the snapshot leaves them out. */
+  pullBodies: (key: string) => invoke<Record<string, string>>("hub_pull_bodies", { key }),
   pullHide: (key: string, url: string) => invoke("hub_pull_hide", { key, url }),
   blockerSet: (key: string, id: string, action: "seen" | "resolve" | "remove") => invoke("hub_blocker_set", { key, id, action }),
   watchPoll: (topic: string, digest: string, approve: boolean) => invoke<WatchPollResult>("hub_watch_poll", { topic, digest, approve }),
