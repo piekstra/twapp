@@ -55,8 +55,8 @@ it("leads the pill with the newest running run, then fresh failures, then other 
 });
 
 it("labels a run by its description, else its command's first line", () => {
-  expect(runLabel(run({ description: "Run the unit tests" }))).toBe("Run the unit tests");
-  expect(runLabel(run({ command: "set -e\nmake" }))).toBe("set -e");
+  expect(runLabel(run({ description: "Run the unit tests" }), now)).toBe("Run the unit tests");
+  expect(runLabel(run({ command: "set -e\nmake" }), now)).toBe("set -e");
 });
 
 it("says how long a run ran and how it ended", () => {
@@ -176,7 +176,7 @@ it("shows a run a feed run started by its root record, else how it ended", () =>
 
 it("names a feed run listed on its own and says how it ended", () => {
   const own = run({ kind: "feed", description: "release api", command: "shipit 1.42.0", state: "failed", exit_code: 3 });
-  expect(runLabel(own)).toBe("release api");
+  expect(runLabel(own, now)).toBe("release api");
   expect(runStateLabel(own)).toBe("exit 3");
   expect(runStateLabel(run({ kind: "feed", waiting: "permission" }))).toBe("waits on your approval");
 });
@@ -191,7 +191,7 @@ it("tells a watcher from work by what it is, not by its age", () => {
     watcher({ description: "The answer", command: "cd /work/a && twapp blocker wait 1a2b --every 5" }),
     watcher({ description: null, command: "slck --profile dev watch wait C0TEST/1.2" }),
     run({ kind: "monitor", background: true, description: "Apply events" }),
-  ]) expect(isWatcher(yes), yes.description ?? yes.command).toBe(true);
+  ]) expect(isWatcher(yes, now), yes.description ?? yes.command).toBe(true);
   for (const no of [
     watcher({ background: false }),
     watcher({ description: "Build the release", started_at: "2098-12-01T09:00:00Z" }),
@@ -202,7 +202,7 @@ it("tells a watcher from work by what it is, not by its age", () => {
     watcher({ waiting: "permission" }),
     watcher({ progress: 40 }),
     run({ kind: "program", description: "Watch the build" }),
-  ]) expect(isWatcher(no), no.description ?? no.command).toBe(false);
+  ]) expect(isWatcher(no, now), no.description ?? no.command).toBe(false);
 });
 
 it("keeps watchers out of the work, except one that failed", () => {
@@ -214,15 +214,15 @@ it("keeps watchers out of the work, except one that failed", () => {
     watcher({ id: "broke", state: "failed", exit_code: 1, ended_at: "2099-01-01T09:19:30Z" }),
   ];
   expect(pillRuns(runs, now).map((r) => r.id)).toEqual(["tests", "broke"]);
-  expect(workRuns(runs).map((r) => r.id)).toEqual(["tests", "broke"]);
-  expect(watchers(runs).map((r) => r.id)).toEqual(["watching"]);
+  expect(workRuns(runs, now).map((r) => r.id)).toEqual(["tests", "broke"]);
+  expect(watchers(runs, now).map((r) => r.id)).toEqual(["watching"]);
 });
 
 it("names what a watcher waits for and since when", () => {
-  expect(watchedLabel(watcher({}))).toBe("comment");
-  expect(watchedLabel(watcher({ description: "Watch for pull requests that need a review" }))).toBe("pull requests that need a review");
-  expect(watchedLabel(watcher({ description: "Watch the apply" }))).toBe("apply");
-  expect(watchedLabel(watcher({ description: "Watch" }))).toBe("Watch");
+  expect(watchedLabel(watcher({}), now)).toBe("comment");
+  expect(watchedLabel(watcher({ description: "Watch for pull requests that need a review" }), now)).toBe("pull requests that need a review");
+  expect(watchedLabel(watcher({ description: "Watch the apply" }), now)).toBe("apply");
+  expect(watchedLabel(watcher({ description: "Watch" }), now)).toBe("Watch");
   const at = new Date(2099, 0, 5, 7, 35);
   expect(sinceClock(watcher({ started_at: "" }), now)).toBe("watching");
   const started = watcher({ started_at: at.toISOString() });
@@ -246,5 +246,11 @@ it("names a clock wait by its time and keeps it apart from work until it comes",
 
 it("names another sleep loop by what it checks, and still shows it as work", () => {
   const wait = run({ background: true, description: null, command: "until grep -q Done out.log; do sleep 2; done" });
-  expect([isWatcher(wait), runLabel(wait)]).toEqual([false, "Wait until grep -q Done out.log"]);
+  expect([isWatcher(wait, now), runLabel(wait, now)]).toEqual([false, "Wait until grep -q Done out.log"]);
+});
+
+it("labels a list of runs at the time given, not at each one's place in it", () => {
+  const command = 'until [ "$(date -u +%H%M)" -ge 1518 ]; do sleep 20; done; ./check';
+  const waits = [1, 2].map((n) => run({ id: `w${n}`, background: true, description: null, started_at: "2099-01-01T14:55:00Z", command }));
+  expect(waits.map((r) => runLabel(r, Date.parse("2099-01-01T15:20:00Z")))).toEqual(["./check", "./check"]);
 });

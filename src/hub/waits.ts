@@ -33,7 +33,8 @@ function clockTime(word: string, condition: string, run: Pick<Run, "command" | "
   if (format === "%s") return Number(digits) * 1000;
   const at = new Date(run.started_at);
   if (Number.isNaN(at.getTime())) return null;
-  // A clock without a date means the day the command began.
+  // A clock without a date is compared as a number, so it means the day the
+  // command began: at 23:50 the shell takes 0005 for long past, not tomorrow.
   const full = digits.padStart(format === "%H%M" ? 4 : 6, "0");
   const [h, min, s] = [full.slice(0, 2), full.slice(2, 4), full.slice(4, 6) || "0"].map(Number);
   if (h > 23 || min > 59 || s > 59) return null;

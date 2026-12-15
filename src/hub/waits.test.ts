@@ -17,6 +17,11 @@ it("finds the time a sleep loop waits for", () => {
   expect(until("until [ $(date +%H%M) -ge 0905 ]; do sleep 5; done")).toBe(local.toISOString());
 });
 
+it("takes a time of day as on the day the command began, as the shell does", () => {
+  const late = sleepLoop({ command: "until [ $(date -u +%H%M) -ge 0005 ]; do sleep 5; done", started_at: "2099-01-01T23:50:00Z" });
+  expect(new Date(late!.until!).toISOString()).toBe("2099-01-01T00:05:00.000Z");
+});
+
 it("leaves out a loop that waits for something else, or not at all", () => {
   expect(until('until [ "$(gh run view 7 --json status -q .status)" = completed ]; do sleep 30; done')).toBeNull();
   expect(until("while [ $(date -u +%H%M) -ge 1518 ]; do sleep 5; done"), "ends when the time is not past").toBeNull();

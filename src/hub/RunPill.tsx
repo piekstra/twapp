@@ -34,10 +34,10 @@ function useTick(on: boolean, every: number) {
   }, [on, every]);
 }
 
-function tone(run: Run): string {
+function tone(run: Run, now: number): string {
   switch (run.state) {
     case "running":
-      if (isWatcher(run)) return "quiet";
+      if (isWatcher(run, now)) return "quiet";
       return run.waiting ? "waiting" : "working";
     case "failed":
       return "error";
@@ -149,13 +149,13 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
   // A program says how far it is or what it waits on; show that while it runs.
   const told = isRunning(run) && (run.waiting || run.progress != null);
   return (
-    <li className={`run-row tone-${tone(run)}`}>
+    <li className={`run-row tone-${tone(run, now)}`}>
       <span className="run-dot" aria-hidden="true" />
       <span className="run-label" title={label}>
         {label}
       </span>
       <span className="run-meta">
-        {isRunning(run) && isWatcher(run) ? sinceClock(run, now) : isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
+        {isRunning(run) && isWatcher(run, now) ? sinceClock(run, now) : isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
       </span>
       {(kind || named) && (
         <span className="run-detail">
@@ -185,9 +185,9 @@ function Watchers({ watching, outputs, now, after }: { watching: Run[]; outputs?
     <div className={`watchers${after ? " after-runs" : ""}`}>
       <button className="watchers-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <EyeIcon />
-        <span className="watchers-names" title={watching.map(runLabel).join("\n")}>
+        <span className="watchers-names" title={watching.map((r) => runLabel(r, now)).join("\n")}>
           Watching {watching.length}
-          {!open && `: ${watching.map(watchedLabel).join(", ")}`}
+          {!open && `: ${watching.map((r) => watchedLabel(r, now)).join(", ")}`}
         </span>
       </button>
       {open && (
@@ -221,10 +221,10 @@ export default function RunPill({
   const ref = useRef<HTMLDivElement>(null);
   const now = Date.now();
   const shown = pillRuns(runs, now);
-  const watching = watchers(runs);
+  const watching = watchers(runs, now);
   const running = shown.some(isRunning);
   // Seconds while something works; otherwise often enough to drop ended runs.
-  useTick(shown.length > 0, running ? 1000 : 15000);
+  useTick(shown.length > 0 || watching.length > 0, running ? 1000 : 15000);
 
   // A run that ends, or starts waiting on the user, is said once to a
   // screen reader, not every tick.
@@ -234,8 +234,8 @@ export default function RunPill({
     const { said, next } = announceChanges(states.current, runs ?? []);
     states.current = next;
     // A watcher that ended well is not news: the agent took it up.
-    const changed = workRuns(said);
-    if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
+    const changed = workRuns(said, now);
+    if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r, now)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
   // Cleared once said, so nothing repeats it later.
   useEffect(() => {
@@ -290,7 +290,7 @@ export default function RunPill({
       {status}
       <div
         ref={ref}
-        className={`run-pill ${lead ? `tone-${tone(lead)}` : "tone-quiet watching"}${open ? " open" : ""}`}
+        className={`run-pill ${lead ? `tone-${tone(lead, now)}` : "tone-quiet watching"}${open ? " open" : ""}`}
         onFocus={() => (focused.current = true)}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focused.current = false;
@@ -307,13 +307,13 @@ export default function RunPill({
           className="run-pill-head"
           onClick={() => (open ? close() : setOpen(true))}
           aria-expanded={open}
-          aria-label={lead ? [runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ") : watchingWords}
-          title={lead ? (runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now") : `Watching: ${watching.map(watchedLabel).join(", ")}`}
+          aria-label={lead ? [runLabel(lead, now), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ") : watchingWords}
+          title={lead ? (runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now") : `Watching: ${watching.map((r) => watchedLabel(r, now)).join(", ")}`}
         >
           {lead ? (
             <>
               <span className="run-dot" aria-hidden="true" />
-              <span className="run-pill-label">{runLabel(lead)}</span>
+              <span className="run-pill-label">{runLabel(lead, now)}</span>
               {others > 0 && <span className="run-pill-more">+{others}</span>}
               <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? `${known != null ? `${known}% · ` : ""}${runSpan(lead, now)}` : runStateLabel(lead)}</span>
             </>
@@ -377,6 +377,7 @@ function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<s
  * runs now; what only watches, and what ended in the last half hour, have a
  * line of their own below it. */
 export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
+  const now = Date.now();
   // Folded until opened, and then kept as the user left it: the pill names the
   // command that matters most, and For you lists what waits on the user.
   const [open, setOpen] = useState(() => {
@@ -395,12 +396,13 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
       // Not kept past this visit.
     }
   };
-  const work = workRuns(runs);
+  const work = workRuns(runs, now);
   const running = work.filter(isRunning);
   const ended = work.filter((r) => !isRunning(r));
-  const watching = watchers(runs);
+  const watching = watchers(runs, now);
   useTick(running.length > 0 && open, 1000);
-  const now = Date.now();
+  // A wait for a clock time becomes work when the time comes.
+  useTick(watching.length > 0, 15000);
   return (
     <>
       {running.length > 0 && (
