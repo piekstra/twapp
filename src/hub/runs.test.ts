@@ -54,9 +54,9 @@ it("leads the pill with the newest running run, then fresh failures, then other 
   expect(pillRuns([runs[1]], Date.parse("2099-01-01T09:19:30Z") + PILL_FRESH_MS)).toEqual([]);
 });
 
-it("labels a run by its description, else its command's first line", () => {
+it("labels a run by its description, else its command without setup", () => {
   expect(runLabel(run({ description: "Run the unit tests" }), now)).toBe("Run the unit tests");
-  expect(runLabel(run({ command: "set -e\nmake" }), now)).toBe("set -e");
+  expect(runLabel(run({ command: "set -e\nmake" }), now)).toBe("make");
 });
 
 it("says how long a run ran and how it ended", () => {

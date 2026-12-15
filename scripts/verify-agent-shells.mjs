@@ -379,6 +379,24 @@ try {
     results.push('clock wait: ok');
     await page.close();
   }
+  // Without a description a command is named by what it does, not where.
+  {
+    const command = 'cd /private/tmp/agent/s/230556/scratchpad; S=$(git -C api rev-parse HEAD); (cr review https://github.com/example/api/pull/748 --rerun > cr.log 2>&1; echo done)';
+    const page = await open(browser, 'light', 340, snapshotWith([
+      run({ id: 'c1', background: true, description: null, started_at: ago(757), command, last_event: 'version 2.4.1' }),
+      run({ id: 'c2', background: true, description: null, started_at: ago(1153), command: 'cd /private/tmp/agent/s/230556/scratchpad && ./release api 2.4.1', last_event: 'staging | api' }),
+    ], []));
+    await page.locator('.run-pill-head').click();
+    const labels = page.locator('.run-pill .run-row .run-label');
+    assert.ok((await labels.nth(0).innerText()).startsWith('cr review api#748'), await labels.nth(0).innerText());
+    assert.equal(await labels.nth(0).getAttribute('title'), command);
+    assert.equal(await labels.nth(1).innerText(), './release api 2.4.1');
+    assert.equal(await page.locator('.run-pill .run-command').count(), 0);
+    await page.waitForTimeout(400);
+    await page.locator('.run-pill').screenshot({ path: path.join(dir, 'command-labels.png') });
+    results.push('command labels: ok');
+    await page.close();
+  }
 
   // A run that says how far it is fills the pill's bar; another sweeps it.
   for (const theme of ['light', 'dark']) {

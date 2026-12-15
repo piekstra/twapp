@@ -1,4 +1,5 @@
 import type { FeedDetail, FeedRecord, Run } from "./api";
+import { commandLabel } from "./commandLabel";
 import { clockLabel, sleepLoop } from "./waits";
 
 /** How long an ended run stays in the status pill. The panel lists it for
@@ -6,7 +7,7 @@ import { clockLabel, sleepLoop } from "./waits";
 export const PILL_FRESH_MS = 3 * 60_000;
 
 /** The agent's description, else what a sleep loop waits for or goes on to
- * do, else the command. */
+ * do, else the command without its setup. */
 export function runLabel(run: Run, now: number): string {
   if (run.description) return run.description;
   const loop = sleepLoop(run);
@@ -14,7 +15,7 @@ export function runLabel(run: Run, now: number): string {
     if (loop.until == null) return `Wait until ${loop.condition}`;
     if (now < loop.until) return `Wait until ${clockLabel(loop.until, now)}`;
   }
-  return (loop?.then || run.command).split("\n")[0] || "command";
+  return commandLabel(loop?.then || run.command);
 }
 
 /** Whether a run sleeps until a time that has not come. After it, whatever
@@ -29,7 +30,7 @@ export function isRunning(run: Run): boolean {
 }
 
 /** Commands that only wait for something to happen. */
-const WAITING_COMMAND = /^(?:cd [^&;\n]+(?:&&|;)\s*)?(?:twapp (?:decision|action|blocker) wait|slck (?:--profile \S+ )?watch (?:wait|listen))\b/;
+const WAITING_COMMAND = /^(?:twapp (?:decision|action|blocker) wait|slck (?:--profile \S+ )?watch (?:wait|listen))\b/;
 const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
 
 /**
@@ -43,7 +44,7 @@ const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
 export function isWatcher(run: Run, now: number): boolean {
   if (run.waiting || run.progress != null || run.feed) return false;
   if (run.kind === "monitor") return true;
-  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? "") || (isRunning(run) && waitsForTime(run, now)));
+  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(commandLabel(run.command)) || WAITING_WORDS.test(run.description ?? "") || (isRunning(run) && waitsForTime(run, now)));
 }
 
 /** The watchers running now. */

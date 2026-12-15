@@ -130,7 +130,7 @@ twapp progress "Load rows" --total 5000 --match 'processed=(\d+)' -- python load
 - It reads the command's output for lines like `8,500 of 22,303`, `[3/12]` or `42%`. When you write the script, print one every few seconds or every batch, with the total. For a script you cannot change, pass `--match` and, when the output never says how many there are, `--total`.
 - Output passes through unchanged and the exit code is the command's, so use it inside the Bash call as you would the command itself, in the background as usual. It goes around the command that does the work, not around a pipeline: use `-- sh -c '...'` for one.
 - Title it with what it does and where, in the user's words.
-- Give every background command a description, also one that only waits ("Wait for the 15:18 sync"): without one the window names only a loop that sleeps until a time or a condition, and shows the shell text of anything else.
+- Give every background command a description, also one that only waits ("Wait for the 15:18 sync"): without one the window names only a loop that sleeps until a time or a condition, and shows the shell text of anything else, from its first command after any `cd` and variables.
 - Commands that write a status feed themselves already show their progress; do not wrap them. `twapp progress` wraps a command as it starts and cannot pick up one already running.
 
 ## Notes
