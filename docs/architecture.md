@@ -425,10 +425,16 @@ under `~/.local/share/twapp/journal/`.
   `activity/<day>.jsonl` with the session, its effort, ticket, headline, main
   effort and tangent. A summary that repeats the session's previous headline
   is not appended again.
+- **Programs.** When a command whose program writes a status feed ends, the
+  window appends how it ended to `programs/<day>.jsonl`, once per run: the
+  session, the program, what it did, its outcome and its last message. The feed
+  itself goes with its session or after a day, before the entry is written. A
+  program that does not name its work (its run has no title) is left out, and a
+  day with nothing but programs counts as having no activity.
 - **Facts.** An entry's facts are gathered for the day from the trail and the
   session directories: the prompts typed that day and the agent's closing
   message of each turn (Claude transcripts, Codex `history.jsonl` prompts),
-  notes written that day, the day's tangents and tangent share from
+  notes written that day, how the programs its agent ran ended, the day's tangents and tangent share from
   `.twapp-yaks.json`, and the blockers opened, noted, changed or resolved that
   day or still open when it ended. The facts are saved with the entry, and
   writing an entry again keeps sessions an earlier write recorded, so an entry

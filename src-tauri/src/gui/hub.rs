@@ -867,6 +867,8 @@ pub struct Hub {
     focused: std::sync::atomic::AtomicBool,
     /// What the dock icon's progress bar shows now.
     dock: Mutex<Option<DockProgress>>,
+    /// The feed runs whose end this window has kept for the journal.
+    recorded: Mutex<std::collections::HashSet<String>>,
     summarizer: Summarizer,
     /// What the last disk measurement found per session, and whether one is
     /// running; kept here so a view that closes mid-measurement loses nothing.
@@ -902,6 +904,7 @@ impl Hub {
             copied: parking_lot::Condvar::new(),
             focused: std::sync::atomic::AtomicBool::new(true),
             dock: Mutex::new(None),
+            recorded: Mutex::new(Default::default()),
             summarizer,
             disk: Mutex::new(HashMap::new()),
             disk_running: std::sync::atomic::AtomicBool::new(false),
@@ -2536,6 +2539,7 @@ impl Hub {
         let mut summaries: Vec<SummaryRequest> = Vec::new();
         let mut newly_waiting = false;
         let mut context_changed = false;
+        let mut programs: Vec<crate::journal::ProgramRun> = Vec::new();
         {
             let mut inner = self.inner.lock();
             for (w, status, context_check) in results {
@@ -2551,6 +2555,7 @@ impl Hub {
                 if status != session.status {
                     changed.push(session.key.clone());
                 }
+                programs.extend(status.runs.iter().filter_map(|r| crate::journal::ProgramRun::of(&session.key, r)));
                 session.status = status;
                 if context_check.map(|c| c.1) != session.context_check.map(|c| c.1) {
                     context_changed = true;
@@ -2591,6 +2596,7 @@ impl Hub {
         for key in changed {
             self.emit_status(&key);
         }
+        self.record_programs(programs);
         for req in summaries {
             self.summarizer.request(req);
         }
@@ -2604,6 +2610,23 @@ impl Hub {
             self.archive_done_tasks();
         }
         self.update_badge();
+    }
+
+    /// Keep how programs ended for the journal, each once. One that could not
+    /// be written is tried again on the next poll, while its feed is there.
+    fn record_programs(&self, programs: Vec<crate::journal::ProgramRun>) {
+        for mut p in programs {
+            if self.recorded.lock().contains(&p.run) {
+                continue;
+            }
+            p.session = read_session(Path::new(&p.key)).map(|d| d.name).unwrap_or_default();
+            match crate::journal::record_program(&crate::journal::default_root(), &p) {
+                Ok(_) => {
+                    self.recorded.lock().insert(p.run);
+                }
+                Err(e) => log::warn!("journal a program's end: {}", e),
+            }
+        }
     }
 
     /// Archive each quick task its agent marked done, once it is ready
@@ -2687,6 +2710,9 @@ impl Hub {
 
     fn update_badge(&self) {
         use tauri::Manager;
+        // Held from reading the runs to setting the bar, so of two calls at
+        // once the later one's reading is what stays.
+        let mut shown = self.dock.lock();
         let (count, progress) = {
             let inner = self.inner.lock();
             (
@@ -2697,7 +2723,6 @@ impl Hub {
         let Some(window) = self.app.get_webview_window("main") else { return };
         let _ = window.set_badge_count(if count > 0 { Some(count as i64) } else { None });
         // Set only when it changes: each call redraws the dock icon.
-        let mut shown = self.dock.lock();
         if *shown != progress && window.set_progress_bar(progress_bar(progress)).is_ok() {
             *shown = progress;
         }
