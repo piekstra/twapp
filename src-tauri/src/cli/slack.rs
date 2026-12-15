@@ -53,6 +53,10 @@ use super::approvals;
 use super::asks::{self, Ask, AskKind, AskStatus};
 use super::config::SlackRoute;
 
+pub mod clicks;
+
+/// What an error says when `slck` itself could not be run.
+const NOT_STARTED: &str = "starting slck";
 /// How long one `slck` call may take before it counts as hung.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the upload of one file may take: a minute, and a second for
@@ -71,6 +75,15 @@ const ATTACH_RETRY: Duration = Duration::from_secs(10 * 60);
 const POLL_RECENT: Duration = Duration::from_secs(60);
 const POLL_LATER: Duration = Duration::from_secs(5 * 60);
 const RECENT: chrono::Duration = chrono::Duration::days(1);
+/// How many threads one pass reads, the longest unread first, and how many
+/// cards it posts or edits for open decisions: the rest wait for the next
+/// pass, so a new approval request never waits behind all of them.
+const READS_PER_PASS: usize = 5;
+const CARDS_PER_PASS: u32 = 5;
+/// How long a route's clicks may be unreadable before its cards lose their
+/// buttons: a listener that reconnects, or a window that started before
+/// `slck` could be found, does not edit every open card twice.
+const LISTENER_GRACE: chrono::Duration = chrono::Duration::seconds(60);
 /// After a failed call, the first wait before the route's next one; it
 /// doubles with each failure in a row, up to `BACKOFF_MOST`.
 const BACKOFF: Duration = Duration::from_secs(60);
@@ -119,6 +132,23 @@ pub struct RouteState {
     pub since: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CallFailure>,
+    /// When the route's listener last took no clicks. Slack does not send
+    /// those again, so cards open then say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Gap>,
+}
+
+/// A time without a listener, as far as twapp saw it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gap {
+    pub from: String,
+    /// None while it lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Only `slck` could not be run, as right after a login, so the listener
+    /// may have kept every click.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 impl RouteState {
@@ -227,6 +257,10 @@ pub struct Post {
     /// How many picture uploads in a row failed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub picture_failures: u32,
+    /// Whether an answer given in Slack was taken up from the session's
+    /// asks, to be sent to the session: once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -986,6 +1020,17 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Op
     Card { text: format!("{}. <@{}> {}", summary_line(ask.kind, &ask.title, from), owner, how), blocks }
 }
 
+/// The card, saying that clicks between these times were not heard: Slack
+/// does not send them again, and nothing tells which card they were on.
+fn with_gap(mut card: Card, gap: Option<&Gap>) -> Card {
+    let Some((from, to)) = gap.and_then(|g| Some((when(&g.from)?, when(g.to.as_deref()?)?))) else { return card };
+    if card.blocks.iter().any(|b| b["type"] == "actions") {
+        let note = format!(":warning: twapp could not hear buttons from {} to {}. If you pressed one then, press it again.", from, to);
+        card.blocks.insert(card.blocks.len() - 1, context(&[note]));
+    }
+    card
+}
+
 /// A button's value for an option: a digest of its text, so a click on a
 /// card showing older options cannot pick whatever option now sits there.
 pub fn option_key(option: &str) -> String {
@@ -1330,6 +1375,14 @@ pub struct Engine<S: Slack> {
     /// Whether this pass made its upload: one file per pass, so a slow
     /// upload holds up the reading of replies and clicks for one file only.
     uploaded: bool,
+    /// Threads due this pass that wait for a later one.
+    unread: BTreeSet<(String, String)>,
+    /// Cards this pass may still post or edit for open decisions.
+    cards_left: u32,
+    /// Whether this pass left work for the next, which should come soon.
+    pub behind: bool,
+    /// What the threads taking clicks did with the cards (`clicks`).
+    pub shared: std::sync::Arc<clicks::Shared>,
 }
 
 /// What one pass did with each route's calls.
@@ -1341,7 +1394,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1355,6 +1408,8 @@ impl<S: Slack> Engine<S> {
         let mut state = load_state(&self.state_path);
         let mut changed = false;
         self.uploaded = false;
+        self.cards_left = CARDS_PER_PASS;
+        self.behind = false;
         for name in take_resume(&self.state_path) {
             if let Some(entry) = state.routes.get_mut(&name) {
                 entry.error = None;
@@ -1372,12 +1427,12 @@ impl<S: Slack> Engine<S> {
             let settings = route.settings();
             let entry = state.routes.entry(route.name.clone()).or_insert_with(|| {
                 changed = true;
-                RouteState { settings: settings.clone(), since: now.to_rfc3339(), error: None }
+                RouteState { settings: settings.clone(), since: now.to_rfc3339(), error: None, gap: None }
             });
             if entry.settings != settings {
                 // Changed settings make it another route: start again from
                 // now, with calls allowed.
-                *entry = RouteState { settings, since: now.to_rfc3339(), error: None };
+                *entry = RouteState { settings, since: now.to_rfc3339(), error: None, gap: None };
                 state.sending.retain(|s| s.route != route.name);
                 self.retry_at.remove(&route.name);
                 changed = true;
@@ -1405,6 +1460,11 @@ impl<S: Slack> Engine<S> {
             }
         }
         let mut calls = Calls::default();
+        for route in self.routes.iter().map(|r| r.name.clone()).collect::<Vec<_>>() {
+            if let Some(hung) = self.shared.take_hung(&route) {
+                self.fail(&mut state, &route, hung, &mut calls, now);
+            }
+        }
         let (route_of, also) = self.pass(&mut state, host, &mut calls, now);
         let mut changed = false;
         for name in calls.ok.difference(&calls.failed) {
@@ -1472,6 +1532,13 @@ impl<S: Slack> Engine<S> {
         }
     }
 
+    /// Whether the route's clicks became unreadable moments ago, so its open
+    /// cards stay as they are for now.
+    fn settling(&self, state: &State, route: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+        !self.pressable(route)
+            && state.routes.get(route).and_then(|r| r.gap.as_ref()).filter(|g| g.to.is_none()).and_then(|g| chrono::DateTime::parse_from_rfc3339(&g.from).ok()).is_some_and(|from| now - from.with_timezone(&chrono::Utc) < LISTENER_GRACE)
+    }
+
     /// Whether the route's cards carry buttons: its listener takes clicks.
     fn pressable(&self, route: &str) -> bool {
         matches!(self.clicks.get(route), Some(Ok(_)))
@@ -1479,8 +1546,9 @@ impl<S: Slack> Engine<S> {
 
     /// Read each route's clicks from its listener, for the routes in use:
     /// since its oldest open post, or from now when it has none.
-    fn read_clicks(&mut self, state: &State, used: &BTreeSet<String>, now: chrono::DateTime<chrono::Utc>) {
+    fn read_clicks(&mut self, state: &mut State, used: &BTreeSet<String>, now: chrono::DateTime<chrono::Utc>) {
         let mut clicks = HashMap::new();
+        let mut changed = false;
         for route in self.routes.iter().filter(|r| used.contains(&r.name)) {
             let since = state
                 .posts
@@ -1498,9 +1566,55 @@ impl<S: Slack> Engine<S> {
                 };
                 log_line(&self.state_path, &line);
             }
+            if let Some(entry) = state.routes.get_mut(&route.name) {
+                let lasting = entry.gap.as_ref().is_some_and(|g| g.to.is_none());
+                if read.is_ok() && lasting {
+                    entry.gap = entry.gap.take().map(|g| Gap { to: Some(now.to_rfc3339()), ..g });
+                    changed = true;
+                } else if let Err(e) = &read {
+                    let unsure = e.starts_with(NOT_STARTED);
+                    if !lasting {
+                        entry.gap = Some(Gap { from: now.to_rfc3339(), to: None, unsure });
+                        changed = true;
+                    } else if let Some(gap) = entry.gap.as_mut().filter(|g| g.unsure && !unsure) {
+                        gap.unsure = false;
+                        changed = true;
+                    }
+                }
+            }
             clicks.insert(route.name.clone(), read);
         }
         self.clicks = clicks;
+        if changed {
+            let _ = save_state(&self.state_path, state);
+        }
+    }
+
+    /// Pick the threads this pass reads: of those due, the longest unread.
+    fn plan_reads(&mut self, state: &State, calls: &Calls, now: chrono::DateTime<chrono::Utc>) {
+        let mut due: Vec<(Option<Instant>, (String, String))> = state
+            .posts
+            .iter()
+            .filter(|p| !p.closed && !self.waits(state, &p.route, calls) && self.is_due(p, now))
+            .map(|p| (p.session.clone(), p.ask.clone()))
+            .map(|key| (self.polled.get(&key).copied(), key))
+            .collect();
+        due.sort();
+        self.unread = due.into_iter().skip(READS_PER_PASS).map(|(_, key)| key).collect();
+        self.behind |= !self.unread.is_empty();
+    }
+
+    /// Take one of the pass's cards for an item; an approval's always goes.
+    fn may_send(&mut self, kind: AskKind) -> bool {
+        if kind == AskKind::Approval {
+            return true;
+        }
+        if self.cards_left == 0 {
+            self.behind = true;
+            return false;
+        }
+        self.cards_left -= 1;
+        true
     }
 
     fn repos(&mut self, session: &str) -> Vec<String> {
@@ -1553,14 +1667,16 @@ impl<S: Slack> Engine<S> {
             .chain(state.posts.iter().filter(|p| !p.finished()).map(|p| p.route.clone()))
             .collect();
         self.read_clicks(state, &used, now);
+        self.plan_reads(state, calls, now);
         let mut sessions: BTreeSet<String> = hosted.iter().cloned().collect();
         sessions.extend(state.posts.iter().filter(|p| !p.finished()).map(|p| p.session.clone()));
-        for session in sessions {
+        // Approval requests first: a session waits on each.
+        for (session, first) in sessions.iter().map(|s| (s.clone(), true)).chain(sessions.iter().map(|s| (s.clone(), false))) {
             let dir = PathBuf::from(&session);
             let name = names.get(&session).cloned().unwrap_or_else(|| host.name(&session));
             let effort = efforts.get(&session).cloned().unwrap_or_else(|| host.effort(&session));
             let from = Origin { session: &name, effort: effort.as_deref() };
-            match asks::end_stale_approvals(&dir) {
+            match if first { asks::end_stale_approvals(&dir) } else { Ok(false) } {
                 Ok(true) => host.changed(),
                 Ok(false) => {}
                 Err(e) => log::warn!("approval requests of {}: {}", session, e),
@@ -1573,14 +1689,19 @@ impl<S: Slack> Engine<S> {
                     continue;
                 }
             };
+            let turn = |kind: AskKind| (kind == AskKind::Approval) == first;
+            let asks: Vec<Ask> = asks.into_iter().filter(|a| turn(a.kind)).collect();
             if let Some(route) = route_of.get(&session).cloned().flatten() {
                 self.post_new(state, &session, from, &asks, &route, calls, now);
             }
             for index in 0..state.posts.len() {
-                if state.posts[index].session != session || state.posts[index].finished() {
+                if state.posts[index].session != session || state.posts[index].finished() || !turn(state.posts[index].kind) {
                     continue;
                 }
-                let ask = asks.iter().find(|a| a.id == state.posts[index].ask).cloned();
+                // Read again: a click may have answered it since the calls
+                // before this one.
+                let Ok(current) = asks::load_for_update(&dir) else { continue };
+                let ask = current.into_iter().find(|a| a.id == state.posts[index].ask);
                 let route = state.posts[index].route_in(&self.routes).cloned();
                 if route.is_none() {
                     let ask_id = state.posts[index].ask.clone();
@@ -1651,7 +1772,7 @@ impl<S: Slack> Engine<S> {
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
                 && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
                 && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
-            if !new || self.waits(state, &route.name, calls) {
+            if !new || self.waits(state, &route.name, calls) || !self.may_send(ask.kind) {
                 continue;
             }
             // Recorded before the send, so a window that quits during it
@@ -1662,7 +1783,8 @@ impl<S: Slack> Engine<S> {
                 self.fail(state, &route.name, e, calls, now);
                 continue;
             }
-            let card = open_card(ask, from, &route.owner, self.pressable(&route.name), None);
+            let pressable = self.pressable(&route.name) || self.settling(state, &route.name, now);
+            let card = open_card(ask, from, &route.owner, pressable, None);
             let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
             let sent = self.sendable(&card, &what);
             let result = match self.slack.post(&Target::from(route), &sent) {
@@ -1710,7 +1832,10 @@ impl<S: Slack> Engine<S> {
                         shown_pictures: Vec::new(),
                         picture_refusals: 0,
                         picture_failures: 0,
+                        taken: false,
                     });
+                    // Its thread is empty: the first read can wait its turn.
+                    self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
                     if let Err(e) = self.save(state) {
                         self.fail(state, &route.name, e, calls, now);
                     }
@@ -1751,6 +1876,16 @@ impl<S: Slack> Engine<S> {
         let post = state.posts[index].clone();
         let from = post.origin(from);
         let mut called = false;
+        // Recorded from a click by `clicks`, which leaves the rest to here.
+        if let Some(answered) = ask.as_ref().filter(|a| !a.is_open() && !post.closed && !post.taken && a.closed_by.as_deref() == Some("slack")) {
+            let entry = &mut state.posts[index];
+            entry.taken = true;
+            entry.error = None;
+            if answered.kind != AskKind::Approval && entry.deliver.is_none() {
+                entry.deliver = Some(answered.message());
+            }
+            self.save(state)?;
+        }
         if route.is_some() {
             let to = post.target();
             if let Some(open) = ask.clone().filter(|a| a.is_open() && !post.closed) {
@@ -1776,12 +1911,25 @@ impl<S: Slack> Engine<S> {
             }
             // An approved command still running has its result to show.
             let closed = ask.as_ref().is_none_or(|a| !a.is_open() && !a.running());
+            if let Some(shown) = self.shared.shown(&post.ts) {
+                state.posts[index].shown = shown;
+            }
             let card = match ask.as_ref().filter(|a| a.is_open()) {
-                Some(open) => open_card(open, from, &post.owner, self.pressable(&post.route), Some(&state.posts[index])),
+                Some(open) => {
+                    // Only a listener gone for a while takes the buttons off.
+                    let gap = state.routes.get(&post.route).and_then(|r| r.gap.as_ref()).filter(|g| !g.unsure && g.to.as_deref().is_some_and(|to| later(to, &post.posted_at)));
+                    let card = |pressable| with_gap(open_card(open, from, &post.owner, pressable, Some(&state.posts[index])), gap);
+                    let (now_card, with_buttons) = (card(self.pressable(&post.route)), card(true));
+                    if self.settling(state, &post.route, now) && with_buttons.digest() == state.posts[index].shown { with_buttons } else { now_card }
+                }
                 None => closed_card(ask.as_ref(), post.kind, post.title.as_deref(), from, &post.owner, Some(&state.posts[index])),
             };
-            if card.digest() != state.posts[index].shown && !post.closed {
+            let open = ask.as_ref().is_some_and(|a| a.is_open());
+            let differs = card.digest() != state.posts[index].shown && !post.closed;
+            if differs && (!open || self.may_send(post.kind)) {
                 called = true;
+                let shared = self.shared.clone();
+                let _editing = shared.editing(&post.ts);
                 let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
                 let sent = self.sendable(&card, &what);
                 let mut shown = card.digest();
@@ -1947,7 +2095,7 @@ impl<S: Slack> Engine<S> {
                     self.slack.permalink(to, &post.ts)
                 }
             };
-            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &link));
+            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &link, false));
             if outcome.is_ok() {
                 state.posts[index].clicks_seen = Some(click.at.clone());
                 passed = true;
@@ -2101,14 +2249,18 @@ impl<S: Slack> Engine<S> {
     }
 
     fn due(&mut self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let key = (post.session.clone(), post.ask.clone());
+        let due = !self.unread.contains(&key) && self.is_due(post, now);
+        if due {
+            self.polled.insert(key, Instant::now());
+        }
+        due
+    }
+
+    fn is_due(&self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
         let recent = chrono::DateTime::parse_from_rfc3339(&post.posted_at).is_ok_and(|at| now - at.with_timezone(&chrono::Utc) < RECENT);
         let every = if recent { POLL_RECENT } else { POLL_LATER };
-        let key = (post.session.clone(), post.ask.clone());
-        if self.polled.get(&key).is_some_and(|at| at.elapsed() < every) {
-            return false;
-        }
-        self.polled.insert(key, Instant::now());
-        true
+        self.polled.get(&(post.session.clone(), post.ask.clone())).is_none_or(|at| at.elapsed() >= every)
     }
 
     /// Read the thread for the owner's answer and record the first one.
@@ -2156,7 +2308,7 @@ impl<S: Slack> Engine<S> {
                 None => self.slack.permalink(to, &reply.ts)?,
             };
             // Past the reply only once it is recorded, or the item closed.
-            let recorded = self.record(state, index, dir, ask, status, &answer, &link)?;
+            let recorded = self.record(state, index, dir, ask, status, &answer, &link, true)?;
             state.posts[index].seen = Some(reply.ts.clone());
             return Ok(recorded);
         }
@@ -2167,7 +2319,7 @@ impl<S: Slack> Engine<S> {
                     Some(link) => link.clone(),
                     None => self.slack.permalink(to, &post.ts)?,
                 };
-                return self.record(state, index, dir, ask, AskStatus::Done, "", &link);
+                return self.record(state, index, dir, ask, AskStatus::Done, "", &link, true);
             }
         }
         Ok(None)
@@ -2175,28 +2327,18 @@ impl<S: Slack> Engine<S> {
 
     /// Record the answer in the session's asks. `None` when the item closed
     /// or went since it was read; an error when it is still open but could
-    /// not be recorded, so the reply is read again.
+    /// not be recorded, so the reply is read again. With `acknowledge` the
+    /// thread is told; a click shows on the card itself.
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, link: &str) -> Result<Option<Ask>, CallError> {
-        let source = format!("slack:{} {}", state.posts[index].owner, link);
-        let recorded = asks::update(dir, &ask.id, |a| {
-            if !a.is_open() {
-                return Err("closed meanwhile".into());
-            }
-            // What is approved is what the card showed.
-            if a.kind == AskKind::Approval && (!a.live(chrono::Utc::now()) || approvals::key(a) != approvals::key(ask)) {
-                return Err("the request ended or changed".into());
-            }
-            a.close(status, Some(answer), "slack");
-            a.source = Some(source.clone());
-            Ok(())
-        });
+    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
+        let recorded = close_from_slack(dir, ask, status, answer, &state.posts[index].owner, link);
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
                 // The process that asked for an approval reads the answer.
+                state.posts[index].taken = true;
                 if ask.kind != AskKind::Approval {
-                    state.posts[index].acknowledge = true;
+                    state.posts[index].acknowledge = acknowledge;
                     state.posts[index].deliver = Some(recorded.message());
                 }
                 state.posts[index].error = None;
@@ -2214,6 +2356,28 @@ impl<S: Slack> Engine<S> {
             }
         }
     }
+}
+
+/// Close the item with an answer given in Slack, unless it closed or changed
+/// since it was read.
+fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owner: &str, link: &str) -> Result<Ask, String> {
+    asks::update(dir, &ask.id, |a| {
+        if !a.is_open() {
+            return Err("closed meanwhile".into());
+        }
+        // What is approved is what the card showed.
+        if a.kind == AskKind::Approval && (!a.live(chrono::Utc::now()) || approvals::key(a) != approvals::key(ask)) {
+            return Err("the request ended or changed".into());
+        }
+        a.close(status, Some(answer), "slack");
+        a.source = Some(format!("slack:{} {}", owner, link));
+        Ok(())
+    })
+}
+
+fn later(at: &str, than: &str) -> bool {
+    let time = |t| chrono::DateTime::parse_from_rfc3339(t).ok();
+    time(at).zip(time(than)).is_some_and(|(at, than)| at > than)
 }
 
 /// Answers to send a session in one message.
@@ -2267,7 +2431,7 @@ impl Slck {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| CallError::Failed(format!("starting slck: {}", e)))?;
+            .map_err(|e| CallError::Failed(format!("{}: {}", NOT_STARTED, e)))?;
         if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
             let _ = pipe.write_all(text.as_bytes());
         }

@@ -619,7 +619,8 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
 
 `cli/slack.rs` posts decisions and approval requests to Slack and takes their answers
 from there, run by `gui/slack.rs` every 20 seconds (every 4 while
-an approval request waits or its command runs) while `slack_asks.routes`
+an approval request waits or its command runs, every second after a pass that left work)
+while `slack_asks.routes`
 in `config.yaml` sets at least one route.
 
 - **Routes.** Each route names a `slck` profile (which picks the
@@ -685,8 +686,10 @@ in `config.yaml` sets at least one route.
   answer is recorded with `closed_by: slack` and `source: slack:<user id>
   <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
-  `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
-  nothing is typed. The session in view and parked sessions count. An
+  `Hub::waits_for_input` holds: the main tab runs, the turn has ended
+  (agents it started may still work) and nothing is typed. What the terminal
+  sends on its own (focus, cursor and device reports, the mouse) is not
+  typing (`draft_after`). The session in view and parked sessions count. An
   answer the session's `wait` took (`delivered_at`) is not sent. One whose
   `wait` still runs (its `waiter` process exists) is left to it for
   `WAIT_FIRST` (10 seconds) after it was recorded, then sent as usual; one
@@ -714,7 +717,27 @@ in `config.yaml` sets at least one route.
   answer nothing are logged and passed over. Each post keeps the newest click handled
   (`clicks_seen`), which moves past a click only once it is handled, as for
   replies. Slack needs nothing back for a click beyond the listener's
-  acknowledgement; the card is edited on the next pass.
+  acknowledgement, and the thread gets no reply: the card shows the answer.
+- **Clicks between passes.** A pass makes one call after another, so
+  `clicks.rs` takes clicks apart from it, with two threads per route. One
+  reads the route's clicks every second and records each in the session's
+  asks, both local files, so an approved command starts within a few
+  seconds. The other edits the cards to show the answer, an approval's
+  first; after a failed edit it leaves the cards to the engine for a minute,
+  and one that hung stops the route. The threads never write `state.json`:
+  the next pass finds the answer in the asks, marks the post `taken` and
+  sends it to the session. `Shared` keeps the two from undoing each other's
+  edits: a thread waits while the engine edits a card, and the engine takes a
+  thread's card as shown only if it made no edit of its own meanwhile.
+- **Order and size of a pass.** Approval requests are posted and followed
+  before everything else. A pass reads at most five threads, the longest
+  unread first, and posts or edits at most five cards of open decisions; the
+  rest follow in the next pass, a second later.
+- **A listener that was away.** Slack does not send again a click made while
+  no listener ran, and shows the person an error on the button. A route whose clicks
+  cannot be read for a minute loses its buttons. Once they can be read, the
+  cards open then say from when to when buttons were not heard (`gap`), and
+  to press again. `slck` not found, as right after a login, is not counted.
 - **Closing.** Each pass compares the card a post should show with the
   SHA-256 of what it shows: an item changed by a repeated `add` updates the
   card, and one answered, done, dropped or removed in the window or the
@@ -1303,9 +1326,11 @@ The same thread sends updates that nothing delivered. An updated blocker
 whose news (a changed check, a report, a watched change) no `twapp blocker
 wait` delivered (`delivered`) and no Send sent (`sent`) within a minute is
 pasted into its session and submitted, as Send pastes it plus Enter, when
-the session's main tab runs, its turn has ended, it is not the selected
+the session's main tab runs, its turn has ended (agents it started in the
+background may still work), it is not the selected
 session, it is not parked, and the user has not typed into it since last
-pressing Enter there (a draft would be submitted with it); one per session
+pressing Enter there (a draft would be submitted with it; what the terminal
+sends on its own is not typing); one per session
 per minute, oldest first. It is marked seen with `sent` by `window` before
 it is written, so a failed record sends nothing, and the conditions are
 checked again just before writing. The window's write bypasses `Hub::write`,
