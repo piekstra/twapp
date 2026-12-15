@@ -955,6 +955,7 @@ pub fn due_topics(
 /// the window hosts, and `here`.
 pub fn subscriber_dirs(here: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = super::hub_link::snapshot()
+        .inspect_err(|e| log::warn!("delivering to this session only; the others catch up from the event log: {}", e))
         .ok()
         .and_then(|s| s.get("sessions").and_then(serde_json::Value::as_array).cloned())
         .unwrap_or_default()

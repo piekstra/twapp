@@ -710,6 +710,7 @@ impl HubInner {
     fn take_session(&mut self, key: &str) -> Option<Vec<u64>> {
         let at = self.sessions.iter().position(|s| s.key == key)?;
         let session = self.sessions.remove(at);
+        crate::cli::pulls::forget(Path::new(key));
         let ptys: Vec<u64> = session.tabs.iter().filter_map(|t| t.pty).collect();
         for p in &ptys {
             self.pty_index.remove(p);
@@ -2127,6 +2128,7 @@ impl Hub {
                 inner.pty_index.remove(p);
             }
             inner.sessions.retain(|s| s.key != key);
+            crate::cli::pulls::forget(Path::new(key));
             if inner.selected.as_deref() == Some(key) {
                 inner.selected = inner.sessions.first().map(|s| s.key.clone());
             }

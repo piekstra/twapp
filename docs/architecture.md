@@ -1589,6 +1589,10 @@ and a GUI process that starts while another holds it forwards its arguments
 over the socket and exits. When the CLI has to start the GUI, it waits for the
 socket to answer and then sends the request over it.
 
+A window that does not answer in time is an error, not a window without the
+session: `twapp delete` then deletes nothing. After a request that changes
+something, the error says that the window may still do it.
+
 `hub.sock` requests, one JSON line each, answered with one JSON line. Each
 client is served on its own thread, so a slow request (a wake that resumes a
 long conversation) holds up no other:
@@ -1598,7 +1602,7 @@ long conversation) holds up no other:
 | `{"open_argv": [...]}` | Put the session in the rail, select it and raise the window. |
 | `{"open_background": [...]}` | Put the session in the rail without selecting it or raising the window (`twapp work --background`). |
 | `"running"` | Keys of the sessions with a live terminal. |
-| `"snapshot"` | The rail as the window sees it, including state and summary (`twapp status`). Pull requests come without their descriptions. |
+| `"snapshot"` | The rail as the window sees it, including state and summary (`twapp status`, and `--json` for the whole record). Pull requests come without their descriptions: no `info.body`. |
 | `{"set_lane": {"key": "<dir>", "lane": "blocked"}}` | File a hosted session in a lane (`twapp lane`). |
 | `{"close": "<dir>"}` | Stop a hosted session and remove it from the window (`twapp close`, `twapp delete`). |
 | `{"suspend": {"key": "<dir>", "force": false}}` | Stop a hosted session's main terminal and keep the session, as Stop in Resources does; refused while it starts, works on a turn or waits on a prompt unless `force` (`twapp suspend`). `changed` says whether it was running. |

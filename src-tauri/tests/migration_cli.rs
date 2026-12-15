@@ -30,7 +30,7 @@ impl Drop for Cleanup {
 #[ignore = "requires a running twapp window and installed Claude; opens its own native session"]
 fn cli_fork_and_convert_opens_a_separate_claude_session_in_the_native_window() {
     assert!(
-        hub_link::running_sessions().is_some(),
+        hub_link::snapshot().is_ok(),
         "Start the native twapp window first"
     );
     let id = uuid::Uuid::new_v4().to_string();

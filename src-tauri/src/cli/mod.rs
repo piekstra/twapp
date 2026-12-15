@@ -1401,7 +1401,13 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
     // directory's session is running would leave the running terminal on the
     // old conversation under the new session id.
     let key = crate::gui::hub::session_key(&work_dir.to_string_lossy());
-    let running = hub_link::running_sessions().unwrap_or_default();
+    let running = match hub_link::running_sessions() {
+        Ok(running) => running,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
+    };
     if running.contains(&key) {
         if fork {
             eprintln!(
@@ -1891,7 +1897,7 @@ fn cmd_status(json: bool) -> i32 {
     let snapshot = match hub_link::snapshot() {
         Ok(snapshot) => snapshot,
         Err(e) => {
-            eprintln!("{}.", e);
+            eprintln!("Error: {}", e);
             return 1;
         }
     };
@@ -2350,17 +2356,6 @@ pub(crate) fn target_dir(dir: Option<&str>) -> String {
     crate::gui::hub::session_key(&path.to_string_lossy())
 }
 
-/// This session's entry in the window's snapshot.
-fn hosted_view(key: &str) -> Option<serde_json::Value> {
-    hub_link::snapshot()
-        .ok()?
-        .get("sessions")?
-        .as_array()?
-        .iter()
-        .find(|s| s.get("key").and_then(|k| k.as_str()) == Some(key))
-        .cloned()
-}
-
 fn cmd_lane(lane: Option<LaneArg>, dir: Option<&str>) -> i32 {
     let key = target_dir(dir);
     if let Some(lane) = lane {
@@ -2372,9 +2367,16 @@ fn cmd_lane(lane: Option<LaneArg>, dir: Option<&str>) -> i32 {
             }
         };
     }
-    let Some(view) = hosted_view(&key) else {
-        eprintln!("Error: the session is not open in the window");
-        return 1;
+    let view = match hub_link::hosted(&key) {
+        Ok(Some(view)) => view,
+        Ok(None) => {
+            eprintln!("Error: the session is not open in the window");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
     };
     let lane = view.get("lane").and_then(|v| v.as_str()).unwrap_or("background");
     match lane_detail(&view) {
@@ -2411,7 +2413,7 @@ fn ago(d: chrono::Duration) -> String {
 
 /// The effort the window has the session in.
 fn hosted_effort(dir: &std::path::Path) -> Option<String> {
-    hosted_view(&crate::gui::hub::session_key(&dir.to_string_lossy())).and_then(|v| v["effort"]["name"].as_str().map(str::to_string))
+    hub_link::hosted_if_quick(&crate::gui::hub::session_key(&dir.to_string_lossy())).and_then(|v| v["effort"]["name"].as_str().map(str::to_string))
 }
 
 fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
@@ -2425,9 +2427,16 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
             }
         };
     }
-    let Some(view) = hosted_view(&key) else {
-        eprintln!("Error: the session is not open in the window");
-        return 1;
+    let view = match hub_link::hosted(&key) {
+        Ok(Some(view)) => view,
+        Ok(None) => {
+            eprintln!("Error: the session is not open in the window");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
     };
     match view["effort"]["name"].as_str() {
         Some(name) => println!("{}", name),
@@ -2472,7 +2481,7 @@ fn cmd_group_backfill(write: bool) -> i32 {
     let snapshot = match hub_link::snapshot() {
         Ok(snapshot) => snapshot,
         Err(e) => {
-            eprintln!("{}; --backfill works on the sessions in the window.", e);
+            eprintln!("Error: {} (--backfill works on the sessions in the window)", e);
             return 1;
         }
     };
@@ -2578,7 +2587,7 @@ fn cmd_close(dir: Option<&str>) -> i32 {
 
 fn cmd_suspend(dir: Option<&str>, force: bool) -> i32 {
     let key = target_dir(dir);
-    let view = hosted_view(&key);
+    let view = hub_link::hosted_if_quick(&key);
     let name = view_name(view.as_ref(), &key);
     if !force && std::env::var("TWAPP_SESSION_KEY").is_ok_and(|here| here == key) {
         eprintln!(
@@ -2642,9 +2651,10 @@ fn cmd_wake(dir: Option<&str>, background: bool, timeout: u64) -> i32 {
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
     loop {
-        let progress = match hosted_view(&key) {
-            Some(view) => wake_progress(&view, &who::claude_address),
-            None => WakeProgress::Failed("it is no longer in the window".to_string()),
+        let progress = match hub_link::hosted(&key) {
+            Ok(Some(view)) => wake_progress(&view, &who::claude_address),
+            Err(_) => WakeProgress::Waiting("not known, since the window did not answer".to_string()),
+            Ok(None) => WakeProgress::Failed("it is no longer in the window".to_string()),
         };
         match progress {
             WakeProgress::Reachable(address) => {
@@ -2738,7 +2748,14 @@ fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
             return 1;
         }
     };
-    let hosted = hosted_view(&key).is_some();
+    // Files must not go while the window may still run the session.
+    let hosted = match hub_link::hosted(&key) {
+        Ok(view) => view.is_some(),
+        Err(e) => {
+            eprintln!("Error: {}. Nothing was deleted.", e);
+            return 1;
+        }
+    };
     if !yes {
         println!("Would delete \"{}\" ({}):", data.name, key);
         if hosted {
@@ -2773,7 +2790,14 @@ fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
 
 fn cmd_rename_suggested() -> i32 {
     let key = target_dir(None);
-    let suggestion = hosted_view(&key)
+    let view = match hub_link::hosted(&key) {
+        Ok(view) => view,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
+    };
+    let suggestion = view
         .and_then(|v| v.get("name_suggestion").and_then(|n| n.as_str()).map(str::to_string));
     match suggestion {
         Some(name) => cmd_rename(&name),

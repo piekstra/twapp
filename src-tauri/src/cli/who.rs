@@ -314,7 +314,7 @@ pub fn cmd_report(text: &str, on: &[String], dir: Option<&str>) -> i32 {
     let snapshot = match super::hub_link::snapshot() {
         Ok(snapshot) => snapshot,
         Err(e) => {
-            eprintln!("{}.", e);
+            eprintln!("Error: {}", e);
             return 1;
         }
     };
@@ -373,7 +373,7 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
     let snapshot = match super::hub_link::snapshot() {
         Ok(snapshot) => snapshot,
         Err(e) => {
-            eprintln!("{}.", e);
+            eprintln!("Error: {}", e);
             return 1;
         }
     };

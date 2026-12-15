@@ -173,27 +173,36 @@ pub fn visible(dir: &Path) -> Vec<Pull> {
 /// their descriptions.
 type Brief = (std::time::SystemTime, u64, Vec<Pull>);
 
+static READ: std::sync::Mutex<BTreeMap<PathBuf, Brief>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn read_logs() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Brief>> {
+    READ.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// `visible` without the descriptions, for the window's snapshot: a session
 /// can hold a thousand pull requests, and the window asks for every session's
 /// on each change. A log is read again only when its file changed.
 pub fn brief(dir: &Path) -> Vec<Pull> {
-    static READ: std::sync::Mutex<BTreeMap<PathBuf, Brief>> = std::sync::Mutex::new(BTreeMap::new());
     let path = path_in(dir);
-    let stamp = std::fs::metadata(&path).and_then(|m| Ok((m.modified()?, m.len())));
-    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok((modified, len)) = stamp else {
-        read.remove(&path);
+    let Ok((modified, len)) = std::fs::metadata(&path).and_then(|m| Ok((m.modified()?, m.len()))) else {
+        read_logs().remove(&path);
         return Vec::new();
     };
-    if let Some((_, _, pulls)) = read.get(&path).filter(|(m, l, _)| (*m, *l) == (modified, len)) {
+    if let Some((_, _, pulls)) = read_logs().get(&path).filter(|(m, l, _)| (*m, *l) == (modified, len)) {
         return pulls.clone();
     }
+    // Read without the lock, so one long log holds up no other session's.
     let mut pulls = visible(dir);
     for info in pulls.iter_mut().filter_map(|p| p.info.as_mut()) {
         info.body = String::new();
     }
-    read.insert(path, (modified, len, pulls.clone()));
+    read_logs().insert(path, (modified, len, pulls.clone()));
     pulls
+}
+
+/// Drop what `brief` keeps for a session that left the window.
+pub fn forget(dir: &Path) {
+    read_logs().remove(&path_in(dir));
 }
 
 /// The descriptions of the pull requests to show, by URL; empty ones left out.
