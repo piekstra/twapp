@@ -1224,15 +1224,15 @@ impl Hub {
 
     /// Running sessions the window may send a blocker's update to without
     /// cutting into work or into the user's typing: the main tab runs, the
-    /// turn has ended, no draft sits in the input, the session is not the one
-    /// in view, and it is not parked.
+    /// turn has ended (`takes_messages`), no draft sits in the input, the
+    /// session is not the one in view, and it is not parked.
     pub fn idle_out_of_view(&self) -> Vec<String> {
         let inner = self.inner.lock();
         inner
             .sessions
             .iter()
             .filter(|s| inner.selected.as_deref() != Some(s.key.as_str()))
-            .filter(|s| s.status.state == State::YourTurn && s.main_running() && !s.draft)
+            .filter(|s| takes_messages(&s.status) && s.main_running() && !s.draft)
             .filter(|s| s.lane.lane != Lane::Parked)
             .map(|s| s.key.clone())
             .collect()

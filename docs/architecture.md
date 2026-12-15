@@ -1326,9 +1326,11 @@ The same thread sends updates that nothing delivered. An updated blocker
 whose news (a changed check, a report, a watched change) no `twapp blocker
 wait` delivered (`delivered`) and no Send sent (`sent`) within a minute is
 pasted into its session and submitted, as Send pastes it plus Enter, when
-the session's main tab runs, its turn has ended, it is not the selected
+the session's main tab runs, its turn has ended (agents it started in the
+background may still work), it is not the selected
 session, it is not parked, and the user has not typed into it since last
-pressing Enter there (a draft would be submitted with it); one per session
+pressing Enter there (a draft would be submitted with it; what the terminal
+sends on its own is not typing); one per session
 per minute, oldest first. It is marked seen with `sent` by `window` before
 it is written, so a failed record sends nothing, and the conditions are
 checked again just before writing. The window's write bypasses `Hub::write`,
