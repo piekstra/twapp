@@ -17,7 +17,6 @@ import {
   runLabel,
   runSpan,
   runStateLabel,
-  runsCount,
   sinceClock,
   watchedLabel,
   watchers,
@@ -344,9 +343,36 @@ export default function RunPill({
   );
 }
 
-/** The Running section of the session panel: every run the session lists,
- * running ones first, then those that ended in the last half hour, then the
- * watchers folded into one line. */
+/** What ended in the last half hour, in one line that opens into it. */
+function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<string, string>; now: number }) {
+  const [open, setOpen] = useState(false);
+  const failed = ended.filter((r) => r.state === "failed").length;
+  return (
+    <div className="watchers">
+      <button className="watchers-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <svg className="eye-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="6" cy="6" r="4.6" />
+          <path d="M6 3.4V6l1.7 1.2" />
+        </svg>
+        <span className="watchers-names">
+          Ended lately {ended.length}
+          {failed > 0 && <span className="ended-failed">, {failed} failed</span>}
+        </span>
+      </button>
+      {open && (
+        <ul className="run-list">
+          {ended.map((r) => (
+            <RunRow key={r.id} run={r} outputs={outputs} now={now} detail />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** The session panel's runs, each under what it is: Running holds only what
+ * runs now; what only watches, and what ended in the last half hour, have a
+ * line of their own below it. */
 export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
   // Folded until opened, and then kept as the user left it: the pill names the
   // command that matters most, and For you lists what waits on the user.
@@ -366,28 +392,38 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
       // Not kept past this visit.
     }
   };
-  const list = workRuns(runs);
+  const work = workRuns(runs);
+  const running = work.filter(isRunning);
+  const ended = work.filter((r) => !isRunning(r));
   const watching = watchers(runs);
-  useTick(list.some(isRunning) && open, 1000);
-  if (list.length === 0 && watching.length === 0) return null;
+  useTick(running.length > 0 && open, 1000);
   const now = Date.now();
   return (
-    <section className={`runs-card${open ? "" : " collapsed"}`}>
-      <button className="runs-head" onClick={toggle} aria-expanded={open}>
-        <svg className={`section-chevron${open ? " open" : ""}`} width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3.5 2l3 3-3 3" />
-        </svg>
-        <span className="eyebrow">Running</span>
-        <span className="runs-count">{runsCount(runs)}</span>
-      </button>
-      {open && list.length > 0 && (
-        <ul className="run-list">
-          {list.map((r) => (
-            <RunRow key={r.id} run={r} outputs={outputs} now={now} detail />
-          ))}
-        </ul>
+    <>
+      {running.length > 0 && (
+        <section className={`runs-card${open ? "" : " collapsed"}`}>
+          <button className="runs-head" onClick={toggle} aria-expanded={open}>
+            <svg className={`section-chevron${open ? " open" : ""}`} width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3.5 2l3 3-3 3" />
+            </svg>
+            <span className="eyebrow">Running</span>
+            <span className="runs-count">{running.length}</span>
+          </button>
+          {open && (
+            <ul className="run-list">
+              {running.map((r) => (
+                <RunRow key={r.id} run={r} outputs={outputs} now={now} detail />
+              ))}
+            </ul>
+          )}
+        </section>
       )}
-      {open && watching.length > 0 && <Watchers watching={watching} outputs={outputs} now={now} after={list.length > 0} />}
-    </section>
+      {(watching.length > 0 || ended.length > 0) && (
+        <div className="runs-quiet">
+          {watching.length > 0 && <Watchers watching={watching} outputs={outputs} now={now} after={false} />}
+          {ended.length > 0 && <EndedLately ended={ended} outputs={outputs} now={now} />}
+        </div>
+      )}
+    </>
   );
 }

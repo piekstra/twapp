@@ -179,17 +179,22 @@ try {
     // The panel lists every run, running first, with what each last said.
     const card = page.locator('.runs-card');
     await card.waitFor();
-    assert.equal(await card.locator('.runs-count').innerText(), '2 running, 1 watching');
-    assert.equal(await card.locator('.watchers-names').innerText(), 'Watching 1: apply');
-    await card.locator('.watchers-head').click();
+    assert.equal(await card.locator('.runs-count').innerText(), '2');
     assert.deepEqual(await card.locator('.run-label').allInnerTexts(), [
       'Run the Rust tests',
       'Watch the production release of the accounts service until it serves and its error check is clean',
-      'Wait for CI on PR 995', 'Build the release bundle', 'Watch the apply',
-    ]);
+    ], 'Running holds only what runs now');
+    // What watches and what ended each have a folded line of their own.
+    const others = page.locator('.runs-quiet');
+    assert.deepEqual(await others.locator('.watchers-names').allInnerTexts(), ['Watching 1: apply', 'Ended lately 2, 1 failed']);
+    assert.equal(await others.locator('.run-row').count(), 0);
+    await page.screenshot({ path: path.join(dir, `folded-lines-${theme}-${width}.png`) });
+    await others.locator('.watchers-head').nth(1).click();
+    await others.locator('.watchers-head').nth(0).click();
+    assert.deepEqual(await others.locator('.run-label').allInnerTexts(), ['Watch the apply', 'Wait for CI on PR 995', 'Build the release bundle']);
     await page.waitForFunction(() => document.querySelector('.runs-card')?.textContent.includes('Waiting for the version to serve'));
-    assert.ok((await card.innerText()).includes('exit 1'), 'a failed run shows its exit code');
-    assert.ok((await card.innerText()).includes('3 of 5 tasks'), "a monitor shows its latest event");
+    assert.ok((await others.innerText()).includes('exit 1'), 'a failed run shows its exit code');
+    assert.ok((await others.innerText()).includes('3 of 5 tasks'), "a monitor shows its latest event");
     await page.locator('.session-panel').screenshot({ path: path.join(dir, `panel-${theme}-${width}.png`) });
     await page.screenshot({ path: path.join(dir, `window-${theme}-${width}.png`) });
 
@@ -201,7 +206,7 @@ try {
     assert.equal(await list.locator('.watchers-names').innerText(), 'Watching 1: apply', 'watchers fold here as in the panel');
     await page.screenshot({ path: path.join(dir, `pill-open-${theme}-${width}.png`), clip: { x: 0, y: 0, width: 1280 - width + 40, height: 420 } });
 
-    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.runs-quiet'), ...await overflowing(page, '.rail-row')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
 
     // Escape on the pill closes it and gives the keyboard back to the
@@ -241,8 +246,9 @@ try {
     await page.getByRole('button', { name: '2 watching', exact: true }).waitFor();
     const box = await pill.boundingBox();
     assert.ok(box.width < 50 && box.height >= 24 && box.height < 28, `the eye stays small: ${box.width} by ${box.height}`);
-    const card = page.locator('.runs-card');
-    assert.equal(await card.locator('.runs-count').innerText(), '2 watching');
+    const card = page.locator('.runs-quiet');
+    await card.waitFor();
+    assert.equal(await page.locator('.runs-card').count(), 0, 'nothing runs, so there is no Running section');
     assert.equal(await card.locator('.watchers-names').innerText(), 'Watching 2: social media comment, pull requests that need a review');
     assert.equal(await card.locator('.run-row').count(), 0);
     await page.screenshot({ path: path.join(dir, `watching-${theme}-${width}.png`) });
@@ -251,7 +257,7 @@ try {
     await pill.locator('.run-row').first().waitFor();
     const times = await pill.locator('.run-meta').allInnerTexts();
     assert.deepEqual(times.map((t) => t.replace(/\s/g, ' ')), ['since 8:25 AM', 'since Dec 30, 9:30 AM']);
-    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.runs-quiet'), ...await overflowing(page, '.rail-row')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.screenshot({ path: path.join(dir, `watching-open-${theme}-${width}.png`) });
     await page.keyboard.press('Escape');
@@ -267,10 +273,11 @@ try {
   // Nothing running and nothing ended lately: no pill, no count, and the
   // panel still lists what ended in the last half hour.
   const quiet = await open(browser, 'light', 340, snapshotWith([busy[4]], []));
-  await quiet.locator('.runs-card').waitFor();
+  await quiet.locator('.runs-quiet').waitFor();
+  assert.equal(await quiet.locator('.runs-card').count(), 0);
   assert.equal(await quiet.locator('.run-pill').count(), 0);
   assert.equal(await quiet.locator('.rail-runs').count(), 0);
-  assert.equal(await quiet.locator('.runs-card .runs-count').innerText(), '1 ended lately');
+  assert.equal(await quiet.locator('.runs-quiet .watchers-names').innerText(), 'Ended lately 1');
   await quiet.waitForTimeout(500);
   assert.equal(await quiet.evaluate(() => window.__outputReads), 0, 'nothing with an output file, nothing read');
   results.push('quiet: ok');
@@ -294,7 +301,7 @@ try {
     assert.ok((await waiting.innerText()).includes('shell tab'));
     assert.ok((await waiting.innerText()).includes('Run 3 fixes?'));
     assert.ok((await rows.filter({ hasText: 'Release api' }).innerText()).includes('60%'));
-    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card')];
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.runs-quiet')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.locator('.run-pill .run-pill-head').click();
     await page.locator('.run-pill-card').waitFor();
@@ -375,7 +382,7 @@ try {
     await head.waitFor();
     assert.equal(await head.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.locator('.runs-card .run-row').count(), 0);
-    assert.equal(await page.locator('.runs-count').innerText(), '1 running');
+    assert.equal(await page.locator('.runs-count').innerText(), '1');
     await head.click();
     await page.locator('.runs-card .run-row').first().waitFor();
     await page.reload();
@@ -422,10 +429,12 @@ try {
     assert.equal(await row.locator('.feed-link-host').first().innerText(), 'ci.example.com');
     await row.getByRole('link', { name: 'Deploy workflow run' }).click();
     assert.deepEqual(await page.evaluate(() => window.__opened), ['https://ci.example.com/runs/9123']);
-    const lost = card.locator('.run-row', { hasText: 'release jobs' });
+    const others = page.locator('.runs-quiet');
+    await others.locator('.watchers-head').click();
+    const lost = others.locator('.run-row', { hasText: 'release jobs' });
     assert.ok((await lost.innerText()).includes('stopped without reporting how it ended'));
     assert.ok((await lost.innerText()).includes('status feed'));
-    const ended = card.locator('.run-row', { hasText: 'release web' });
+    const ended = others.locator('.run-row', { hasText: 'release web' });
     assert.ok((await ended.locator('.feed-stage', { hasText: 'Check' }).getAttribute('class')).includes('tone-error'));
     // The pill lists the runs without their feeds.
     await page.locator('.run-pill .run-pill-head').click();
@@ -433,7 +442,7 @@ try {
     assert.equal(await page.locator('.run-pill-card .feed').count(), 0);
     assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
     await page.mouse.click(200, 600);
-    const wide = [...await overflowing(page, '.runs-card'), ...await overflowing(page, '.run-pill')];
+    const wide = [...await overflowing(page, '.runs-card'), ...await overflowing(page, '.runs-quiet'), ...await overflowing(page, '.run-pill')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.locator('.session-panel').screenshot({ path: path.join(dir, `feeds-${theme}-${width}.png`) });
     // The gate's action is also under For you: counted in the panel and the

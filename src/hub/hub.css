@@ -2870,6 +2870,20 @@ kbd {
   margin-top: 4px;
 }
 
+/* Under the Running card, lined up with its contents but without its frame. */
+.runs-quiet {
+  margin: 0 10px 6px;
+  padding: 0 13px;
+}
+
+.runs-quiet .watchers {
+  margin-top: 0;
+}
+
+.ended-failed {
+  color: var(--state-alert-text);
+}
+
 .watchers.after-runs {
   border-top: 1px solid var(--line);
 }
