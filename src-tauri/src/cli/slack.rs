@@ -35,7 +35,9 @@
 //! credential, channel or permission error stops it after three in a row.
 //! Any other failure (the network, a rate limit) is retried on a growing
 //! wait, up to 30 minutes. `twapp slack resume`, or a change to the route,
-//! starts a stopped route again; other routes carry on meanwhile.
+//! starts a stopped route again; other routes carry on meanwhile. A route
+//! stopped by a call that hung and can be made again also starts by itself
+//! once another route's call on the same profile works (`restart_hung`).
 //!
 //! State lives in `~/.local/state/twapp/slack/` (owner-only): `state.json`
 //! (each route's start and last error, the posts, and sends not yet
@@ -87,6 +89,9 @@ const LISTENER_GRACE: chrono::Duration = chrono::Duration::seconds(60);
 /// After a failed call, the first wait before the route's next one; it
 /// doubles with each failure in a row, up to `BACKOFF_MOST`.
 const BACKOFF: Duration = Duration::from_secs(60);
+/// Calls in a row that may hang before a route stays stopped although its
+/// profile works elsewhere: about half an hour of waits.
+const HUNG_TRIES: u32 = 6;
 const BACKOFF_MOST: Duration = Duration::from_secs(30 * 60);
 /// Credential, channel or permission errors in a row that stop a route.
 const STOP_AFTER: u32 = 3;
@@ -171,6 +176,11 @@ pub struct CallFailure {
     pub count: u32,
     /// Calls stopped on it until `twapp slack resume` or new settings.
     pub stopped: bool,
+    /// It stopped because a call that may be made again did not answer: a
+    /// later call that works on its profile shows no keychain prompt holds
+    /// it, and starts it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hung: bool,
 }
 
 /// One decision or action posted to Slack, with the route it went by.
@@ -1505,6 +1515,7 @@ impl<S: Slack> Engine<S> {
                     ),
                     count: 1,
                     stopped: true,
+                    hung: false,
                 });
                 changed = true;
             }
@@ -1528,6 +1539,7 @@ impl<S: Slack> Engine<S> {
                 changed = true;
             }
         }
+        changed |= self.restart_hung(&mut state, &calls, now);
         // A closed post is kept a while, even with an answer its session
         // never took: the session may be gone. One that cannot be followed
         // is dropped sooner.
@@ -1579,12 +1591,39 @@ impl<S: Slack> Engine<S> {
         };
         log::warn!("slack asks, route {}: {}", route, error.message());
         log_line(&self.state_path, &format!("route {} call failed{}: {}", route, if stopped { ", stopped" } else { "" }, error.message()));
-        entry.error = Some(CallFailure { at: now.to_rfc3339(), message: error.message().to_string(), count, stopped });
+        entry.error = Some(CallFailure { at: now.to_rfc3339(), message: error.message().to_string(), count, stopped, hung: matches!(error, CallError::Hung(_)) });
         self.retry_at.insert(route.to_string(), Instant::now() + backoff(count));
         if let Err(e) = save_state(&self.state_path, state) {
             // The failure stays in memory: the wait above still holds.
             log::warn!("slack asks: {}", e);
         }
+    }
+
+    /// Start again the routes a call that did not answer stopped, once
+    /// another route's call on the same profile has worked since: both read
+    /// the same keychain entry. They wait as after any failure, longer each
+    /// time one hangs again, and stay stopped after `HUNG_TRIES` in a row.
+    /// Returns whether any route changed.
+    fn restart_hung(&mut self, state: &mut State, calls: &Calls, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let worked: BTreeSet<String> = self.routes.iter().filter(|r| calls.ok.contains(&r.name) && !calls.failed.contains(&r.name)).map(|r| r.profile.clone()).collect();
+        let mut any = false;
+        for route in self.routes.iter().filter(|r| worked.contains(&r.profile)) {
+            // One stopped in this very pass may have hung after that call.
+            let unsent = state.sending.iter().any(|s| s.route == route.name);
+            let Some(error) = state.routes.get_mut(&route.name).and_then(|e| e.error.as_mut()).filter(|f| f.stopped && f.hung && f.at != now.to_rfc3339() && !unsent) else { continue };
+            if error.count >= HUNG_TRIES {
+                // Only this route hangs: the user sees that it stopped.
+                error.hung = false;
+                log_line(&self.state_path, &format!("route {} stays stopped: {} calls in a row did not answer", route.name, error.count));
+                any = true;
+                continue;
+            }
+            error.stopped = false;
+            self.retry_at.insert(route.name.clone(), Instant::now() + backoff(error.count));
+            log_line(&self.state_path, &format!("route {} starts again in {} minutes: calls on its profile {} work, so no keychain prompt holds it", route.name, backoff(error.count).as_secs() / 60, route.profile));
+            any = true;
+        }
+        any
     }
 
     /// Whether the route's clicks became unreadable moments ago, so its open

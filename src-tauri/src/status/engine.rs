@@ -179,6 +179,8 @@ pub struct Signals {
     /// Subagents still at work; a harness waiting on them is not waiting on
     /// the user.
     pub background_agents: usize,
+    /// Commands and monitors the agent left running in the background.
+    pub background_commands: usize,
     /// The harness's own OSC 7501 report that it waits on the user: its
     /// message, or what it waits for.
     pub program_blocked: Option<String>,
@@ -206,6 +208,7 @@ impl Signals {
             title_busy: None,
             notify: None,
             background_agents: 0,
+            background_commands: 0,
             program_blocked: None,
             program_working: false,
         }
@@ -256,6 +259,17 @@ fn decide_claude(s: &Signals) -> (State, Option<String>) {
         return blocked;
     }
     match s.claude_status.as_deref() {
+        // The turn ended and something it started still runs: the harness
+        // goes on by itself when that ends, and takes a message until then.
+        // `busy` covers its agents, `shell` its background commands.
+        Some("busy" | "shell") if s.transcript_turn_complete == Some(true) && (s.background_agents > 0 || (s.claude_status.as_deref() == Some("shell") && s.background_commands > 0)) => {
+            // As under `idle`: a turn that ended in an error waits on the user.
+            if let Some(err) = &s.transcript_error {
+                return (State::Errored, Some(err.clone()));
+            }
+            let detail = if s.background_agents > 0 { agents_detail(s.background_agents) } else { commands_detail(s.background_commands) };
+            return (State::Working, Some(detail));
+        }
         Some("busy") | Some("shell") => return (State::Working, None),
         Some("idle") => {
             if let Some(err) = &s.transcript_error {
@@ -288,6 +302,14 @@ fn decide_claude(s: &Signals) -> (State, Option<String>) {
         Some(true) => (State::YourTurn, interrupted(s.transcript_interrupted)),
         Some(false) => (State::Working, None),
         None => generic(s),
+    }
+}
+
+fn commands_detail(n: usize) -> String {
+    if n == 1 {
+        "1 background command running".to_string()
+    } else {
+        format!("{} background commands running", n)
     }
 }
 
@@ -539,6 +561,10 @@ impl StatusTracker {
                                 .map(|pid| ctx.procs.descendants(pid).into_iter().filter_map(ctx.stdout).collect()),
                         };
                         shell_runs = self.runs.shown(&live, ctx.now);
+                        s.background_commands = shell_runs
+                            .iter()
+                            .filter(|r| r.state == super::runs::RunState::Running && (r.kind == super::runs::RunKind::Monitor || (r.kind == super::runs::RunKind::Shell && r.background)))
+                            .count();
                         transcript_path = Some(path.to_string_lossy().into_owned());
                         transcript_len = tail.len;
                     }
@@ -839,6 +865,37 @@ mod tests {
             s.background_agents = 1;
         }));
         assert_eq!(st, State::NeedsApproval, "an open prompt still needs the user");
+    }
+
+    #[test]
+    fn claude_between_turns_with_background_work_says_what_runs() {
+        let of = |status: &str, complete: bool, agents: usize, commands: usize| {
+            decide(&sig(Claude, |s| {
+                s.claude_status = Some(status.into());
+                s.transcript_turn_complete = Some(complete);
+                s.background_agents = agents;
+                s.background_commands = commands;
+            }))
+        };
+        let working = |detail: &str| (State::Working, Some(detail.to_string()));
+        assert_eq!(of("shell", true, 0, 1), working("1 background command running"));
+        assert_eq!(of("shell", true, 2, 1), working("2 background agents running"));
+        assert_eq!(of("busy", true, 1, 0), working("1 background agent running"));
+        for (status, agents, commands) in [("shell", 0, 1), ("busy", 1, 0)] {
+            let failed = sig(Claude, |s| {
+                s.claude_status = Some(status.into());
+                s.transcript_turn_complete = Some(true);
+                s.transcript_error = Some("API Error: overloaded".into());
+                s.background_agents = agents;
+                s.background_commands = commands;
+            });
+            assert_eq!(decide(&failed), (State::Errored, Some("API Error: overloaded".into())));
+        }
+        // Mid-turn, or a command the user runs with `!`: no detail.
+        assert_eq!(of("shell", false, 0, 1), (State::Working, None));
+        assert_eq!(of("busy", false, 1, 1), (State::Working, None));
+        assert_eq!(of("shell", true, 0, 0), (State::Working, None));
+        assert_eq!(of("busy", true, 0, 1), (State::Working, None));
     }
 
     #[test]

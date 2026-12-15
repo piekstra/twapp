@@ -1478,7 +1478,7 @@ fn new_settings_start_calls_again_from_then() {
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
     let mut state = world.state();
-    state.routes.get_mut("studio").unwrap().error = Some(CallFailure { at: "2026-12-11T12:00:00Z".into(), message: "hung".into(), count: 1, stopped: true });
+    state.routes.get_mut("studio").unwrap().error = Some(CallFailure { at: "2026-12-11T12:00:00Z".into(), message: "hung".into(), count: 1, stopped: true, hung: false });
     save_state(&engine.state_path, &state).unwrap();
     world.add(AskKind::Decision, "Raised before the change?", &[]);
     engine.routes[0].channel = "C0TEST0002".into();
@@ -1791,6 +1791,54 @@ fn the_deny_button_denies() {
     assert_eq!((denied.status, denied.closed_by.as_deref()), (AskStatus::Dropped, Some("slack")));
     assert!(slack.text(&post.ts).contains("Denied"), "{}", slack.text(&post.ts));
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+}
+
+#[test]
+fn a_route_a_call_hung_starts_again_once_its_profile_works_elsewhere() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let twin = SlackRoute { efforts: vec![], default: true, profile: "studio".into(), ..route("home", "C0TEST0002", OWNER) };
+    let mut engine = world.engine(&slack);
+    engine.routes.push(twin);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let hang = |engine: &mut Engine<&FakeSlack>| {
+        *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages thread did not answer within 30s".into()));
+        engine.polled.clear();
+        engine.retry_at.clear();
+        engine.tick(&world.host, chrono::Utc::now());
+        *slack.fail.borrow_mut() = None;
+        world.state().routes["studio"].error.clone().unwrap()
+    };
+    let error = hang(&mut engine);
+    assert!(error.stopped && error.hung);
+
+    let mut state = world.state();
+    let works = |name: &str| Calls { ok: [name.to_string()].into(), failed: BTreeSet::new() };
+    let now = chrono::DateTime::parse_from_rfc3339(&error.at).unwrap().with_timezone(&chrono::Utc);
+    assert!(!engine.restart_hung(&mut state, &works("home"), now), "a call in the same pass may have come first");
+    let later = now + chrono::Duration::seconds(20);
+    assert!(!engine.restart_hung(&mut state, &Calls::default(), later), "nothing worked since");
+    state.sending.push(Sending { session: world.session.clone(), ask: "a".into(), route: "studio".into(), at: later.to_rfc3339() });
+    assert!(!engine.restart_hung(&mut state, &works("home"), later), "a send that may have posted waits for the user");
+    state.sending.clear();
+    assert!(engine.restart_hung(&mut state, &works("home"), later));
+    assert_eq!(state.routes["studio"].condition(), "failing");
+    assert!(engine.retry_at["studio"] > Instant::now() + BACKOFF / 2, "after a wait");
+    save_state(&engine.state_path, &state).unwrap();
+
+    let again = hang(&mut engine);
+    assert_eq!((again.count, again.stopped), (2, true), "the next wait is longer");
+    let mut often = world.state();
+    often.routes.get_mut("studio").unwrap().error.as_mut().unwrap().count = HUNG_TRIES;
+    assert!(engine.restart_hung(&mut often, &works("home"), later + chrono::Duration::minutes(9)));
+    assert_eq!(often.routes["studio"].condition(), "stopped", "one that keeps hanging stays stopped for the user to see");
+    assert!(!engine.restart_hung(&mut often, &works("home"), later + chrono::Duration::minutes(10)), "and is logged once");
+
+    let mut other = world.state();
+    engine.routes[1].profile = "other".into();
+    assert!(!engine.restart_hung(&mut other, &works("home"), later + chrono::Duration::minutes(9)), "another profile proves nothing");
 }
 
 #[test]

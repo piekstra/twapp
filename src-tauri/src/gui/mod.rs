@@ -149,6 +149,7 @@ pub fn run(args: GuiArgs) {
             hub::hub_set_lane,
             hub::hub_restart_wake,
             hub::hub_restart_dismiss,
+            hub::hub_slack_resume,
             hub::hub_dismiss_name,
             hub::hub_dismiss_ticket,
             hub::hub_ask_close,

@@ -18,7 +18,8 @@ pub struct ClaudeStatusFile {
     pub session_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
-    /// `busy`, `idle`, `waiting`, or `shell` (running a `!` command).
+    /// `busy`, `idle`, `waiting`, or `shell` (no turn runs, but a command
+    /// does: one the agent left in the background, or a `!` command).
     #[serde(default)]
     pub status: Option<String>,
     /// Why a `waiting` session is blocked, e.g. `permission prompt`.
