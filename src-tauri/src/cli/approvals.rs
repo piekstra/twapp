@@ -42,6 +42,15 @@ const DIALOG_TOOLS: [&str; 2] = ["Bash", "WebFetch"];
 /// Characters of a command in one block of a card, and blocks of it, at most.
 const BLOCK_CHARS: usize = 2800;
 const COMMAND_BLOCKS: usize = 4;
+/// Lines and characters of a command its card shows at most; a longer one is
+/// in the card's thread.
+const CARD_LINES: usize = 8;
+const CARD_CHARS: usize = 600;
+/// What the card shows of a longer one.
+const START_LINES: usize = 5;
+const START_CHARS: usize = 400;
+/// Characters of a Bash call's description that still make a title.
+const TITLE_CHARS: usize = 120;
 
 // --- What Slack may show ---------------------------------------------------------
 
@@ -102,6 +111,20 @@ pub fn pieces(command: &str) -> Option<Vec<String>> {
         }
     }
     (pieces.len() <= COMMAND_BLOCKS).then_some(pieces)
+}
+
+/// The start of a command too long for its card, and how much of it that is;
+/// `None` for one the card shows whole.
+pub fn start(command: &str) -> Option<(String, String)> {
+    let (lines, chars) = (command.lines().count(), command.chars().count());
+    if lines <= CARD_LINES && chars <= CARD_CHARS {
+        return None;
+    }
+    let first = command.lines().take(START_LINES).collect::<Vec<_>>().join("\n");
+    let cut: String = first.chars().take(START_CHARS).collect();
+    let whole_lines = cut.len() == first.len();
+    let part = if whole_lines && lines > START_LINES { format!("the first {} of {} lines", START_LINES, lines) } else { format!("the first {} of {} characters", cut.chars().count(), chars) };
+    Some((format!("{}{}", cut, if whole_lines { "\n…" } else { "…" }), part))
 }
 
 /// Why the request cannot be approved from Slack, when it cannot: its card
@@ -402,9 +425,12 @@ fn dialog_request(input: &serde_json::Value) -> Option<Request> {
     let call = input["tool_input"].as_object()?;
     let (title, command, context) = match call.get("command").and_then(|c| c.as_str()).filter(|_| tool == "Bash") {
         Some(command) => {
-            let mut notes: Vec<String> = call.get("description").and_then(|d| d.as_str()).map(str::to_string).into_iter().collect();
+            let described = call.get("description").and_then(|d| d.as_str()).map(str::trim).filter(|d| !d.is_empty());
+            // What the command does says more than that there is one.
+            let titled = described.filter(|d| !d.contains('\n') && d.chars().count() <= TITLE_CHARS);
+            let mut notes: Vec<String> = described.filter(|_| titled.is_none()).map(str::to_string).into_iter().collect();
             notes.extend(call.iter().filter(|(k, _)| !matches!(k.as_str(), "command" | "description")).map(|(k, v)| format!("{}: {}", k, v)));
-            ("Claude asks to run a command".to_string(), command.to_string(), notes.join("\n"))
+            (titled.map_or("Claude asks to run a command".to_string(), |d| format!("Claude asks: {}", d)), command.to_string(), notes.join("\n"))
         }
         None => (format!("Claude asks to use {}", tool), serde_json::to_string_pretty(call).ok()?, String::new()),
     };
@@ -635,6 +661,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_long_command_is_shortened_on_its_card() {
+        assert_eq!(start(&["make"; CARD_LINES].join("\n")), None);
+        let lines: Vec<String> = (1..=121).map(|i| format!("echo {}", i)).collect();
+        assert_eq!(start(&lines.join("\n")), Some(("echo 1\necho 2\necho 3\necho 4\necho 5\n…".into(), "the first 5 of 121 lines".into())));
+        let (shown, part) = start(&"é".repeat(700)).unwrap();
+        assert_eq!((shown, part.as_str()), (format!("{}…", "é".repeat(400)), "the first 400 of 700 characters"));
+    }
+
+    #[test]
     fn the_key_changes_with_the_request_its_command_and_its_directory() {
         let d = dir();
         let ask = ask_for(&d, request("make release")).unwrap();
@@ -659,7 +694,7 @@ mod tests {
         let hook: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/claude/permission-request.json")).unwrap();
         let bash = dialog_request(&hook).unwrap();
         assert_eq!((bash.command.as_str(), bash.cwd.as_str(), bash.dialog), ("git push origin v1.2.0", "/work/app", true));
-        assert_eq!(bash.context.as_deref(), Some("Push the release tag\ndangerouslyDisableSandbox: true"));
+        assert_eq!((bash.title.as_str(), bash.context.as_deref()), ("Claude asks: Push the release tag", Some("dangerouslyDisableSandbox: true")));
         let of = |tool: &str| {
             let mut other = hook.clone();
             other["tool_name"] = tool.into();

@@ -605,7 +605,12 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   any program that runs as the user, which could as well run the command, so
   this is how an agent asks and not a boundary around one.
 - **What Slack shows.** The whole command, as preformatted rich text outside
-  Slack's markup, split only between lines (`pieces`). `kept_back` holds back
+  Slack's markup, split only between lines (`pieces`). One of more than 8
+  lines or 600 characters is a reply in the card's thread, and the card shows
+  its start, how much that is and a link to the rest (`approvals::start`).
+  Approve and Deny go on the card only once that reply is posted
+  (`Post::whole`); when Slack refuses it, the request is answered in the
+  window. `kept_back` holds back
   a request that seems to hold a secret, has control, invisible or
   reordering characters, or does not fit: its card has no words of the
   request and no buttons, and points to the window.
@@ -660,7 +665,7 @@ in `config.yaml` sets at least one route.
     raised, as Slack's date token, shown in the reader's time zone;
   - the context, cut at 2000 characters;
   - the options numbered as fields, ten per section and at most thirty;
-  - an approval's whole command and its directory;
+  - an approval's command, or the start of a long one, and its directory;
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being

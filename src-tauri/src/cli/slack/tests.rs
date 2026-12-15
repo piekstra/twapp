@@ -460,6 +460,8 @@ struct FakeSlack {
     calls: RefCell<Vec<String>>,
     posted: Cell<u32>,
     cards: RefCell<HashMap<String, Card>>,
+    /// Cards posted as replies, with the message each is under.
+    threads: RefCell<Vec<(String, Card)>>,
     replies: RefCell<Vec<Reply>>,
     reactions: RefCell<Vec<(String, String)>>,
     fail: RefCell<Option<CallError>>,
@@ -503,6 +505,11 @@ impl Slack for &FakeSlack {
         let ts = format!("1790000000.{:06}", self.posted.get());
         self.cards.borrow_mut().insert(ts.clone(), card.clone());
         Ok(Posted { permalink: Some(format!("https://example.slack.com/p{}", ts.replace('.', ""))), ts })
+    }
+    fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError> {
+        self.call(format!("thread {} {}", to.channel, ts))?;
+        self.threads.borrow_mut().push((ts.to_string(), card.clone()));
+        Ok(Posted { ts: "1790000001.000001".into(), permalink: Some("https://example.slack.com/whole".into()) })
     }
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
         self.call(format!("update {} {}", to.channel, ts))?;
@@ -1454,6 +1461,7 @@ fn a_reply_link_is_made_from_its_threads() {
         picture_refusals: 0,
         picture_failures: 0,
             taken: false,
+            whole: None,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -1783,6 +1791,58 @@ fn the_deny_button_denies() {
     assert_eq!((denied.status, denied.closed_by.as_deref()), (AskStatus::Dropped, Some("slack")));
     assert!(slack.text(&post.ts).contains("Denied"), "{}", slack.text(&post.ts));
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+}
+
+#[test]
+fn a_long_command_is_in_the_thread_before_its_card_can_approve_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let command = (1..=121).map(|i| format!("echo step {} {}", i, "x".repeat(55))).collect::<Vec<_>>().join("\n");
+    let ask = world.approval(&command);
+    *slack.fail_on.borrow_mut() = Some("thread".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: ratelimited".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    let card = || slack.cards.borrow()[&ts].clone();
+    assert!(actions(&card()).is_empty(), "no Approve while the command cannot be read");
+    assert!(slack.text(&ts).contains("the first 5 of 121 lines"), "{}", slack.text(&ts));
+
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let (under, whole) = slack.threads.borrow()[0].clone();
+    assert_eq!((under, command_on(&whole)), (ts.clone(), command.clone()), "the thread has every line");
+    assert_eq!(command_on(&card()).lines().count(), 6);
+    assert_eq!(actions(&card()).len(), 2);
+    assert!(slack.text(&ts).contains("<https://example.slack.com/whole|Read the whole command>"), "{}", slack.text(&ts));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(slack.threads.borrow().len(), 1, "posted once");
+
+    world.change(&ask.id, |a| a.close(AskStatus::Done, None, "user"));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(command_on(&card()).lines().count(), 6, "the answered card stays short");
+}
+
+#[test]
+fn a_long_command_slack_refuses_is_answered_in_the_window() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    world.approval(&["make"; 40].join("\n"));
+    *slack.fail_on.borrow_mut() = Some("thread".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: invalid_blocks".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.whole, Some(Whole::Refused));
+    assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+    assert!(slack.text(&post.ts).contains("approve it in the twapp window (Slack did not take the whole command)"), "{}", slack.text(&post.ts));
+    assert_eq!(slack.calls.borrow().iter().filter(|c| c.starts_with("thread")).count(), 1, "not tried again");
 }
 
 #[test]
