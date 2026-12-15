@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { copyText, type FeedDetail, type Run } from "./api";
+import { type FeedDetail, type Run } from "./api";
+import CopyButton from "./CopyButton";
 import { FeedLink } from "./Linkify";
 import {
   FEED_STAGES,
@@ -61,35 +62,6 @@ function StageRow({ stage }: { stage: Stage }) {
   );
 }
 
-/** A command an action offers, with a button that copies it. The window
- * never runs it. A screen reader hears "Copied" from a status region, since
- * a focused button's changed name is often not read. */
-function ActionCommand({ command, label }: { command: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <>
-      <code className="feed-command">{command}</code>
-      <button
-        type="button"
-        className="button ghost small"
-        aria-label={`Copy command: ${label}`}
-        onClick={() =>
-          copyText(command)
-            .then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            })
-            .catch(console.error)
-        }
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-      <span className="sr-only" role="status">
-        {copied ? "Copied" : ""}
-      </span>
-    </>
-  );
-}
 
 /** What a program reports in its status feed about a run: its stages, what
  * would unblock it, where to look, its warnings, and the runs it started. */
@@ -118,7 +90,12 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
           {feed.actions.map((a) => (
             <li key={`${a.record}:${a.label}`} className="feed-action">
               {a.url ? <FeedLink url={a.url} label={a.label} /> : <span className="feed-action-label">{a.label}</span>}
-              {a.command && <ActionCommand command={a.command} label={a.label} />}
+              {a.command && (
+                <>
+                  <code className="feed-command">{a.command}</code>
+                  <CopyButton text={a.command} label={a.label} />
+                </>
+              )}
             </li>
           ))}
         </ul>

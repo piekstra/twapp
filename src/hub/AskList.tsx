@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { isImageFile } from "../utils/file";
+import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, copyText, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SHELL_EVENT, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -65,19 +66,10 @@ function AttachedFile({ path, session, onPreview }: { path: string; session: str
 /** A command for the user, to copy or, with `shell`, to open typed into a
  * shell tab of the session. The window never runs it. */
 function CommandLine({ command, label, session, shell }: { command: string; label: string; session: SessionView; shell: boolean }) {
-  const [copied, setCopied] = useState(false);
   return (
     <div className="ask-command">
       <code>{command}</code>
-      <button
-        type="button"
-        className="button ghost small"
-        aria-label={`Copy command: ${label}`}
-        onClick={() => copyText(command).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(console.error)}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-      <span className="sr-only" role="status">{copied ? "Copied" : ""}</span>
+      <CopyButton text={command} label={label} />
       {shell && session.tabs.length > 0 && (
         <button
           type="button"
