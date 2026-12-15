@@ -219,6 +219,9 @@ pub struct SlackRoute {
     pub owner: String,
     /// Catches every session no other route matches.
     pub default: bool,
+    /// Whether Claude Code's permission dialogs in its sessions can be
+    /// answered there too; off unless the route or the section turns it on.
+    pub permission_dialogs: bool,
     /// Patterns for the session's effort, repositories (`owner/repo`, or
     /// `repo` for the name alone), directory and name; `*` matches anything.
     pub efforts: Vec<String>,
@@ -299,6 +302,7 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             channel_name: field("channel_name").map(|c| c.trim_start_matches('#').to_string()),
             owner,
             default,
+            permission_dialogs: entry.get("permission_dialogs").or(section.get("permission_dialogs")).and_then(|v| v.as_bool()) == Some(true),
             efforts: patterns("efforts"),
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
@@ -711,6 +715,15 @@ mod slack_routes_tests {
         assert!(routes[0].directories[0].ends_with("/Dev/studio*") && !routes[0].directories[0].starts_with('~'));
         assert!(!routes[0].default && routes[1].default);
         assert_eq!(routes[1].label(), "personal #C0789");
+    }
+
+    #[test]
+    fn permission_dialogs_are_off_until_the_section_or_the_route_turns_them_on() {
+        let of = |section: &str, route: &str| parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route))[0].permission_dialogs;
+        assert!(!of("", ""));
+        assert!(of("  permission_dialogs: true\n", ""));
+        assert!(!of("  permission_dialogs: true\n", "      permission_dialogs: false\n"));
+        assert!(of("", "      permission_dialogs: true\n"));
     }
 
     #[test]

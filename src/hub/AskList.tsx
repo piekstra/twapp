@@ -14,6 +14,7 @@ interface Item {
 
 const GROUPS: { kind: AskKind; label: string; hint: string }[] = [
   { kind: "decision", label: "Decisions", hint: "The session's work waits on your answer" },
+  { kind: "approval", label: "Approvals", hint: "Commands the session runs once you approve them" },
   { kind: "action", label: "Actions", hint: "Things only you can do" },
   { kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
 ];
@@ -113,7 +114,7 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
           >
             {copied ? "Copied" : "Copy"}
           </button>
-          {session.tabs.length > 0 && (
+          {ask.kind !== "approval" && session.tabs.length > 0 && (
             <button
               className="button ghost small"
               onClick={() => window.dispatchEvent(new CustomEvent(RUN_IN_SHELL_EVENT, { detail: { key: session.key, command: ask.command } }))}
@@ -124,8 +125,26 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
           )}
         </div>
       )}
+      {ask.kind === "approval" && ask.cwd && (
+        <div className="ask-meta">
+          <span className="ask-after">Runs in {ask.cwd}{ask.expires_at ? `, asked until ${new Date(ask.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</span>
+        </div>
+      )}
       {error && <div className="blocker-error">{error}</div>}
       <div className="ask-actions">
+        {ask.kind === "approval" && (
+          <>
+            <button className="button primary small" disabled={busy} onClick={() => close("done", null, false)} title="The session runs exactly this command, once">Approve</button>
+            <input
+              className="input ask-answer"
+              placeholder="What to change, if you deny it"
+              value={answer}
+              onChange={(e) => setAnswer(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && answer.trim()) close("dropped", answer.trim(), false); }}
+            />
+            <button className="button small" disabled={busy} onClick={() => close("dropped", answer.trim() || null, false)} title="The session is told, with what you wrote">Deny</button>
+          </>
+        )}
         {ask.kind === "decision" && (
           <>
             {(ask.options ?? []).map((o) => (
@@ -176,7 +195,7 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
             <button className="button ghost small" disabled={busy} onClick={() => close("done", null, false)}>Done</button>
           </>
         )}
-        <button className="button ghost small" disabled={busy} onClick={() => close("dropped", null, false)} title="No longer needed">Drop</button>
+        {ask.kind !== "approval" && <button className="button ghost small" disabled={busy} onClick={() => close("dropped", null, false)} title="No longer needed">Drop</button>}
       </div>
       {ask.kind === "decision" && !running && <div className="ask-note">The session is not running; the answer is recorded for its agent to read.</div>}
     </div>
@@ -225,10 +244,13 @@ export function asksOf(sessions: SessionView[]) {
 export function askSummary(asks: Ask[]): string | null {
   const count = (k: AskKind) => asks.filter((a) => a.kind === k).length;
   const decisions = count("decision");
+  const approvals = count("approval");
   const actions = count("action");
   const followups = count("followup");
-  if (decisions === 1 && actions === 0) return `Decide: ${asks.find((a) => a.kind === "decision")!.title}`;
+  if (approvals === 1 && decisions === 0) return `Approve: ${asks.find((a) => a.kind === "approval")!.title}`;
+  if (decisions === 1 && approvals === 0 && actions === 0) return `Decide: ${asks.find((a) => a.kind === "decision")!.title}`;
   const parts = [
+    approvals && `${approvals} approval${approvals > 1 ? "s" : ""}`,
     decisions && `${decisions} decision${decisions > 1 ? "s" : ""}`,
     actions && `${actions} action${actions > 1 ? "s" : ""}`,
     followups && `${followups} follow-up${followups > 1 ? "s" : ""}`,

@@ -2,6 +2,7 @@ import type { AskKind, SessionView } from "./api";
 
 const ASK_NOUNS: [AskKind, string][] = [
   ["decision", "decision"],
+  ["approval", "approval"],
   ["action", "action"],
   ["followup", "follow-up"],
 ];

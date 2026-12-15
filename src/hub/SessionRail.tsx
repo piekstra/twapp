@@ -262,7 +262,7 @@ export default function SessionRail({
           </div>
           {blocked && <div className="rail-blocked">{blocked}</div>}
           {(s.asks?.length ?? 0) > 0 && (
-            <div className={`rail-waiting rail-asks${s.asks!.some((a) => a.kind === "decision") ? " decision" : ""}`}>{askSummary(s.asks!)}</div>
+            <div className={`rail-waiting rail-asks${s.asks!.some((a) => a.kind === "decision" || a.kind === "approval") ? " decision" : ""}`}>{askSummary(s.asks!)}</div>
           )}
           {(s.blockers?.length ?? 0) > 0 && (
             <div className={`rail-waiting${s.attention && s.blockers!.some((b) => b.status === "updated") ? " updated" : ""}`}>

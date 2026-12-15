@@ -294,7 +294,8 @@ pub fn gather(day: NaiveDate, inputs: &Inputs) -> DayFacts {
 fn ask_day(a: &crate::cli::asks::Ask, session: &str, bounds: (DateTime<Utc>, DateTime<Utc>)) -> Option<AskDay> {
     use crate::cli::asks::{AskKind, AskStatus};
     let before_end = |at: &str| DateTime::parse_from_rfc3339(at).is_ok_and(|t| t.with_timezone(&Utc) < bounds.1);
-    if !before_end(&a.created_at) {
+    // A permission dialog is part of the session's own turn.
+    if !before_end(&a.created_at) || a.dialog {
         return None;
     }
     let closed_today = a.closed_at.as_deref().is_some_and(|at| in_day(at, bounds));
@@ -302,7 +303,9 @@ fn ask_day(a: &crate::cli::asks::Ask, session: &str, bounds: (DateTime<Utc>, Dat
     let raised_today = in_day(&a.created_at, bounds);
     let outcome = if closed_today {
         match (a.status, a.kind) {
+            (AskStatus::Dropped, AskKind::Approval) if a.closed_by.as_deref() != Some("agent") => "denied",
             (AskStatus::Dropped, _) => "dropped",
+            (_, AskKind::Approval) => "approved",
             (_, AskKind::Decision) => "answered",
             _ => "done",
         }

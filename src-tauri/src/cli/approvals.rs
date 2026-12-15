@@ -1,0 +1,696 @@
+//! Requests for the user's approval of one exact command, answered in the
+//! window or in Slack (`cli::slack`):
+//!
+//! - `twapp approval run` asks, waits, and runs the command itself once it is
+//!   approved, so what runs is what the user was shown;
+//! - `twapp permission-hook`, Claude Code's `PermissionRequest` hook in the
+//!   sessions twapp launches while `permission_dialogs` is on for their Slack
+//!   route, asks the same way about a dialog that waits in the session. The
+//!   dialog stays up meanwhile, and whichever answer comes first counts.
+//!
+//! An approval is for one request, command and directory, is used once, and
+//! ends with the process that asks or at its expiry. The command run is the
+//! one that process holds, never one read back from the file. Only the window
+//! (`user`) and the route's owner in Slack (`slack`) approve; no `twapp`
+//! command does. Like everything in a session directory, the file can be
+//! written by whatever runs as the user, so this is how an agent asks, not a
+//! wall around one that would not ask.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::Subcommand;
+use regex::Regex;
+
+use super::asks::{self, Ask, AskKind, AskStatus};
+
+const POLL: Duration = Duration::from_secs(1);
+const DEFAULT_MINUTES: u64 = 4 * 60;
+const MOST_MINUTES: u64 = 24 * 60;
+/// How long a dialog waits in the session before it is asked elsewhere, so
+/// one answered at once at the Mac sends nothing.
+const DIALOG_GRACE: Duration = Duration::from_secs(15);
+const DIALOG_POLL: Duration = Duration::from_secs(3);
+/// The hook's timeout, in seconds, past the request's own expiry.
+const HOOK_TIMEOUT: u64 = DEFAULT_MINUTES * 60 + 120;
+/// The tools whose dialogs are asked in Slack. Not the file tools: their
+/// input is a file's contents, which must not leave the machine, and without
+/// them there is nothing to judge. Not connector (MCP) tools: one can spend
+/// money.
+const DIALOG_TOOLS: [&str; 2] = ["Bash", "WebFetch"];
+
+/// Characters of a command in one block of a card, and blocks of it, at most.
+const BLOCK_CHARS: usize = 2800;
+const COMMAND_BLOCKS: usize = 4;
+
+// --- What Slack may show ---------------------------------------------------------
+
+/// What identifies the approval a card asks for: the request, its command and
+/// its directory. A button carries it, so a click on a card showing another
+/// command approves nothing.
+pub fn key(ask: &Ask) -> String {
+    use sha2::{Digest, Sha256};
+    let text = format!("{}\n{}\n{}", ask.id, ask.cwd.as_deref().unwrap_or(""), ask.command.as_deref().unwrap_or(""));
+    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Whether the text seems to hold a password, token or key. It errs towards
+/// yes: the request then waits in the window.
+fn looks_secret(text: &str) -> bool {
+    static PATTERNS: std::sync::OnceLock<Vec<Regex>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|xapp-[\w-]{10,}|sk-[\w-]{16,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,})",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY",
+            r#"(?i)(password|passwd|passcode|secret|token|api[_-]?key|access[_-]?key|credential)s?["']?\s*[=:]\s*["']?[^\s"'$<{]{6,}"#,
+            r#"(?i)--?(password|passwd|passcode|secret|token|api-?key)\s+["']?[^\s"'$-][^\s"']{5,}"#,
+            r"(?i)(authorization:\s*[^\s$]|bearer\s+[\w.-]{12,})",
+            r"://[^/\s:@$]*:[^/\s@$]{3,}@",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("a fixed pattern"))
+        .collect()
+    });
+    let random = |word: &str| word.len() >= 40 && word.chars().any(|c| c.is_ascii_uppercase()) && word.chars().any(|c| c.is_ascii_lowercase()) && word.chars().any(|c| c.is_ascii_digit());
+    patterns.iter().any(|p| p.is_match(text)) || text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '=' | '-'))).any(random)
+}
+
+/// Characters that would make a command look other than it is: controls, and
+/// the ones that show nothing or reorder text.
+fn misleads(text: &str) -> bool {
+    text.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    })
+}
+
+/// The command in pieces that fit a card's blocks, broken only between
+/// lines; `None` when it does not fit whole.
+pub fn pieces(command: &str) -> Option<Vec<String>> {
+    let mut pieces: Vec<String> = Vec::new();
+    for line in command.split('\n') {
+        let length = line.chars().count();
+        if length > BLOCK_CHARS {
+            return None;
+        }
+        match pieces.last_mut().filter(|p| p.chars().count() + 1 + length <= BLOCK_CHARS) {
+            Some(last) => {
+                last.push('\n');
+                last.push_str(line);
+            }
+            None => pieces.push(line.to_string()),
+        }
+    }
+    (pieces.len() <= COMMAND_BLOCKS).then_some(pieces)
+}
+
+/// Why the request cannot be approved from Slack, when it cannot: its card
+/// then says only that something waits in the window.
+pub fn kept_back(ask: &Ask) -> Option<&'static str> {
+    let command = ask.command.as_deref().unwrap_or("");
+    let all = [Some(ask.title.as_str()), ask.context.as_deref(), ask.cwd.as_deref(), Some(command)];
+    if command.trim().is_empty() {
+        Some("it names no command")
+    } else if all.iter().flatten().any(|t| looks_secret(t)) {
+        Some("it may hold a password, token or key")
+    } else if all.iter().flatten().any(|t| misleads(t)) {
+        Some("it holds characters that do not show")
+    } else if pieces(command).is_none() {
+        Some("the command is too long to show in full")
+    } else {
+        None
+    }
+}
+
+// --- Asking ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Outcome {
+    Approved,
+    Denied(Option<String>),
+    /// Nobody answered it: why it ended.
+    Ended(String),
+}
+
+struct Request {
+    title: String,
+    context: Option<String>,
+    command: String,
+    cwd: String,
+    minutes: u64,
+    dialog: bool,
+}
+
+/// Record the request, held by this process: it ends when the process does.
+fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
+    let now = chrono::Utc::now();
+    asks::add_approval(dir, |id| Ask {
+        id,
+        kind: AskKind::Approval,
+        title: request.title,
+        context: request.context.filter(|c| !c.trim().is_empty()),
+        options: Vec::new(),
+        command: Some(request.command),
+        after: None,
+        reference: None,
+        attachments: Vec::new(),
+        status: AskStatus::Open,
+        created_at: now.to_rfc3339(),
+        updated_at: None,
+        closed_at: None,
+        answer: None,
+        closed_by: None,
+        source: None,
+        waiter: Some(std::process::id()),
+        delivered_at: None,
+        cwd: Some(request.cwd),
+        expires_at: Some((now + chrono::Duration::minutes(request.minutes as i64)).to_rfc3339()),
+        dialog: request.dialog,
+        result: None,
+    })
+}
+
+/// End a request nobody answered.
+fn end(dir: &Path, id: &str, why: &str) {
+    let _ = asks::update(dir, id, |a| {
+        if !a.is_open() {
+            return Err("answered meanwhile".into());
+        }
+        a.close(AskStatus::Dropped, Some(why), "agent");
+        Ok(())
+    });
+    super::hub_link::notify_changed();
+}
+
+/// Use the approval, once: it must be the request as this process made it,
+/// approved by the user and not used before.
+fn take(dir: &Path, asked: &Ask) -> Result<(), String> {
+    asks::update(dir, &asked.id, |a| {
+        let same = a.kind == AskKind::Approval && a.command == asked.command && a.cwd == asked.cwd;
+        if !same {
+            return Err("the request was changed after it was made".into());
+        }
+        if a.status != AskStatus::Done || !matches!(a.closed_by.as_deref(), Some("user" | "slack")) {
+            return Err("the request is not approved".into());
+        }
+        if a.delivered_at.is_some() {
+            return Err("the approval was used already".into());
+        }
+        a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// Wait for the user's answer, or until `over` gives a reason to stop.
+fn answer(dir: &Path, asked: &Ask, every: Duration, mut over: impl FnMut() -> Option<String>) -> Result<Outcome, String> {
+    loop {
+        let Some(now) = asks::load_for_update(dir)?.into_iter().find(|a| a.id == asked.id) else {
+            return Ok(Outcome::Ended("the request was removed".into()));
+        };
+        match now.status {
+            AskStatus::Done => {
+                take(dir, asked)?;
+                return Ok(Outcome::Approved);
+            }
+            AskStatus::Dropped if matches!(now.closed_by.as_deref(), Some("user" | "slack")) => return Ok(Outcome::Denied(now.answer)),
+            AskStatus::Dropped => return Ok(Outcome::Ended(now.answer.unwrap_or_else(|| "the request was withdrawn".into()))),
+            AskStatus::Open => {}
+        }
+        let why = if now.expired(chrono::Utc::now()) {
+            Some("Nobody answered before it expired".to_string())
+        } else {
+            over()
+        };
+        if let Some(why) = why {
+            end(dir, &asked.id, &why);
+            // An answer given just before stands: read it on the next turn.
+            if asks::load_for_update(dir)?.iter().any(|a| a.id == asked.id && a.is_open()) {
+                return Ok(Outcome::Ended(why));
+            }
+            continue;
+        }
+        std::thread::sleep(every);
+    }
+}
+
+// --- `twapp approval` --------------------------------------------------------------
+
+/// Exit codes of `approval run` when the command did not run, apart from the
+/// codes commands commonly end with.
+const DENIED: i32 = 120;
+const NOT_RUN: i32 = 121;
+
+#[derive(Subcommand, Debug)]
+pub enum ApprovalCommands {
+    /// Ask the user to approve one command, wait, and run it once approved.
+    /// Run it in the background: it prints the command's output and exits
+    /// with its exit code. When nothing ran it exits 120 (denied) or 121 (not
+    /// asked, expired, or the session ended).
+    Run {
+        /// What the user is asked to approve, in a few words
+        title: String,
+        /// The exact command, as one shell line or script. It runs in the
+        /// current directory with your environment.
+        #[arg(long)]
+        command: String,
+        /// What it changes, and what cannot be undone
+        #[arg(long)]
+        changes: String,
+        /// Minutes until the request expires, at most 1440
+        #[arg(long, visible_alias = "timeout", default_value_t = DEFAULT_MINUTES)]
+        expires: u64,
+        /// The session to ask for (default: the one this runs in)
+        #[arg(long)]
+        dir: Option<String>,
+    },
+    /// List open requests (with --all, answered ones too)
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        dir: Option<String>,
+    },
+}
+
+/// The session a command runs for: named, or the one whose terminal it runs
+/// in, whatever directory it is in by now.
+fn session_dir(dir: Option<String>) -> PathBuf {
+    dir.or_else(|| std::env::var("TWAPP_SESSION_KEY").ok().filter(|k| !k.is_empty()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+}
+
+pub fn run_command(command: ApprovalCommands) -> i32 {
+    match command {
+        ApprovalCommands::Run {
+            title,
+            command,
+            changes,
+            expires,
+            dir,
+        } => run(&session_dir(dir), &title, &command, &changes, expires).unwrap_or_else(|e| {
+            eprintln!("Error: {}", e);
+            NOT_RUN
+        }),
+        ApprovalCommands::List { all, json, dir } => {
+            list(&session_dir(dir), all, json);
+            0
+        }
+    }
+}
+
+fn list(dir: &Path, all: bool, json: bool) {
+    let asks: Vec<Ask> = asks::load(dir)
+        .into_iter()
+        .filter(|a| a.kind == AskKind::Approval && !a.dialog && (all || a.live(chrono::Utc::now())))
+        .collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&asks).unwrap_or_default());
+    } else if asks.is_empty() {
+        println!("No approval requests{}.", if all { "" } else { " open" });
+    } else {
+        asks.iter().for_each(asks::print_ask);
+    }
+}
+
+fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> Result<i32, String> {
+    let (title, command, changes) = (title.trim(), command.trim(), changes.trim());
+    if title.is_empty() || command.is_empty() || changes.is_empty() {
+        return Err("an approval request needs a title, a --command and the --changes it makes".into());
+    }
+    if minutes == 0 || minutes > MOST_MINUTES {
+        return Err(format!("--expires is between 1 and {} minutes", MOST_MINUTES));
+    }
+    // A window from before approvals would show the request nowhere.
+    super::hub_link::prompting(&dir.to_string_lossy()).map_err(|e| format!("nobody can be asked: {}", e))?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let asked = ask_for(
+        dir,
+        Request {
+            title: title.to_string(),
+            context: Some(changes.to_string()),
+            command: command.to_string(),
+            cwd: cwd.to_string_lossy().to_string(),
+            minutes,
+            dialog: false,
+        },
+    )?;
+    super::hub_link::notify_changed();
+    eprintln!("Asked for approval ({}); waiting up to {} minutes.", asked.id, minutes);
+    let harness = asks::anchor();
+    let over = || (!asks::process_runs(harness)).then(|| "The session that asked has ended".to_string());
+    match answer(dir, &asked, POLL, over)? {
+        Outcome::Approved => {
+            super::hub_link::notify_changed();
+            println!("The user approved this command; running it:\n{}\n", command);
+            let (code, result) = execute(command, &cwd);
+            let _ = asks::update(dir, &asked.id, |a| {
+                a.result = Some(result.clone());
+                a.waiter = None;
+                Ok(())
+            });
+            println!("\n{}.", result);
+            Ok(code)
+        }
+        Outcome::Denied(note) => {
+            match note {
+                Some(note) => println!("The user denied it, so it was not run. They said: {}", note),
+                None => println!("The user denied it, so it was not run."),
+            }
+            Ok(DENIED)
+        }
+        Outcome::Ended(why) => Err(format!("not run: {}", why)),
+    }
+}
+
+fn shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_absolute() && Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// Run the command, its output going to this process's. Returns the exit
+/// code and how it ended, in words.
+fn execute(command: &str, cwd: &Path) -> (i32, String) {
+    match std::process::Command::new(shell()).arg("-c").arg(command).current_dir(cwd).stdin(std::process::Stdio::null()).status() {
+        Ok(status) => match status.code() {
+            Some(0) => (0, "It ran and succeeded".into()),
+            Some(code) => (code, format!("It ran and failed with exit code {}", code)),
+            None => (1, "It was stopped by a signal".into()),
+        },
+        Err(e) => (1, format!("It could not be started: {}", e)),
+    }
+}
+
+// --- Claude Code's permission dialogs ------------------------------------------------
+
+/// The settings twapp launches Claude with (`--settings`) while some route
+/// takes permission dialogs: the hook, for this binary.
+pub fn claude_settings(twapp: &Path) -> String {
+    let command = format!("'{}' permission-hook", twapp.to_string_lossy().replace('\'', "'\\''"));
+    serde_json::json!({"hooks": {"PermissionRequest": [{"matcher": DIALOG_TOOLS.join("|"), "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]}]}}).to_string()
+}
+
+/// The dialog as a request: for a Bash call the command and whatever else
+/// the call sets, for another tool its whole input.
+fn dialog_request(input: &serde_json::Value) -> Option<Request> {
+    let tool = input["tool_name"].as_str().filter(|t| DIALOG_TOOLS.contains(t))?;
+    let call = input["tool_input"].as_object()?;
+    let (title, command, context) = match call.get("command").and_then(|c| c.as_str()).filter(|_| tool == "Bash") {
+        Some(command) => {
+            let mut notes: Vec<String> = call.get("description").and_then(|d| d.as_str()).map(str::to_string).into_iter().collect();
+            notes.extend(call.iter().filter(|(k, _)| !matches!(k.as_str(), "command" | "description")).map(|(k, v)| format!("{}: {}", k, v)));
+            ("Claude asks to run a command".to_string(), command.to_string(), notes.join("\n"))
+        }
+        None => (format!("Claude asks to use {}", tool), serde_json::to_string_pretty(call).ok()?, String::new()),
+    };
+    Some(Request {
+        title,
+        context: Some(context),
+        command,
+        cwd: input["cwd"].as_str().unwrap_or_default().to_string(),
+        minutes: DEFAULT_MINUTES,
+        dialog: true,
+    })
+}
+
+/// What the hook prints for an answer; nothing leaves the dialog to the
+/// session.
+fn decision(outcome: &Outcome) -> Option<String> {
+    let decision = match outcome {
+        Outcome::Approved => serde_json::json!({"behavior": "allow"}),
+        Outcome::Denied(note) => serde_json::json!({"behavior": "deny", "message": match note {
+            Some(note) => format!("The user denied this and said: {}", note),
+            None => "The user denied this.".to_string(),
+        }}),
+        Outcome::Ended(_) => return None,
+    };
+    Some(serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}).to_string())
+}
+
+/// Claude Code's `PermissionRequest` hook. It always exits 0, and prints
+/// nothing unless the user answered here, so any trouble leaves the dialog as
+/// it was.
+pub fn run_hook(takes_dialogs: impl FnOnce(&Path) -> bool) -> i32 {
+    let mut text = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
+        return 0;
+    }
+    let Some(session) = std::env::var("TWAPP_SESSION_KEY").ok().filter(|k| !k.is_empty()) else {
+        return 0;
+    };
+    let dir = PathBuf::from(&session);
+    let request = serde_json::from_str(&text).ok().and_then(|v| dialog_request(&v));
+    let Some(request) = request.filter(|_| takes_dialogs(&dir)) else { return 0 };
+    std::thread::sleep(DIALOG_GRACE);
+    let mut gone = Gone::default();
+    // A closed session has no prompt to look at, so its harness is watched too.
+    let harness = asks::anchor();
+    let mut over = move || {
+        if !asks::process_runs(harness) {
+            return Some("The session that asked has ended".to_string());
+        }
+        gone.after(super::hub_link::prompting(&session)).then(|| "Answered in the session".to_string())
+    };
+    // Still up after two looks a moment apart: ask.
+    over();
+    std::thread::sleep(DIALOG_POLL);
+    if over().is_some() {
+        return 0;
+    }
+    let Ok(asked) = ask_for(&dir, request) else { return 0 };
+    super::hub_link::notify_changed();
+    if let Some(line) = answer(&dir, &asked, DIALOG_POLL, over).ok().and_then(|o| decision(&o)) {
+        println!("{}", line);
+    }
+    super::hub_link::notify_changed();
+    0
+}
+
+/// Whether the dialog is gone from the session. The window's view of a
+/// session can blink, so it takes two looks in a row that find no prompt; a
+/// window that does not answer says nothing either way.
+#[derive(Default)]
+struct Gone(u32);
+
+impl Gone {
+    fn after(&mut self, prompting: Result<bool, String>) -> bool {
+        match prompting {
+            Ok(false) => self.0 += 1,
+            _ => self.0 = 0,
+        }
+        self.0 >= 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("twapp-approvals-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn request(command: &str) -> Request {
+        Request {
+            title: "Push the tag".into(),
+            context: Some("Publishes v1.2.0".into()),
+            command: command.into(),
+            cwd: "/work/app".into(),
+            minutes: 5,
+            dialog: false,
+        }
+    }
+
+    fn close(dir: &Path, id: &str, status: AskStatus, note: Option<&str>, by: &str) {
+        asks::update(dir, id, |a| {
+            a.close(status, note, by);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn outcome(dir: &Path, asked: &Ask) -> Result<Outcome, String> {
+        answer(dir, asked, Duration::from_millis(5), || None)
+    }
+
+    #[test]
+    fn an_approval_is_used_once_and_only_for_the_request_made() {
+        let d = dir();
+        let asked = ask_for(&d, request("git push origin v1.2.0")).unwrap();
+        close(&d, &asked.id, AskStatus::Done, None, "slack");
+        assert_eq!(outcome(&d, &asked), Ok(Outcome::Approved));
+        assert!(outcome(&d, &asked).unwrap_err().contains("used already"));
+
+        let asked = ask_for(&d, request("git push origin v1.2.0")).unwrap();
+        asks::update(&d, &asked.id, |a| {
+            a.command = Some("git push origin v9".into());
+            Ok(())
+        })
+        .unwrap();
+        close(&d, &asked.id, AskStatus::Done, None, "user");
+        assert!(outcome(&d, &asked).unwrap_err().contains("changed"));
+
+        let asked = ask_for(&d, request("git push origin v1.2.0")).unwrap();
+        close(&d, &asked.id, AskStatus::Done, None, "agent");
+        assert!(outcome(&d, &asked).unwrap_err().contains("not approved"), "the agent's commands approve nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_denial_carries_what_the_user_said_and_an_unanswered_request_ends() {
+        let d = dir();
+        let asked = ask_for(&d, request("make release")).unwrap();
+        close(&d, &asked.id, AskStatus::Dropped, Some("bump the minor instead"), "slack");
+        assert_eq!(outcome(&d, &asked), Ok(Outcome::Denied(Some("bump the minor instead".into()))));
+
+        let asked = ask_for(
+            &d,
+            Request {
+                minutes: 0,
+                ..request("make release")
+            },
+        )
+        .unwrap();
+        assert!(!asked.live(chrono::Utc::now()));
+        assert!(matches!(outcome(&d, &asked), Ok(Outcome::Ended(why)) if why.contains("expired")));
+
+        let asked = ask_for(&d, request("make release")).unwrap();
+        let ended = answer(&d, &asked, Duration::from_millis(5), || Some("Answered in the session".into()));
+        assert_eq!(ended, Ok(Outcome::Ended("Answered in the session".into())));
+        let closed = asks::load(&d).into_iter().find(|a| a.id == asked.id).unwrap();
+        assert_eq!((closed.status, closed.closed_by.as_deref()), (AskStatus::Dropped, Some("agent")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_request_whose_process_ended_is_closed_and_not_shown() {
+        let d = dir();
+        let asked = ask_for(&d, request("make release")).unwrap();
+        assert_eq!(asks::open_asks(&d).len(), 1);
+        asks::update(&d, &asked.id, |a| {
+            a.waiter = Some(u32::MAX);
+            Ok(())
+        })
+        .unwrap();
+        assert!(asks::open_asks(&d).is_empty());
+        assert!(asks::end_stale_approvals(&d).unwrap());
+        assert!(!asks::end_stale_approvals(&d).unwrap());
+        assert_eq!(asks::load(&d)[0].status, AskStatus::Dropped);
+
+        let left = ask_for(&d, request("make release")).unwrap();
+        asks::update(&d, &left.id, |a| {
+            a.waiter = Some(u32::MAX);
+            Ok(())
+        })
+        .unwrap();
+        ask_for(&d, request("make release")).unwrap();
+        let left = asks::load(&d).into_iter().find(|a| a.id == left.id).unwrap();
+        assert_eq!(left.status, AskStatus::Dropped, "the next request closes it, without Slack");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_slack_must_not_show_is_kept_back() {
+        let d = dir();
+        let of = |command: &str| ask_for(&d, request(command)).unwrap();
+        let fake = ["gh", "p_", "0123456789abcdefghijABCD"].concat();
+        for command in [
+            format!("tool push {}", fake),
+            "curl -H 'Authorization: Basic abc' https://example.com".into(),
+            "PASSWORD=hunter2hunter2 ./deploy".into(),
+            "tool login --password correcthorse".into(),
+            "git clone https://me:hunter2@example.com/app".into(),
+        ] {
+            assert_eq!(kept_back(&of(&command)), Some("it may hold a password, token or key"), "{}", command);
+        }
+        assert_eq!(kept_back(&of("rm -r build\u{202e}dliub")), Some("it holds characters that do not show"));
+        assert_eq!(kept_back(&of(&"x ".repeat(2000))), Some("the command is too long to show in full"));
+        for command in [
+            "git push origin v1.2.0",
+            "gh secret set TOKEN -R owner/app",
+            "git merge 0123456789abcdef0123456789abcdef01234567",
+            "TOKEN=$TOKEN make publish",
+            "make a\nmake b",
+        ] {
+            assert_eq!(kept_back(&of(command)), None, "{}", command);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_long_command_is_shown_whole_or_not_at_all() {
+        let lines: Vec<String> = (0..200).map(|i| format!("echo line {} {}", i, "x".repeat(20))).collect();
+        let command = lines.join("\n");
+        let shown = pieces(&command).unwrap();
+        assert!(shown.len() > 1 && shown.iter().all(|p| p.chars().count() <= BLOCK_CHARS));
+        assert_eq!(shown.join("\n"), command);
+        assert_eq!(pieces(&vec!["y".repeat(2000); 5].join("\n")), None);
+    }
+
+    #[test]
+    fn the_key_changes_with_the_request_its_command_and_its_directory() {
+        let d = dir();
+        let ask = ask_for(&d, request("make release")).unwrap();
+        for other in [
+            Ask {
+                command: Some("make clean".into()),
+                ..ask.clone()
+            },
+            Ask {
+                cwd: Some("/work/other".into()),
+                ..ask.clone()
+            },
+            Ask { id: "other".into(), ..ask.clone() },
+        ] {
+            assert_ne!(key(&ask), key(&other));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_dialog_becomes_a_request_and_its_answer_the_hooks_decision() {
+        let hook: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/claude/permission-request.json")).unwrap();
+        let bash = dialog_request(&hook).unwrap();
+        assert_eq!((bash.command.as_str(), bash.cwd.as_str(), bash.dialog), ("git push origin v1.2.0", "/work/app", true));
+        assert_eq!(bash.context.as_deref(), Some("Push the release tag\ndangerouslyDisableSandbox: true"));
+        let of = |tool: &str| {
+            let mut other = hook.clone();
+            other["tool_name"] = tool.into();
+            dialog_request(&other)
+        };
+        assert!(of("WebFetch").unwrap().command.contains("\"dangerouslyDisableSandbox\": true"), "another tool's whole input is shown");
+        assert!(of("Write").is_none() && of("Edit").is_none(), "a file's contents never leave the machine");
+        assert!(of("mcp__bank__transfer").is_none() && of("AskUserQuestion").is_none());
+
+        let said = |o: Outcome| decision(&o).map(|t| serde_json::from_str::<serde_json::Value>(&t).unwrap()["hookSpecificOutput"]["decision"].clone());
+        assert_eq!(said(Outcome::Approved), Some(serde_json::json!({"behavior": "allow"})));
+        assert_eq!(said(Outcome::Denied(Some("use main".into()))).unwrap()["message"], "The user denied this and said: use main");
+        assert_eq!(said(Outcome::Ended("expired".into())), None);
+    }
+
+    #[test]
+    fn a_dialog_is_gone_after_two_looks_that_find_none() {
+        let mut gone = Gone::default();
+        assert!(!gone.after(Ok(false)));
+        assert!(!gone.after(Ok(true)));
+        assert!(!gone.after(Ok(false)));
+        assert!(!gone.after(Err("no window".into())));
+        assert!(!gone.after(Ok(false)));
+        assert!(gone.after(Ok(false)));
+    }
+
+    #[test]
+    fn the_command_runs_in_its_directory_and_its_exit_code_is_told() {
+        let d = dir();
+        assert_eq!(execute("touch made && exit 3", &d), (3, "It ran and failed with exit code 3".into()));
+        assert!(d.join("made").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

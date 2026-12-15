@@ -454,7 +454,9 @@ itself (blockers), is kept in `.twapp-asks.json` (`cli/asks.rs`):
   choices and context;
 - an **action**: something only the user can do, with an optional command to
   run and a condition for when it can be done;
-- a **follow-up**: work noticed outside the session's scope.
+- a **follow-up**: work noticed outside the session's scope;
+- an **approval**: one exact command the session runs itself once the user
+  says so (see Approvals).
 
 Agents add them with `twapp decision|action|followup add`. Adding an open item
 of the same kind and title again updates it, so an agent that restates its
@@ -547,10 +549,58 @@ item: the session may be told twice, never not at all.
 - **Journal.** A day's facts include the items raised or closed that day,
   with decisions' answers, and decisions still open when it ended.
 
-## Decisions and actions in Slack
+## Approvals
 
-`cli/slack.rs` posts decisions and actions to Slack and takes their answers
-from there, run by `gui/slack.rs` every 20 seconds while `slack_asks.routes`
+`cli/approvals.rs` asks the user to approve one exact command. Requests are
+asks of kind `approval` with the command, its directory (`cwd`) and an expiry,
+kept in `.twapp-approvals.json`, apart from the other asks: a twapp from
+before them reads `.twapp-asks.json` and would refuse a kind it does not know.
+`asks::load_for_update` and `save` join and split the two files.
+
+- **Running a command.** `twapp approval run` records the request with its own
+  process id as the `waiter`, waits, and once approved runs the command with
+  the user's shell in the directory it was asked from. It runs the text it
+  holds in memory, never one read back. `take` uses the approval under the
+  asks lock: the request must be unchanged, closed by `user` or `slack`, and
+  not used before (`delivered_at`). How the command ended goes into `result`.
+  It first asks the window `prompting`, so a window from before approvals
+  refuses the request instead of showing it nowhere.
+- **Ending.** A request is `live` while its process runs and its time is not
+  up. One that is not live is not shown and cannot be answered, and the Slack
+  engine closes it (`end_stale_approvals`), as does the session's next request. The process also ends it when the
+  harness above it is gone.
+- **Who approves.** `hub_ask_close` in the window, and the owner's click in
+  Slack. No `twapp` command records an approval. The file can be written by
+  any program that runs as the user, which could as well run the command, so
+  this is how an agent asks and not a boundary around one.
+- **What Slack shows.** The whole command, as preformatted rich text outside
+  Slack's markup, split only between lines (`pieces`). `kept_back` holds back
+  a request that seems to hold a secret, has control, invisible or
+  reordering characters, or does not fit: its card has no words of the
+  request and no buttons, and points to the window.
+- **Permission dialogs.** While any route has `permission_dialogs: true`,
+  Claude is launched with `--settings "$TWAPP_CLAUDE_SETTINGS"`, which adds a
+  `PermissionRequest` hook running `twapp permission-hook`; the user's own
+  settings files are not touched. The hook acts only where the session's own
+  route takes dialogs. Claude Code shows its dialog while the hook runs and
+  takes whichever answer comes first, but leaves the hook running after an
+  answer in the session, so the hook watches the session's state: it asks
+  only once the dialog has stood for `DIALOG_GRACE`, and withdraws the request
+  after two looks in a row that find no prompt. With several dialogs in one
+  session, a request can outlive its own; an answer to it then does nothing.
+  Such a request (`dialog`) is not listed in the window, where the session
+  shows the dialog itself. It also ends when the harness that asked is gone.
+  The tools covered are `DIALOG_TOOLS`, Bash and WebFetch: a file tool's
+  input is the file's contents, which stay on the machine, and a connector
+  (MCP) tool can spend money. The hook prints a decision
+  only for an answer and otherwise exits 0 with nothing, which leaves the
+  dialog as it was.
+
+## Decisions and approvals in Slack
+
+`cli/slack.rs` posts decisions and approval requests to Slack and takes their answers
+from there, run by `gui/slack.rs` every 20 seconds (every 4 while
+an approval request waits or its command runs) while `slack_asks.routes`
 in `config.yaml` sets at least one route.
 
 - **Routes.** Each route names a `slck` profile (which picks the
@@ -569,7 +619,7 @@ in `config.yaml` sets at least one route.
   `config.yaml`. The others are listed in `also`, which the panel shows as a
   `+N` badge and `twapp slack route` and `twapp status` print, and the first
   pass to see it logs it to `slack.log`. Put the narrower route first.
-- **Posting.** A decision or action is posted once, to its session's route,
+- **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
   channel or owner starts it again). Each item is a Block Kit card:
@@ -578,7 +628,7 @@ in `config.yaml` sets at least one route.
     raised, as Slack's date token, shown in the reader's time zone;
   - the context, cut at 2000 characters;
   - the options numbered as fields, ten per section and at most thirty;
-  - an action's command, After and Ref;
+  - an approval's whole command and its directory;
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being
@@ -609,7 +659,10 @@ in `config.yaml` sets at least one route.
   id is the owner of the route the item was posted on counts, read with that
   route's profile in its channel; others are logged to `slack.log`. The
   owner's first reply with text answers a decision (a number or an option's
-  words pick that option); "done" or a check mark reaction finishes an action. The
+  words pick that option). On an approval request, a reply denies it and carries
+  what to change, and one that only says yes is answered with a pointer to the
+  button. Actions are not posted; one posted by a release up to v0.6.233
+  has no buttons and still closes on "done" or a check mark reaction. The
   answer is recorded with `closed_by: slack` and `source: slack:<user id>
   <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
@@ -618,7 +671,9 @@ in `config.yaml` sets at least one route.
   answer the session's `wait` took (`delivered_at`) is not sent. One whose
   `wait` still runs (its `waiter` process exists) is left to it for
   `WAIT_FIRST` (10 seconds) after it was recorded, then sent as usual; one
-  whose wait has ended is sent at once. A post
+  whose wait has ended is sent at once. Every answer waiting for a session is
+  sent in one message, so one that was busy for long does not take a turn for
+  each. An approval's answer is not sent: the process that asked reads it. A post
   whose route was removed or changed is not read again.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
@@ -626,8 +681,9 @@ in `config.yaml` sets at least one route.
   `slck --profile <profile> watch listen` keeps, so it costs no call to Slack and runs without the pause between
   calls. While it succeeds, the route's cards carry buttons: one per option
   of a decision (`twapp_pick_<n>`, its value a digest of the option's text,
-  in actions blocks of 25), or Done
-  (`twapp_done`) for an action, and the footer says to pick one. A decision
+  in actions blocks of 25), or Approve and Deny (`twapp_approve`,
+  `twapp_deny`, their value a digest of the request's id, command and
+  directory), and the footer says to pick one. A decision
   without options has none. When it fails (no listener runs for the
   profile, or slck predates clicks), the cards carry none, and the next
   pass edits them to match; `slack.log` records each change, and `twapp

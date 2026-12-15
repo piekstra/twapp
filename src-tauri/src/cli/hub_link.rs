@@ -113,6 +113,12 @@ fn changed(reply: HubReply) -> Result<bool, String> {
     Err(error)
 }
 
+/// Whether the session shows a permission or other dialog now. An error when
+/// no window answers, or one from before approvals does.
+pub fn prompting(directory: &str) -> Result<bool, String> {
+    changed(request(&HubRequest::Prompting(directory.to_string()))?)
+}
+
 /// Tell a running window that session files changed; no window is fine.
 pub fn notify_changed() {
     let _ = request(&HubRequest::Changed);

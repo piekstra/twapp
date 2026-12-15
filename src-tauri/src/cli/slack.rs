@@ -1,13 +1,12 @@
-//! Decisions and actions in Slack. `slack_asks.routes` in `config.yaml`
+//! Decisions and approval requests in Slack. `slack_asks.routes` in `config.yaml`
 //! route sessions to Slack: each route names a workspace (through a `slck`
 //! profile), a channel and its owner's user id, and matches sessions by
 //! effort, repository, directory or name; a `default: true` route catches
 //! the rest, and without one an unmatched session has no Slack.
 //!
-//! The window posts each decision and action a session raises, once the
+//! The window posts each decision and approval request a session raises, once the
 //! session's route exists, to that route's channel only. It takes the
-//! owner's first reply in the message's thread as a decision's answer (a
-//! check mark or "done" for an action), or the owner's first click on one of
+//! owner's first reply in the message's thread as a decision's answer, or the owner's first click on one of
 //! the card's buttons while the route's slck listener takes clicks, records
 //! it as an answer given in the window is, sends it to the session, and
 //! keeps the message current when the item is answered, done or dropped
@@ -15,6 +14,12 @@
 //! for the card to show, and its other files into the card's thread, one
 //! file per pass and only from the copies `add --attach` made for that item;
 //! a failed upload is retried on its own and never stops the route.
+//!
+//! An approval request (`cli::approvals`) is approved only by the owner's
+//! click on Approve, on a card showing its whole command; a reply denies it,
+//! with what to change. Actions are for the user at their Mac, so they stay
+//! in the window; one posted by a release that posted them is followed until
+//! it closes.
 //!
 //! An answer counts only on the route the item was posted on: a reply or a
 //! click by that route's owner, on the message twapp posted, read with that
@@ -44,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::approvals;
 use super::asks::{self, Ask, AskKind, AskStatus};
 use super::config::SlackRoute;
 
@@ -825,6 +831,7 @@ fn noun(kind: AskKind) -> &'static str {
         AskKind::Decision => "Decision",
         AskKind::Action => "Action",
         AskKind::Followup => "Follow-up",
+        AskKind::Approval => "Approval",
     }
 }
 
@@ -870,7 +877,16 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
         })
         .collect();
     blocks.extend(fields(&options));
-    if let Some(command) = &ask.command {
+    if ask.kind == AskKind::Approval {
+        // Exactly the command, outside Slack's markup. Whole: `for_slack`
+        // leaves out one that does not fit.
+        for piece in ask.command.as_deref().and_then(approvals::pieces).unwrap_or_default() {
+            blocks.push(serde_json::json!({"type": "rich_text", "elements": [{"type": "rich_text_preformatted", "elements": [{"type": "text", "text": piece}]}]}));
+        }
+        if let Some(cwd) = &ask.cwd {
+            blocks.push(context(&[format!("In {}", mrkdwn(cwd, 1000))]));
+        }
+    } else if let Some(command) = &ask.command {
         blocks.push(section(format!("```{}```", mrkdwn(&command.replace("```", "'''"), SECTION_CHARS - 6))));
     }
     let mut notes = Vec::new();
@@ -895,21 +911,27 @@ fn summary_line(kind: AskKind, title: &str, from: Origin) -> String {
 /// action's Done button.
 const PICK: &str = "twapp_pick_";
 const DONE: &str = "twapp_done";
+/// The buttons of an approval request.
+const APPROVE: &str = "twapp_approve";
+const DENY: &str = "twapp_deny";
 /// Buttons in one actions block, and a button's label, at most.
 const BUTTONS_PER_BLOCK: usize = 25;
 const BUTTON_CHARS: usize = 75;
 
-/// The buttons that answer the item: one per option of a decision, or Done
-/// for an action. None for a decision without options.
+/// The buttons that answer the item: one per option of a decision, or Approve
+/// and Deny. None for a decision without options, or an action.
 fn buttons(ask: &Ask) -> Vec<serde_json::Value> {
     let button = |label: &str, id: String, value: String| serde_json::json!({"type": "button", "text": {"type": "plain_text", "text": crate::summary::truncate_chars(label, BUTTON_CHARS), "emoji": true}, "action_id": id, "value": value});
     let all: Vec<serde_json::Value> = match ask.kind {
         AskKind::Decision => ask.options.iter().take(FIELDS_PER_SECTION * OPTION_SECTIONS).enumerate().map(|(i, o)| button(&format!("{}. {}", i + 1, o), format!("{}{}", PICK, i + 1), option_key(o))).collect(),
-        _ => {
-            let mut done = button("Done", DONE.to_string(), "done".to_string());
-            done["style"] = serde_json::json!("primary");
-            vec![done]
+        AskKind::Approval => {
+            let mut approve = button("Approve", APPROVE.to_string(), approvals::key(ask));
+            approve["style"] = serde_json::json!("primary");
+            let mut deny = button("Deny", DENY.to_string(), approvals::key(ask));
+            deny["style"] = serde_json::json!("danger");
+            vec![approve, deny]
         }
+        AskKind::Action | AskKind::Followup => Vec::new(),
     };
     all.chunks(BUTTONS_PER_BLOCK)
         .enumerate()
@@ -917,18 +939,44 @@ fn buttons(ask: &Ask) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The item as Slack may show it: an approval request that must not be shown
+/// there (it may hold a secret, or its command does not fit whole) without
+/// its words, and why.
+fn for_slack(ask: &Ask) -> (std::borrow::Cow<'_, Ask>, Option<&'static str>) {
+    match Some(ask).filter(|a| a.kind == AskKind::Approval).and_then(approvals::kept_back) {
+        None => (std::borrow::Cow::Borrowed(ask), None),
+        Some(why) => (std::borrow::Cow::Owned(Ask { title: "A request waits in twapp".into(), context: None, command: None, cwd: None, ..ask.clone() }), Some(why)),
+    }
+}
+
 /// The card for an open item: what it is, from which session, and how to
 /// answer, mentioning the owner. With `pressable`, the route's listener
 /// takes button clicks, and the card carries buttons that answer it.
 /// `post`, once there is one, says which of its files are in the thread.
 pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Option<&Post>) -> Card {
+    let (ask, kept_back) = for_slack(ask);
+    let ask = &*ask;
+    if let Some(why) = kept_back {
+        let what = format!("Answer it in the twapp window: {}, so it is not shown here.", why);
+        return Card {
+            text: format!("{}. {}", summary_line(ask.kind, &ask.title, from), what),
+            blocks: vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from), section(what)],
+        };
+    }
+    if ask.kind == AskKind::Action {
+        let mut blocks = vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from)];
+        blocks.extend(body(ask, None, post));
+        blocks.push(context(&["For you at your Mac; nothing to answer here.".to_string()]));
+        return Card { text: summary_line(ask.kind, &ask.title, from), blocks };
+    }
     let buttons = if pressable { buttons(ask) } else { Vec::new() };
     let how = match (ask.kind, buttons.is_empty()) {
         (AskKind::Decision, _) if ask.options.is_empty() => "reply in this thread to answer. Your first reply is the answer.",
         (AskKind::Decision, true) => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
         (AskKind::Decision, false) => "pick an option, or reply in this thread (a number picks that option). The first answer counts.",
-        (_, true) => "react with :white_check_mark: or reply \"done\" once it is done.",
-        (_, false) => "press Done, react with :white_check_mark: or reply \"done\" once it is done.",
+        (_, true) => "approve it in the twapp window (Slack's buttons are off), or reply in this thread to deny it and say what to change.",
+        (_, false) if ask.dialog => "approve or deny; a reply in this thread denies it and tells the session what to change. The session shows the same question, and the first answer counts.",
+        (_, false) => "approve, and the session runs exactly this command, once. Deny it, or reply in this thread to deny it and say what to change.",
     };
     let mut blocks = vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from)];
     blocks.extend(body(ask, None, post));
@@ -946,7 +994,9 @@ pub fn option_key(option: &str) -> String {
 
 /// What an owner's click answers: the option a decision's button picks,
 /// while that position still holds the option the button showed, or "" for
-/// an action's Done. None for a click that answers nothing.
+/// an action's Done or an approval's two buttons (`denies` tells them
+/// apart), while the request is the one the button showed and can still be
+/// answered. None for a click that answers nothing.
 pub fn clicked(ask: &Ask, action: &str, value: &str) -> Option<String> {
     match ask.kind {
         AskKind::Decision => {
@@ -954,14 +1004,31 @@ pub fn clicked(ask: &Ask, action: &str, value: &str) -> Option<String> {
             let option = ask.options.get(n.checked_sub(1)?)?;
             (option_key(option) == value).then(|| option.clone())
         }
+        AskKind::Approval => {
+            let this = matches!(action, APPROVE | DENY) && value == approvals::key(ask);
+            (this && approvals::kept_back(ask).is_none() && ask.live(chrono::Utc::now())).then(String::new)
+        }
         _ => (action == DONE).then(String::new),
     }
+}
+
+fn denies(action: &str) -> bool {
+    action == DENY
+}
+
+/// Whether the user denied an approval request, rather than it ending
+/// unanswered.
+fn denied(ask: &Ask) -> bool {
+    ask.status == AskStatus::Dropped && matches!(ask.closed_by.as_deref(), Some("user" | "slack"))
 }
 
 /// Who closed the item and where: the owner's reply in Slack (linked), the
 /// window, or the session.
 fn closed_by(ask: &Ask, owner: &str) -> String {
     let verb = match (ask.kind, ask.status) {
+        (AskKind::Approval, AskStatus::Dropped) if denied(ask) => "Denied",
+        (AskKind::Approval, AskStatus::Dropped) => "Closed",
+        (AskKind::Approval, _) => "Approved",
         (_, AskStatus::Dropped) => "Dropped",
         (AskKind::Decision, _) => "Answered",
         _ => "Done",
@@ -997,9 +1064,20 @@ pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: 
             blocks: vec![header(&format!(":heavy_minus_sign: {}", title)), byline(kind, None, from), section(what)],
         };
     };
+    let (ask, _) = for_slack(ask);
+    let ask = &*ask;
     let dropped = ask.status == AskStatus::Dropped;
     let answer = ask.answer.as_deref().filter(|a| !a.trim().is_empty());
     let outcome = match (ask.kind, dropped) {
+        (AskKind::Approval, true) => {
+            let how = if denied(ask) { "Denied" } else { "Not approved" };
+            answer.map_or(format!("*{}*", how), |note| format!("*{}:* {}", how, mrkdwn(note, SECTION_CHARS - 20)))
+        }
+        (AskKind::Approval, false) => match &ask.result {
+            Some(result) => format!("*Approved.* {}.", mrkdwn(result, 200)),
+            None if ask.running() => "*Approved.* It is running.".to_string(),
+            None => "*Approved*".to_string(),
+        },
         (_, true) => answer.map_or("*Dropped*".to_string(), |note| format!("*Dropped:* {}", mrkdwn(note, SECTION_CHARS - 20))),
         (AskKind::Decision, false) => format!("*Answer:* {}", mrkdwn(answer.unwrap_or("(none given)"), SECTION_CHARS - 20)),
         _ => answer.map_or("*Done*".to_string(), |note| format!("*Done:* {}", mrkdwn(note, SECTION_CHARS - 20))),
@@ -1026,6 +1104,21 @@ pub fn pick(ask: &Ask, reply: &str) -> String {
         }
     }
     ask.options.iter().find(|o| o.trim().eq_ignore_ascii_case(&reply)).cloned().unwrap_or(reply)
+}
+
+fn bare(reply: &str) -> String {
+    unescape(reply).trim().trim_end_matches(['.', '!']).to_lowercase()
+}
+
+/// Whether a reply on an approval request is a bare yes.
+fn says_yes(reply: &str) -> bool {
+    matches!(bare(reply).as_str(), "yes" | "y" | "yep" | "yeah" | "sure" | "ok" | "okay" | "approve" | "approved" | "go" | "go ahead" | "do it" | "lgtm" | "👍" | ":+1:" | ":thumbsup:" | ":white_check_mark:" | "✅")
+}
+
+/// Whether a reply on an approval request is a bare no, with nothing to
+/// pass on.
+fn says_no(reply: &str) -> bool {
+    matches!(bare(reply).as_str(), "no" | "n" | "nope" | "deny" | "denied" | "stop" | "👎" | ":-1:" | ":thumbsdown:")
 }
 
 /// Whether a reply on an action says it is done.
@@ -1229,6 +1322,9 @@ pub struct Engine<S: Slack> {
     spanning: HashMap<String, Vec<String>>,
     /// Each route's button clicks this pass, or why its listener takes none.
     clicks: HashMap<String, Result<Vec<Click>, String>>,
+    /// Whether an approval request in Slack waits, or its command runs, so
+    /// the next pass should come soon.
+    pub urgent: bool,
     /// When each post's upload last failed.
     attach_failed: HashMap<(String, String), Instant>,
     /// Whether this pass made its upload: one file per pass, so a slow
@@ -1245,7 +1341,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), attach_failed: HashMap::new(), uploaded: false }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1337,6 +1433,7 @@ impl<S: Slack> Engine<S> {
                 log::warn!("slack asks: {}", e);
             }
         }
+        self.urgent = state.posts.iter().any(|p| p.kind == AskKind::Approval && !p.closed);
         host.show_routes(
             route_of
                 .into_iter()
@@ -1463,6 +1560,11 @@ impl<S: Slack> Engine<S> {
             let name = names.get(&session).cloned().unwrap_or_else(|| host.name(&session));
             let effort = efforts.get(&session).cloned().unwrap_or_else(|| host.effort(&session));
             let from = Origin { session: &name, effort: effort.as_deref() };
+            match asks::end_stale_approvals(&dir) {
+                Ok(true) => host.changed(),
+                Ok(false) => {}
+                Err(e) => log::warn!("approval requests of {}: {}", session, e),
+            }
             // A file that does not parse is left alone, not read as empty.
             let asks = match asks::load_for_update(&dir) {
                 Ok(asks) => asks,
@@ -1545,7 +1647,7 @@ impl<S: Slack> Engine<S> {
             .unwrap_or(now);
         for ask in asks {
             let new = ask.is_open()
-                && matches!(ask.kind, AskKind::Decision | AskKind::Action)
+                && matches!(ask.kind, AskKind::Decision | AskKind::Approval)
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
                 && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
                 && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
@@ -1597,7 +1699,7 @@ impl<S: Slack> Engine<S> {
                         deliver: None,
                         clicks_seen: None,
                         error: None,
-                        title: Some(ask.title.clone()),
+                        title: Some(for_slack(ask).0.title.clone()),
                         from: Some(PostedFrom { session: from.session.to_string(), effort: from.effort.map(str::to_string) }),
                         stuck_since: None,
                         attached: Vec::new(),
@@ -1672,7 +1774,8 @@ impl<S: Slack> Engine<S> {
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
                 called |= self.attach(state, index, open, &to)?;
             }
-            let closed = ask.as_ref().is_none_or(|a| !a.is_open());
+            // An approved command still running has its result to show.
+            let closed = ask.as_ref().is_none_or(|a| !a.is_open() && !a.running());
             let card = match ask.as_ref().filter(|a| a.is_open()) {
                 Some(open) => open_card(open, from, &post.owner, self.pressable(&post.route), Some(&state.posts[index])),
                 None => closed_card(ask.as_ref(), post.kind, post.title.as_deref(), from, &post.owner, Some(&state.posts[index])),
@@ -1765,7 +1868,7 @@ impl<S: Slack> Engine<S> {
                 self.save(state)?;
             }
         }
-        if let Some(message) = state.posts[index].deliver.clone() {
+        if state.posts[index].deliver.is_some() {
             let current = asks::load(dir).into_iter().find(|a| a.id == post.ask);
             if current.as_ref().is_some_and(|a| a.delivered_at.is_some()) {
                 state.posts[index].deliver = None;
@@ -1779,13 +1882,24 @@ impl<S: Slack> Engine<S> {
             } else if host.waits_for_input(&post.session) {
                 // Taken off the list first: an answer is better sent once
                 // than twice.
-                state.posts[index].deliver = None;
+                // With every other answer the session has not been sent,
+                // oldest first: a session busy for long would otherwise
+                // take a turn for each.
+                let before = state.posts.clone();
+                let current = asks::load(dir);
+                let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || (a.waited_on() && !waited_out(a, now))));
+                let mut messages = Vec::new();
+                for p in state.posts.iter_mut().filter(|p| p.session == post.session && !taken(p)) {
+                    if let Some(message) = p.deliver.take() {
+                        messages.push(message);
+                        log_line(&self.state_path, &format!("sending the answer to {} {} to {}", p.kind.noun(), p.ask, p.session));
+                    }
+                }
                 if let Err(e) = self.save(state) {
-                    state.posts[index].deliver = Some(message);
+                    state.posts = before;
                     return Err(e);
                 }
-                host.send(&post.session, &message);
-                log_line(&self.state_path, &format!("sent the answer to {} {} to {}", post.kind.noun(), post.ask, post.session));
+                host.send(&post.session, &together(messages));
             }
         }
         Ok(called)
@@ -1833,7 +1947,7 @@ impl<S: Slack> Engine<S> {
                     self.slack.permalink(to, &post.ts)
                 }
             };
-            outcome = link.and_then(|link| self.record(state, index, dir, ask, &answer, &link));
+            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &link));
             if outcome.is_ok() {
                 state.posts[index].clicks_seen = Some(click.at.clone());
                 passed = true;
@@ -2015,7 +2129,7 @@ impl<S: Slack> Engine<S> {
                 Some(format!("ignored a reply from {}", reply.user))
             } else if reply.text.trim().is_empty() {
                 Some("ignored a reply with no text".to_string())
-            } else if ask.kind != AskKind::Decision && !says_done(&reply.text) {
+            } else if ask.kind == AskKind::Action && !says_done(&reply.text) {
                 Some("a reply that does not say done".to_string())
             } else {
                 None
@@ -2025,13 +2139,24 @@ impl<S: Slack> Engine<S> {
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
             }
-            let answer = if ask.kind == AskKind::Decision { pick(ask, &reply.text) } else { String::new() };
+            if ask.kind == AskKind::Approval && says_yes(&reply.text) {
+                // Only the button names the command it approves.
+                self.slack.reply(to, &post.ts, "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.")?;
+                log_line(&self.state_path, &format!("a reply that says yes to {} {} in {}: pointed to the button", ask.kind.noun(), ask.id, post.session));
+                state.posts[index].seen = Some(reply.ts.clone());
+                continue;
+            }
+            let (status, answer) = match ask.kind {
+                AskKind::Decision => (AskStatus::Done, pick(ask, &reply.text)),
+                AskKind::Approval => (AskStatus::Dropped, if says_no(&reply.text) { String::new() } else { unescape(&reply.text).trim().to_string() }),
+                _ => (AskStatus::Done, String::new()),
+            };
             let link = match reply_link(&post, &reply.ts) {
                 Some(link) => link,
                 None => self.slack.permalink(to, &reply.ts)?,
             };
             // Past the reply only once it is recorded, or the item closed.
-            let recorded = self.record(state, index, dir, ask, &answer, &link)?;
+            let recorded = self.record(state, index, dir, ask, status, &answer, &link)?;
             state.posts[index].seen = Some(reply.ts.clone());
             return Ok(recorded);
         }
@@ -2042,7 +2167,7 @@ impl<S: Slack> Engine<S> {
                     Some(link) => link.clone(),
                     None => self.slack.permalink(to, &post.ts)?,
                 };
-                return self.record(state, index, dir, ask, "", &link);
+                return self.record(state, index, dir, ask, AskStatus::Done, "", &link);
             }
         }
         Ok(None)
@@ -2051,21 +2176,29 @@ impl<S: Slack> Engine<S> {
     /// Record the answer in the session's asks. `None` when the item closed
     /// or went since it was read; an error when it is still open but could
     /// not be recorded, so the reply is read again.
-    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, answer: &str, link: &str) -> Result<Option<Ask>, CallError> {
+    #[allow(clippy::too_many_arguments)]
+    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, link: &str) -> Result<Option<Ask>, CallError> {
         let source = format!("slack:{} {}", state.posts[index].owner, link);
         let recorded = asks::update(dir, &ask.id, |a| {
             if !a.is_open() {
                 return Err("closed meanwhile".into());
             }
-            a.close(AskStatus::Done, Some(answer), "slack");
+            // What is approved is what the card showed.
+            if a.kind == AskKind::Approval && (!a.live(chrono::Utc::now()) || approvals::key(a) != approvals::key(ask)) {
+                return Err("the request ended or changed".into());
+            }
+            a.close(status, Some(answer), "slack");
             a.source = Some(source.clone());
             Ok(())
         });
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
-                state.posts[index].acknowledge = true;
-                state.posts[index].deliver = Some(recorded.message());
+                // The process that asked for an approval reads the answer.
+                if ask.kind != AskKind::Approval {
+                    state.posts[index].acknowledge = true;
+                    state.posts[index].deliver = Some(recorded.message());
+                }
                 state.posts[index].error = None;
                 Ok(Some(recorded))
             }
@@ -2080,6 +2213,14 @@ impl<S: Slack> Engine<S> {
                 Err(CallError::Session(format!("recording the answer to {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e)))
             }
         }
+    }
+}
+
+/// Answers to send a session in one message.
+fn together(messages: Vec<String>) -> String {
+    match messages.len() {
+        1 => messages.into_iter().next().unwrap_or_default(),
+        n => format!("{} answers given in Slack while you worked, oldest first. You may have acted on some already.\n\n{}", n, messages.join("\n\n---\n\n")),
     }
 }
 
@@ -2427,6 +2568,14 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
     }
 }
 
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<String>) -> i32 {
     let path = state_path();
     let routes = super::config::get_slack_routes();
@@ -2457,7 +2606,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     let entry = state.routes.get(&route.name);
                     let condition = entry.map_or("ok", RouteState::condition);
                     println!("Slack: {}{}", route.label(), if condition == "ok" { String::new() } else { format!(" ({})", condition) });
-                    println!("  route {}: slck profile {}, channel {}, answers from {} only", route.name, route.profile, route.channel, route.owner);
+                    println!("  route {}: slck profile {}, channel {}, answers from {} only, permission dialogs {}", route.name, route.profile, route.channel, route.owner, on_off(route.permission_dialogs));
                     if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
                         println!("  {}", error.message);
                     }
@@ -2504,7 +2653,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     continue;
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
-                println!("  {}, posting items raised since {}; buttons {}", entry.condition(), entry.since, buttons);
+                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons);
                 if let Some(error) = &entry.error {
                     println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {

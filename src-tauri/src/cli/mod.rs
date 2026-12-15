@@ -1,5 +1,6 @@
 pub mod app_bundle;
 pub mod archive;
+pub mod approvals;
 pub mod asks;
 pub mod blockers;
 pub mod who;
@@ -125,6 +126,14 @@ pub enum Commands {
         #[command(subcommand)]
         command: asks::AskCommands,
     },
+    /// The user's approval of one exact command, which twapp then runs
+    Approval {
+        #[command(subcommand)]
+        command: approvals::ApprovalCommands,
+    },
+    /// Claude Code's PermissionRequest hook: asks about a dialog in Slack
+    #[command(hide = true)]
+    PermissionHook,
     /// Something only the user can do: run a command, approve, delete a secret
     Action {
         #[command(subcommand)]
@@ -816,6 +825,12 @@ pub fn run(cmd: Commands) -> i32 {
         },
         Commands::Blocker { command } => blockers::run_command(command),
         Commands::Decision { command } => asks::run_command(asks::AskKind::Decision, command),
+        Commands::Approval { command } => approvals::run_command(command),
+        Commands::PermissionHook => approvals::run_hook(|dir| {
+            let routes = config::get_slack_routes();
+            let effort = hosted_effort(dir);
+            slack::route_of_dir(&routes, dir, effort.as_deref()).0.is_some_and(|r| r.permission_dialogs)
+        }),
         Commands::Action { command } => asks::run_command(asks::AskKind::Action, command),
         Commands::Followup { command } => asks::run_command(asks::AskKind::Followup, command),
         Commands::Permissions { command } => match command {
@@ -862,9 +877,7 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Suspend { dir, force } => cmd_suspend(dir.as_deref(), force),
         Commands::Wake { dir, background, timeout } => cmd_wake(dir.as_deref(), background, timeout),
         Commands::Relay { command: RelayCommands::List { json } } => relay::cmd_relay_list(json),
-        Commands::Slack { command } => slack::run_command(command, |dir| {
-            hosted_view(&crate::gui::hub::session_key(&dir.to_string_lossy())).and_then(|v| v["effort"]["name"].as_str().map(str::to_string))
-        }),
+        Commands::Slack { command } => slack::run_command(command, hosted_effort),
         Commands::Watch { command } => match command {
             WatchCommands::Sources { json } => watch::cmd_sources(json),
             WatchCommands::Poll { topic, json } => watch::cmd_poll(&topic, json),
@@ -2354,6 +2367,11 @@ fn ago(d: chrono::Duration) -> String {
     } else {
         format!("{}d", mins / (24 * 60))
     }
+}
+
+/// The effort the window has the session in.
+fn hosted_effort(dir: &std::path::Path) -> Option<String> {
+    hosted_view(&crate::gui::hub::session_key(&dir.to_string_lossy())).and_then(|v| v["effort"]["name"].as_str().map(str::to_string))
 }
 
 fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
