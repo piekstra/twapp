@@ -165,7 +165,11 @@ try {
     // Collapsed: the newest running command leads, the rest are counted.
     assert.equal(await pill.locator('.run-pill-label').innerText(), 'Run the Rust tests');
     assert.equal(await pill.locator('.run-pill-more').innerText(), '+2');
-    assert.ok(await pill.locator('.run-pill-bar.moving').count(), 'a running lead moves the bar');
+    // Its line and the rows' rings stay still; only the dot pulses.
+    await pill.locator('.run-pill-bar.running').waitFor();
+    const moving = await page.evaluate(() => document.getAnimations()
+      .filter((a) => a.effect?.target?.closest('.run-pill-bar, .rail-runs')).map((a) => a.animationName));
+    assert.deepEqual(moving, [], `moves beside the terminal: ${moving.join(', ')}`);
     // A screen reader hears the state and what the count means.
     await page.getByRole('button', { name: /^Run the Rust tests, running now, 2 more, \d+s$/ }).waitFor();
 
@@ -308,9 +312,9 @@ try {
     // A screen reader hears that a program waits on the user.
     await page.waitForFunction(() =>
       [...document.querySelectorAll('[role=status]')].some((el) => el.textContent === 'mup doctor: waits on your approval'));
-    // A lead that waits on the user says so in the head and does not sweep.
+    // A lead that waits on the user says so in the head, and its line is not a running one.
     assert.equal(await page.locator('.run-pill-time').innerText(), 'waits on your approval');
-    assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
+    assert.equal(await page.locator('.run-pill-bar.running').count(), 0);
     // The pill's own tone colors its head, not every row it lists.
     const metaColor = (name) => page.locator('.run-pill-card .run-row', { hasText: name }).locator('.run-meta').evaluate((el) => getComputedStyle(el).color);
     assert.notEqual(await metaColor('Release api'), await metaColor('mup doctor'), 'a working row keeps its own color under a waiting lead');
@@ -398,7 +402,7 @@ try {
     await page.close();
   }
 
-  // A run that says how far it is fills the pill's bar; another sweeps it.
+  // A run that says how far it is fills the pill's bar.
   for (const theme of ['light', 'dark']) {
     const page = await open(browser, theme, 340, snapshotWith([run({
       id: 'toolu_backfill', task_id: 'bfill', background: true, started_at: ago(3064), description: 'Backfill orders in staging', command: 'twapp progress "Backfill orders" -- ./backfill',
@@ -406,7 +410,7 @@ try {
     })], []));
     const bar = page.locator('.run-pill-bar');
     await page.locator('.run-pill-bar.filling').waitFor();
-    assert.equal(await page.locator('.run-pill-bar.moving').count(), 0);
+    assert.equal(await page.locator('.run-pill-bar.running').count(), 0);
     assert.match(await page.locator('.run-pill-time').innerText(), /^38% · 51m/);
     await page.waitForTimeout(500);
     const share = await bar.evaluate((el) => el.firstElementChild.getBoundingClientRect().width / el.getBoundingClientRect().width);

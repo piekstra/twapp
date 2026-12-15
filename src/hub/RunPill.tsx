@@ -281,7 +281,7 @@ export default function RunPill({
   );
   if (empty) return status;
   const lead: Run | undefined = shown[0];
-  // How far the lead says it is; a run that does not say sweeps instead.
+  // How far the lead says it is; a run that does not say has a still line.
   const known = lead && isRunning(lead) ? lead.progress : undefined;
   const watchingWords = `${watching.length} watching`;
   const others = shown.length - 1;
@@ -330,7 +330,7 @@ export default function RunPill({
             <span style={{ width: `${known}%` }} />
           </div>
         ) : (
-          lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />
+          lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " running" : ""}`} aria-hidden="true" />
         )}
         {open && (
           <div className="run-pill-card">
