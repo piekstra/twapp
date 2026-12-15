@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { copyText, type FeedDetail, type Run } from "./api";
-import { ExternalLink } from "./Linkify";
+import { FeedLink } from "./Linkify";
 import {
-  linkHost,
   FEED_STAGES,
   announceChanges,
   childStage,
@@ -59,19 +58,6 @@ function StageRow({ stage }: { stage: Stage }) {
       )}
       {record.progress != null && <span className="feed-stage-progress">{record.progress}%</span>}
     </li>
-  );
-}
-
-/** A link a program reported, with the host it opens beside the label the
- * program gave it. One that is not http(s) is shown as text. */
-export function FeedLink({ url, label }: { url: string; label: string }) {
-  const host = linkHost(url);
-  if (!host) return <span className="feed-action-label">{label}</span>;
-  return (
-    <span className="feed-link">
-      <ExternalLink url={url} label={label} />
-      <span className="feed-link-host">{host}</span>
-    </span>
   );
 }
 

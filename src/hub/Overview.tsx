@@ -3,8 +3,8 @@ import { getDarkModeAccentColor } from "../color";
 import { STATE_LABELS, compactNumber, effortsOf, headlineOf, hubApi, sinceLabel, usageShare, type Lane, type SessionResources, type SessionView, type Triage, type UsageReport } from "./api";
 import { StateDot, blockedLabel } from "./SessionRail";
 import BlockerList, { blockersOf } from "./BlockerList";
-import AskList, { asksOf } from "./AskList";
-import { feedWaitsOf } from "./feedWaits";
+import AskList from "./AskList";
+import { forYou, forYouParts } from "./forYou";
 import YakReport from "./YakReport";
 import Journal from "./Journal";
 import Board from "./Board";
@@ -212,10 +212,7 @@ export default function Overview({
   const lanes = overviewLanes(sessions, efforts);
 
   const waiting = blockersOf(sessions);
-  const asks = asksOf(sessions);
-  const feedWaiting = feedWaitsOf(sessions);
-  const decisions = asks.filter((a) => a.ask.kind === "decision");
-  const approvals = asks.filter((a) => a.ask.kind === "approval");
+  const yours = forYou(sessions);
   const [asksOpen, setAsksOpen] = useState(false);
   const updatedWaiting = waiting.filter((b) => b.blocker.status === "updated");
   const waitingOpen = waitingFold ?? updatedWaiting.length > 0;
@@ -378,29 +375,18 @@ export default function Overview({
             </div>
           )}
 
-          {asks.length + feedWaiting.length > 0 && (
+          {yours.total > 0 && (
             <section className="overview-waiting">
               <button className="overview-lane-head overview-fold" onClick={() => setAsksOpen(!asksOpen)}>
                 <svg className={`section-chevron${asksOpen ? " open" : ""}`} width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
                 For you
-                <span className="count">{asks.length + feedWaiting.length}</span>
-                {feedWaiting.length > 0 && <span className="ask-badge">{feedWaiting.length} waiting program{feedWaiting.length > 1 ? "s" : ""}</span>}
-                {approvals.length > 0 && <span className="ask-badge">{approvals.length} approval{approvals.length > 1 ? "s" : ""}</span>}
-                {decisions.length > 0 && <span className="ask-badge">{decisions.length} decision{decisions.length > 1 ? "s" : ""}</span>}
+                <span className="count">{yours.total}</span>
+                {forYouParts(yours, ["wait", "approval", "decision"]).map((part) => <span key={part} className="ask-badge">{part}</span>)}
                 {!asksOpen && (
-                  <span className="overview-waiting-parties">
-                    {[
-                      ["action", "action"],
-                      ["followup", "follow-up"],
-                    ]
-                      .map(([k, label]) => [asks.filter((a) => a.ask.kind === k).length, label] as const)
-                      .filter(([n]) => n > 0)
-                      .map(([n, label]) => `${n} ${label}${n > 1 ? "s" : ""}`)
-                      .join(" · ")}
-                  </span>
+                  <span className="overview-waiting-parties">{forYouParts(yours, ["action", "followup"]).join(" · ")}</span>
                 )}
               </button>
-              {asksOpen && <AskList items={asks} waits={feedWaiting} now={now} showSession onSelect={onSelect} onPreview={onPreview} folded={["action", "followup"]} />}
+              {asksOpen && <AskList items={yours.asks} waits={yours.waits} now={now} showSession onSelect={onSelect} onPreview={onPreview} folded={["action", "followup"]} />}
             </section>
           )}
 

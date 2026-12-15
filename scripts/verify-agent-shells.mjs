@@ -369,6 +369,19 @@ try {
     assert.equal((await page.evaluate(() => window.__copied)).at(-1), 'shipit approve 11f72f --environment production --reason "release api 2.4.1"');
     assert.deepEqual(await overflowing(page, '.ask-wait'), []);
     if (width === 340) await page.screenshot({ path: path.join(dir, `foryou-${theme}.png`) });
+    if (width === 340) {
+      // The overview counts it while folded and lists it with its session.
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Meta+0');
+      const fold = page.locator('.overview-fold', { hasText: 'For you' });
+      await fold.waitFor();
+      assert.equal(await fold.locator('.ask-badge').textContent(), '1 waiting program');
+      await fold.click();
+      const listed = page.locator('.overview-waiting .ask-wait');
+      assert.ok((await listed.innerText()).includes('Alpha research'));
+      await listed.getByRole('button', { name: 'Run in a shell tab: Approve the production apply' }).waitFor();
+      await page.screenshot({ path: path.join(dir, `foryou-overview-${theme}.png`) });
+    }
     results.push(`feeds ${theme} ${width}: ok`);
     await page.close();
   }

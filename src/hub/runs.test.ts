@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { linkHost } from "./Linkify";
 import type { FeedDetail, FeedRecord, Run } from "./api";
 import {
   PILL_FRESH_MS,
@@ -8,7 +9,6 @@ import {
   feedProgram,
   feedStages,
   lastWords,
-  linkHost,
   pillRuns,
   runLabel,
   runSpan,
