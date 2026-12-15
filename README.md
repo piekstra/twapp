@@ -348,6 +348,7 @@ Other routes carry on. `twapp slack status [--json]` shows each route, its state
 | `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
+| `twapp progress "<what it does>" [--match <regex>] [--total <n>] -- <command>` | Run a command and show how far it is in the window, read from the lines it prints (`8,500 of 22,303`, `[3/12]`, `42%`) or with `--match`. Its output and exit code pass through, and a signal to stop reaches it |
 | `twapp sessions` | List every session on disk |
 | `twapp rename <name>`, `twapp rename --suggested` | Rename the session in the current directory, or take the window's suggestion |
 | `twapp lane [priority\|background\|blocked\|parked]` | Show or set the session's lane |

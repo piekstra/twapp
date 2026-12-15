@@ -15,6 +15,13 @@ use status_feed::{End, Options, Record, Run, State};
 /// A line longer than this is passed through but read only to here.
 const LINE_BYTES: usize = 4096;
 
+/// Exit codes of twapp's own failures, as a shell gives them.
+pub const USAGE: i32 = 2;
+const CANNOT_RUN: i32 = 126;
+const NOT_FOUND: i32 = 127;
+/// The command ran, and how it ended cannot be known.
+const LOST: i32 = 125;
+
 static CHILD: AtomicI32 = AtomicI32::new(0);
 static SIGNALED: AtomicI32 = AtomicI32::new(0);
 
@@ -124,14 +131,54 @@ fn copy(mut from: impl Read, mut to: impl Write, reporter: &Reporter) {
 
 extern "C" fn forward(signal: libc::c_int) {
     SIGNALED.store(signal, Ordering::SeqCst);
+    // A terminal sends these to the command as well, and some programs take a
+    // second one as an order to quit at once.
+    // SAFETY: this and `kill` are async-signal-safe, and the rest is atomics.
+    let terminal = signal != libc::SIGTERM && unsafe { libc::tcgetpgrp(0) } != -1;
+    if !terminal {
+        send(signal);
+    }
+}
+
+fn send(signal: i32) {
     let child = CHILD.load(Ordering::SeqCst);
     if child > 0 {
-        // Only async-signal-safe calls here.
+        // SAFETY: `CHILD` is cleared before the child is reaped, so the pid is
+        // still its own.
         unsafe { libc::kill(child, signal) };
     }
 }
 
+fn install_handlers() {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: a zeroed sigaction is valid, and `forward` does only what a
+        // handler may. An exec puts the command's back to the default.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Waits until the child ended, without reaping it.
+fn wait_unreaped(pid: i32) {
+    loop {
+        // SAFETY: `info` is plain data the call fills in.
+        let r = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
 fn same_file(a: i32, b: i32) -> bool {
+    // SAFETY: `st` is plain data that `fstat` fills in.
     let stat = |fd| unsafe {
         let mut st: libc::stat = std::mem::zeroed();
         (libc::fstat(fd, &mut st) == 0).then_some((st.st_dev, st.st_ino))
@@ -144,11 +191,13 @@ fn pipe() -> std::io::Result<(std::io::PipeReader, OwnedFd)> {
     Ok((r, w.into()))
 }
 
-/// Runs `command` and returns the code to exit with: the command's own, or 128
-/// plus the signal that ended it.
-pub fn cmd_progress(title: &str, pattern: Option<&str>, total: Option<i64>, command: &[String]) -> Result<i32, String> {
-    let reader = Reader::new(pattern, total)?;
-    let run = Run::start(Options::new("twapp-progress").title(title)).map_err(|e| e.to_string())?;
+/// Runs `command` and returns the code to exit with: the command's own, 128
+/// plus the signal that ended it, or one of this module's when it did not run.
+pub fn cmd_progress(title: &str, pattern: Option<&str>, total: Option<i64>, command: &[String]) -> Result<i32, (i32, String)> {
+    let reader = Reader::new(pattern, total).map_err(|e| (USAGE, e))?;
+    let run = Run::start(Options::new("twapp-progress").title(title)).map_err(|e| (USAGE, e.to_string()))?;
+    // Before the command starts, so a signal while it does is not lost.
+    install_handlers();
     let _ = run.status(Record::new(State::Working).msg("Started"));
 
     let mut cmd = Command::new(&command[0]);
@@ -177,13 +226,16 @@ pub fn cmd_progress(title: &str, pattern: Option<&str>, total: Option<i64>, comm
     let (mut child, out, err) = match start() {
         Ok(started) => started,
         Err(e) => {
-            let _ = run.end(End::new(127, State::Error, format!("Could not start: {e}")));
-            return Err(format!("{}: {e}", command[0]));
+            let code = if e.kind() == std::io::ErrorKind::NotFound { NOT_FOUND } else { CANNOT_RUN };
+            let _ = run.end(End::new(code.into(), State::Error, format!("Could not start: {e}")));
+            return Err((code, format!("{}: {e}", command[0])));
         }
     };
     CHILD.store(child.id() as i32, Ordering::SeqCst);
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        unsafe { libc::signal(signal, forward as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    // One that came while the command started had no one to go to.
+    match SIGNALED.load(Ordering::SeqCst) {
+        0 => {}
+        signal => send(signal),
     }
 
     let reporter = Arc::new(Reporter { run, reader, last: Mutex::new((None, String::new())) });
@@ -200,8 +252,15 @@ pub fn cmd_progress(title: &str, pattern: Option<&str>, total: Option<i64>, comm
     .into_iter()
     .flatten()
     .collect();
-    let status = child.wait().map_err(|e| e.to_string())?;
+    wait_unreaped(child.id() as i32);
     CHILD.store(0, Ordering::SeqCst);
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(e) => {
+            let _ = reporter.run.end(End::new(LOST.into(), State::Error, format!("Lost the command: {e}")));
+            return Err((LOST, e.to_string()));
+        }
+    };
     for s in streams {
         let _ = s.join();
     }
@@ -233,6 +292,20 @@ mod tests {
         for line in ["2026/12/15 started", "wrote a/b/3/4", "", "9 of 3", "250% more", "0 of 0"] {
             assert_eq!(r.read(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn output_is_copied_as_it_is_and_read_by_line() {
+        let run = Run::start(Options::new("t").with_env(|_| None)).unwrap();
+        let r = Reporter { run, reader: Reader::new(None, None).unwrap(), last: Mutex::new((None, String::new())) };
+        let mut input = b"1 of 4\r2 of 4\r\xff\xfe no newline yet\n".to_vec();
+        input.extend(vec![b'x'; LINE_BYTES * 3]);
+        input.extend(b" 9 of 9\n3 of 4");
+        let mut out = Vec::new();
+        copy(&input[..], &mut out, &r);
+        assert_eq!(out, input);
+        let last = r.last.lock().unwrap();
+        assert_eq!(*last, (Some(Progress::Count(3, 4)), "3 of 4".to_string()), "the last line counts without its newline");
     }
 
     #[test]

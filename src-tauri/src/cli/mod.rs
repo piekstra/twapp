@@ -174,7 +174,7 @@ pub enum Commands {
         dir: Option<String>,
     },
     /// Run a command and show how far it is in the window, read from what it prints
-    #[command(after_help = "Progress is read from lines such as \"8,500 of 22,303\", \"[3/12]\" or \"42%\". Output passes through unchanged, and the command's exit code is kept.\n\nExamples:\n  twapp progress \"Backfill orders\" -- ./backfill --all\n  twapp progress \"Load rows\" --total 5000 --match 'processed=(\\d+)' -- python load.py\n  twapp progress \"Migrate\" -- sh -c './export && ./import'")]
+    #[command(after_help = "Progress is read from lines such as \"8,500 of 22,303\", \"[3/12]\" or \"42%\". Output passes through unchanged, and the command's exit code is kept. twapp's own codes: 2 bad arguments (nothing ran), 126 the command could not be run, 127 it was not found, 125 it ran and its end was lost.\n\nExamples:\n  twapp progress \"Backfill orders\" -- ./backfill --all\n  twapp progress \"Load rows\" --total 5000 --match 'processed=(\\d+)' -- python load.py\n  twapp progress \"Migrate\" -- sh -c './export && ./import'")]
     Progress {
         /// What the command does, as the user should see it
         title: String,
@@ -886,9 +886,9 @@ pub fn run(cmd: Commands) -> i32 {
             PrCommands::Marker { trailer, dir } => pulls::cmd_marker(trailer, dir.as_deref()),
         },
         Commands::Progress { title, pattern, total, command } => {
-            return progress::cmd_progress(&title, pattern.as_deref(), total, &command).unwrap_or_else(|e| {
+            return progress::cmd_progress(&title, pattern.as_deref(), total, &command).unwrap_or_else(|(code, e)| {
                 eprintln!("twapp progress: {}", e);
-                127
+                code
             });
         }
         Commands::Report { text, on, dir } => who::cmd_report(&text, &on, dir.as_deref()),
