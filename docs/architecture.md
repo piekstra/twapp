@@ -294,7 +294,10 @@ started shows on it and the others are listed on their own. A run whose
 A command that writes no feed gets one from `twapp progress "<title>" -- <command>`
 (`cli/progress.rs`): it passes the command's output through unchanged, reads
 how far it is from lines such as `8,500 of 22,303` (or `--match`), and exits
-with the command's code. It forwards SIGTERM, SIGINT and SIGHUP to the command.
+with the command's code. SIGTERM is always
+passed on. SIGINT and SIGHUP are too, except when twapp is in a terminal's
+foreground group, where the terminal has sent them to the command itself; to
+stop it from another process, use SIGTERM.
 The session context and the twapp skill tell agents to use it for long work.
 
 A run's condition comes from the crate (`Feed::condition` for

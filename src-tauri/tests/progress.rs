@@ -62,21 +62,106 @@ fn both_streams_to_one_place_keep_their_order() {
     assert_eq!(d.feed().unwrap().end.unwrap().state, State::Done);
 }
 
-#[test]
-fn a_signal_reaches_the_command_which_decides_how_to_end() {
-    let d = Dir::new();
-    let mut child = progress(&d.0, &["Stop", "--", "sh", "-c", "trap 'exit 9' TERM; echo '1 of 9'; while :; do sleep 0.1; done"]).stdout(Stdio::null()).spawn().unwrap();
-    // The count is printed once the trap is set.
-    let until = Instant::now() + Duration::from_secs(20);
-    while !d.feed().is_some_and(|f| f.records.iter().any(|r| r.total == Some(9))) {
-        assert!(Instant::now() < until, "no progress reported");
-        std::thread::sleep(Duration::from_millis(50));
+/// Counts each `$ARGV[0]` signal for a while after the first, and exits 40 plus
+/// the count. A shell's trap would take two close together for one.
+const COUNTER: &str = r#"$| = 1; $SIG{$ARGV[0]} = sub { $n++ }; print "1 of 9\n"; select(undef, undef, undef, 0.02) until $n; select(undef, undef, undef, 0.05) for 1..12; exit 40 + $n"#;
+
+/// In a session of its own, so no terminal is there to send the signal too.
+fn without_a_terminal(c: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        c.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) })
     }
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
-    assert_eq!(child.wait().unwrap().code(), Some(9));
-    let end = d.feed().unwrap().end.unwrap();
-    assert_eq!((end.exit, end.state), (9, State::Idle));
-    assert!(end.msg.starts_with("Stopped"), "{}", end.msg);
+}
+
+fn kill(pid: u32, signal: i32) {
+    assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
+}
+
+#[test]
+fn a_signal_reaches_the_command_once_and_it_decides_how_to_end() {
+    for (signal, name) in [(libc::SIGTERM, "TERM"), (libc::SIGINT, "INT"), (libc::SIGHUP, "HUP")] {
+        let d = Dir::new();
+        let mut c = progress(&d.0, &["Stop", "--", "perl", "-e", COUNTER, name]);
+        let mut child = without_a_terminal(&mut c).stdout(Stdio::null()).spawn().unwrap();
+        // The count is printed once the trap is set.
+        let until = Instant::now() + Duration::from_secs(20);
+        while !d.feed().is_some_and(|f| f.records.iter().any(|r| r.total == Some(9))) {
+            assert!(Instant::now() < until, "{name}: no progress reported");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        kill(child.id(), signal);
+        assert_eq!(child.wait().unwrap().code(), Some(41), "{name}");
+        let end = d.feed().unwrap().end.unwrap();
+        assert_eq!((end.exit, end.state), (41, State::Idle), "{name}");
+        assert!(end.msg.starts_with("Stopped"), "{}", end.msg);
+    }
+}
+
+#[test]
+fn a_terminals_interrupt_is_not_sent_a_second_time() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    for stdin in ["", "< /dev/null"] {
+        let d = Dir::new();
+        let line = format!("exec \"$0\" progress Stop -- perl -e \"$1\" INT {stdin}");
+        let (mut main, mut sub) = (0, 0);
+        assert_eq!(unsafe { libc::openpty(&mut main, &mut sub, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+        let (mut main, sub) = unsafe { (std::fs::File::from_raw_fd(main), std::fs::File::from_raw_fd(sub)) };
+        let mut c = Command::new("sh");
+        c.args(["-c", &line, env!("CARGO_BIN_EXE_twapp"), COUNTER]).env("STATUS_FEED_DIR", &d.0).env_remove("STATUS_FEED_PARENT");
+        c.stdin(sub.try_clone().unwrap()).stdout(sub.try_clone().unwrap()).stderr(sub);
+        without_a_terminal(&mut c);
+        // The new session takes the pseudo-terminal as its own.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            c.pre_exec(|| if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut child = c.spawn().unwrap();
+        drop(c);
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("1 of 9") {
+            let n = main.read(&mut buf).expect("the command's output");
+            seen.extend(&buf[..n]);
+        }
+        main.write_all(b"\x03").unwrap();
+        // macOS holds a process at its exit until the terminal's output is read.
+        let mut rest = main.try_clone().unwrap();
+        std::thread::spawn(move || while matches!(rest.read(&mut [0u8; 256]), Ok(n) if n > 0) {});
+        let until = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "still running after the interrupt");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(41), "one interrupt, with stdin {stdin:?}");
+    }
+}
+
+#[test]
+fn a_signal_while_the_command_starts_still_ends_both() {
+    // The feed appears just before the command starts, so a signal then lands
+    // before, during or after the start; none may leave the command running.
+    for _ in 0..20 {
+        let d = Dir::new();
+        let pidfile = d.0.with_extension("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 30", pidfile.display());
+        let mut c = progress(&d.0, &["Early", "--", "sh", "-c", &script]);
+        let mut child = without_a_terminal(&mut c).spawn().unwrap();
+        while std::fs::read_dir(&d.0).unwrap().next().is_none() {
+            std::thread::yield_now();
+        }
+        kill(child.id(), libc::SIGTERM);
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "twapp still waits");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Ok(pid) = std::fs::read_to_string(&pidfile).unwrap_or_default().trim().parse::<i32>() {
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the command outlived twapp");
+        }
+        let _ = std::fs::remove_file(pidfile);
+    }
 }
 
 #[test]
