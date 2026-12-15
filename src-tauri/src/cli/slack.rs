@@ -261,6 +261,23 @@ pub struct Post {
     /// asks, to be sent to the session: once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken: bool,
+    /// Where the whole of a long command stands; its card shows the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<Whole>,
+}
+
+/// The whole of a command too long for its card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whole {
+    /// In the card's thread, with a link to it when slck printed one.
+    InThread(Option<String>),
+    /// Sent and not confirmed: recorded before the call, so a window that
+    /// quits during it, or a call that hangs, does not post it twice. The
+    /// card gets no buttons; `twapp slack resume` sends it again.
+    Unsure,
+    /// Slack would not take it: the request is answered in the window.
+    Refused,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -887,6 +904,24 @@ fn byline(kind: AskKind, created_at: Option<&str>, from: Origin) -> serde_json::
     context(&parts)
 }
 
+fn preformatted(text: &str) -> serde_json::Value {
+    serde_json::json!({"type": "rich_text", "elements": [{"type": "rich_text_preformatted", "elements": [{"type": "text", "text": text}]}]})
+}
+
+/// Exactly the command, outside Slack's markup. Whole: `for_slack` leaves
+/// out one that does not fit.
+fn command_blocks(command: &str) -> Vec<serde_json::Value> {
+    approvals::pieces(command).unwrap_or_default().iter().map(|p| preformatted(p)).collect()
+}
+
+/// The whole of an approval's command as a reply in its card's thread, when
+/// the card shows only its start.
+fn whole_command(ask: &Ask) -> Option<Card> {
+    let command = ask.command.as_deref().filter(|_| ask.kind == AskKind::Approval && approvals::kept_back(ask).is_none())?;
+    approvals::start(command)?;
+    Some(Card { text: "The whole command".into(), blocks: command_blocks(command) })
+}
+
 /// The item's own content: context, options (the chosen one marked),
 /// command, and when and where it applies.
 fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json::Value> {
@@ -912,10 +947,22 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
         .collect();
     blocks.extend(fields(&options));
     if ask.kind == AskKind::Approval {
-        // Exactly the command, outside Slack's markup. Whole: `for_slack`
-        // leaves out one that does not fit.
-        for piece in ask.command.as_deref().and_then(approvals::pieces).unwrap_or_default() {
-            blocks.push(serde_json::json!({"type": "rich_text", "elements": [{"type": "rich_text_preformatted", "elements": [{"type": "text", "text": piece}]}]}));
+        // A long command would bury the question: the card shows its start,
+        // and its thread the whole.
+        let command = ask.command.as_deref().unwrap_or_default();
+        match approvals::start(command) {
+            None => blocks.extend(command_blocks(command)),
+            Some((start, part)) => {
+                blocks.push(preformatted(&start));
+                let rest = match post.and_then(|p| p.whole.as_ref()) {
+                    Some(Whole::InThread(Some(link))) if is_link(link) => format!("<{}|Read the whole command> in this thread.", link),
+                    Some(Whole::InThread(_)) => "The whole command is in this thread.".to_string(),
+                    Some(Whole::Unsure) => "The whole command may be in this thread (its send did not confirm), and is in the twapp window.".to_string(),
+                    None if ask.is_open() => "The whole command is on its way to this thread.".to_string(),
+                    _ => "The whole command is in the twapp window.".to_string(),
+                };
+                blocks.push(context(&[format!(":scroll: This is {}. {}", part, rest)]));
+            }
         }
         if let Some(cwd) = &ask.cwd {
             blocks.push(context(&[format!("In {}", mrkdwn(cwd, 1000))]));
@@ -1003,11 +1050,16 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Op
         blocks.push(context(&["For you at your Mac; nothing to answer here.".to_string()]));
         return Card { text: summary_line(ask.kind, &ask.title, from), blocks };
     }
-    let buttons = if pressable { buttons(ask) } else { Vec::new() };
+    // Nothing is approved before the whole command is there to read.
+    let whole = post.and_then(|p| p.whole.as_ref());
+    let unread = whole_command(ask).is_some() && !matches!(whole, Some(Whole::InThread(_)));
+    let buttons = if pressable && !unread { buttons(ask) } else { Vec::new() };
     let how = match (ask.kind, buttons.is_empty()) {
         (AskKind::Decision, _) if ask.options.is_empty() => "reply in this thread to answer. Your first reply is the answer.",
         (AskKind::Decision, true) => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
         (AskKind::Decision, false) => "pick an option, or reply in this thread (a number picks that option). The first answer counts.",
+        (_, true) if unread && whole.is_none() => "the buttons come once the whole command is in this thread. You can also answer in the twapp window.",
+        (_, true) if unread => "approve it in the twapp window (Slack did not confirm the whole command), or reply in this thread to deny it and say what to change.",
         (_, true) => "approve it in the twapp window (Slack's buttons are off), or reply in this thread to deny it and say what to change.",
         (_, false) if ask.dialog => "approve or deny; a reply in this thread denies it and tells the session what to change. The session shows the same question, and the first answer counts.",
         (_, false) => "approve, and the session runs exactly this command, once. Deny it, or reply in this thread to deny it and say what to change.",
@@ -1285,6 +1337,8 @@ pub struct Reply {
 pub trait Slack {
     fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError>;
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError>;
+    /// Post a card as a reply in a message's thread.
+    fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError>;
     fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError>;
     /// The thread's messages after `since`, the parent included when Slack
     /// returns it.
@@ -1418,6 +1472,7 @@ impl<S: Slack> Engine<S> {
             state.sending.retain(|s| s.route != name);
             for post in state.posts.iter_mut().filter(|p| p.route == name) {
                 post.attaching.clear();
+                post.whole = post.whole.take().filter(|w| *w != Whole::Unsure);
             }
             self.retry_at.remove(&name);
             log_line(&self.state_path, &format!("route {} resumed", name));
@@ -1833,6 +1888,7 @@ impl<S: Slack> Engine<S> {
                         picture_refusals: 0,
                         picture_failures: 0,
                         taken: false,
+                        whole: None,
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -1904,6 +1960,31 @@ impl<S: Slack> Engine<S> {
                         host.changed();
                     }
                 }
+            }
+            // The whole of a long command first, so the same pass puts the
+            // buttons on its card.
+            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole.is_none()).and_then(whole_command) {
+                called = true;
+                state.posts[index].whole = Some(Whole::Unsure);
+                self.save(state)?;
+                let stands = match self.slack.post_reply(&to, &post.ts, &whole) {
+                    Ok(posted) => Some(Whole::InThread(posted.permalink)),
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the whole command of {} {} from {}: {}; it is answered in the window", post.kind.noun(), post.ask, post.session, e.message()));
+                        Some(Whole::Refused)
+                    }
+                    Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                        log_line(&self.state_path, &format!("the whole command of {} {} from {} may be in its thread: {}; not sent again", post.kind.noun(), post.ask, post.session, e.message()));
+                        Some(Whole::Unsure)
+                    }
+                    Err(e) => {
+                        state.posts[index].whole = None;
+                        self.save(state)?;
+                        return Err(e);
+                    }
+                };
+                state.posts[index].whole = stands;
+                self.save(state)?;
             }
             // Files first, so the card the same pass shows says where they are.
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
@@ -2480,17 +2561,31 @@ impl Slck {
             Err(CallError::Failed(format!("slck {} exited with {}: {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" "), status.code().unwrap_or(-1), failure(&detail))))
         }
     }
+
+    /// Send a card to the channel, or as a reply in a thread of it.
+    fn send_card(&self, to: &Target, thread: Option<&str>, card: &Card) -> Result<Posted, CallError> {
+        let blocks = serde_json::to_string(&card.blocks).unwrap_or_default();
+        // The blocks go on stdin, the short plain text after `--`, so no
+        // text is ever read as a flag.
+        let mut args = vec!["messages", "send", "--no-unfurl", "--permalink", "--blocks-stdin"];
+        if let Some(ts) = thread {
+            args.extend(["--thread", ts]);
+        }
+        args.extend(["--", &to.channel, &card.text]);
+        let out = self.run(to, &args, Some(&blocks))?;
+        // It exited cleanly, so the message was most likely posted: an
+        // output twapp cannot read must not lead to posting it again.
+        parse_sent(&out).ok_or_else(|| CallError::Unsure(format!("slck messages send exited cleanly but printed no ts: {}", out.trim())))
+    }
 }
 
 impl Slack for Slck {
     fn post(&self, to: &Target, card: &Card) -> Result<Posted, CallError> {
-        let blocks = serde_json::to_string(&card.blocks).unwrap_or_default();
-        // The blocks go on stdin, the short plain text after `--`, so no
-        // text is ever read as a flag.
-        let out = self.run(to, &["messages", "send", "--no-unfurl", "--permalink", "--blocks-stdin", "--", &to.channel, &card.text], Some(&blocks))?;
-        // It exited cleanly, so the message was most likely posted: an
-        // output twapp cannot read must not lead to posting it again.
-        parse_sent(&out).ok_or_else(|| CallError::Unsure(format!("slck messages send exited cleanly but printed no ts: {}", out.trim())))
+        self.send_card(to, None, card)
+    }
+
+    fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError> {
+        self.send_card(to, Some(ts), card)
     }
 
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
