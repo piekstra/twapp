@@ -625,7 +625,8 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
 
 `cli/slack.rs` posts decisions and approval requests to Slack and takes their answers
 from there, run by `gui/slack.rs` every 20 seconds (every 4 while
-an approval request waits or its command runs) while `slack_asks.routes`
+an approval request waits or its command runs, every second after a pass that left work)
+while `slack_asks.routes`
 in `config.yaml` sets at least one route.
 
 - **Routes.** Each route names a `slck` profile (which picks the
@@ -691,8 +692,10 @@ in `config.yaml` sets at least one route.
   answer is recorded with `closed_by: slack` and `source: slack:<user id>
   <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
-  `Hub::waits_for_input` holds: the main tab runs, the turn has ended and
-  nothing is typed. The session in view and parked sessions count. An
+  `Hub::waits_for_input` holds: the main tab runs, the turn has ended
+  (agents it started may still work) and nothing is typed. What the terminal
+  sends on its own (focus, cursor and device reports, the mouse) is not
+  typing (`draft_after`). The session in view and parked sessions count. An
   answer the session's `wait` took (`delivered_at`) is not sent. One whose
   `wait` still runs (its `waiter` process exists) is left to it for
   `WAIT_FIRST` (10 seconds) after it was recorded, then sent as usual; one
@@ -720,7 +723,27 @@ in `config.yaml` sets at least one route.
   answer nothing are logged and passed over. Each post keeps the newest click handled
   (`clicks_seen`), which moves past a click only once it is handled, as for
   replies. Slack needs nothing back for a click beyond the listener's
-  acknowledgement; the card is edited on the next pass.
+  acknowledgement, and the thread gets no reply: the card shows the answer.
+- **Clicks between passes.** A pass makes one call after another, so
+  `clicks.rs` takes clicks apart from it, with two threads per route. One
+  reads the route's clicks every second and records each in the session's
+  asks, both local files, so an approved command starts within a few
+  seconds. The other edits the cards to show the answer, an approval's
+  first; after a failed edit it leaves the cards to the engine for a minute,
+  and one that hung stops the route. The threads never write `state.json`:
+  the next pass finds the answer in the asks, marks the post `taken` and
+  sends it to the session. `Shared` keeps the two from undoing each other's
+  edits: a thread waits while the engine edits a card, and the engine takes a
+  thread's card as shown only if it made no edit of its own meanwhile.
+- **Order and size of a pass.** Approval requests are posted and followed
+  before everything else. A pass reads at most five threads, the longest
+  unread first, and posts or edits at most five cards of open decisions; the
+  rest follow in the next pass, a second later.
+- **A listener that was away.** Slack does not send again a click made while
+  no listener ran, and shows the person an error on the button. A route whose clicks
+  cannot be read for a minute loses its buttons. Once they can be read, the
+  cards open then say from when to when buttons were not heard (`gap`), and
+  to press again. `slck` not found, as right after a login, is not counted.
 - **Closing.** Each pass compares the card a post should show with the
   SHA-256 of what it shows: an item changed by a repeated `add` updates the
   card, and one answered, done, dropped or removed in the window or the
@@ -1098,7 +1121,8 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
   holds, with each run's command and what it last said; Escape on the pill
   or a click outside closes it. The details list the same runs, and those
-  that ended in the last half hour, in a Running section above the summary,
+  that ended in the last half hour, in a Running section above the summary
+  (folded to its count until opened, then kept as the user left it),
   and a session's row in the list shows a turning ring with the number of
   runs going now. A program run shows its progress and, while it waits,
   what on (`waits on your approval`) in the approval color. A run whose
@@ -1309,9 +1333,11 @@ The same thread sends updates that nothing delivered. An updated blocker
 whose news (a changed check, a report, a watched change) no `twapp blocker
 wait` delivered (`delivered`) and no Send sent (`sent`) within a minute is
 pasted into its session and submitted, as Send pastes it plus Enter, when
-the session's main tab runs, its turn has ended, it is not the selected
+the session's main tab runs, its turn has ended (agents it started in the
+background may still work), it is not the selected
 session, it is not parked, and the user has not typed into it since last
-pressing Enter there (a draft would be submitted with it); one per session
+pressing Enter there (a draft would be submitted with it; what the terminal
+sends on its own is not typing); one per session
 per minute, oldest first. It is marked seen with `sent` by `window` before
 it is written, so a failed record sends nothing, and the conditions are
 checked again just before writing. The window's write bypasses `Hub::write`,
@@ -1453,7 +1479,51 @@ one harness process, plus an xterm buffer in the webview.
 The GUI records the hosted sessions, their rail order and lanes, the selected session and
 the per-session last-viewed time in `~/.config/twapp/hub.json`. On start it
 attaches to every PTY `ptyd` still holds. Sessions from the last run that `ptyd`
-no longer holds come back as `suspended`, and each resumes only when selected.
+no longer holds come back as `suspended`. Those whose agent a restart stopped
+are woken (below); the rest resume only when selected.
+
+### Waking what a restart stopped
+
+`cli/last_active.rs` is the record, `gui/last_active.rs` the waking.
+
+- **The record.** Every poll writes the sessions with a running agent to
+  `~/.local/state/twapp/last-active.json` when they changed, synced to disk:
+  whether each is mid-turn and what it runs in the background, together with
+  the boot session (`kern.bootsessionuuid`) and the terminal host's pid.
+  Stopping a session on purpose (suspend, close, archive) takes it out at the
+  next poll. An agent that ended otherwise stays for `ENDED_FOR`, since a
+  shutdown can end agents moments before the window.
+- **Finding a restart.** When the boot session or the host's pid differs from
+  the record's, every agent in it ended with the old host
+  (`Record::on_host`). Nothing is compared with the running terminals, so the
+  session in view, which starts as soon as the page shows it, is found too. A
+  window that only quit finds the same host and wakes nothing, and neither
+  does a boot session or a host the window cannot read. Sessions an
+  earlier restart left unwoken within a day stay on the list.
+- **Waking.** `wake_loop` waits `SETTLE` after finding them, then starts
+  `AT_ONCE` at a time with `Hub::wake` without selecting them, those with work
+  under way first. An agent that has not started within `START_WITHIN`, or
+  that stops again, is marked failed; it may show no agent for `GONE_FOR`
+  first, and a failed one that turns out to run counts as awake. Each step is written before it is
+  taken, so a window that quits midway goes on from there.
+- **Telling.** A session that was mid-turn or had something in the background
+  gets one message once it has waited for input for `CALM` with nothing typed.
+  A resumed conversation reads as waiting before Claude has drawn its input, so
+  the clock starts once Claude listens on its message socket, or after
+  `READY_WITHIN` for a Claude that does not.
+  One held by a dialog is told after the user answers it.
+- **Showing.** The snapshot carries `restart` until the user dismisses the
+  note (`RestartNote.tsx`); `twapp wake --last-active --dry-run` prints the
+  same from the file.
+
+- **Keeping.** A told session's commands are cleared, and the restart goes
+  from the file once every session is done with and the note is dismissed, or
+  after a day. A file that does not parse, or from a later format
+  (`VERSION`), is kept as `last-active.json.bad`.
+
+`restart.wake_sessions` sets `auto`, `ask` or `off`; a value or a file that
+cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
+step from what the window sees of it.
 
 ## CLI hand-off
 
@@ -1478,6 +1548,7 @@ long conversation) holds up no other:
 | `{"set_lane": {"key": "<dir>", "lane": "blocked"}}` | File a hosted session in a lane (`twapp lane`). |
 | `{"close": "<dir>"}` | Stop a hosted session and remove it from the window (`twapp close`, `twapp delete`). |
 | `{"suspend": {"key": "<dir>", "force": false}}` | Stop a hosted session's main terminal and keep the session, as Stop in Resources does; refused while it starts, works on a turn or waits on a prompt unless `force` (`twapp suspend`). `changed` says whether it was running. |
+| `"wake_last_active"` | Wake the sessions the last restart stopped, failed ones again (`twapp wake --last-active`). `changed` is false when there is nothing to wake. |
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
 | `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
@@ -1485,7 +1556,7 @@ long conversation) holds up no other:
 
 A session opened with a command (new, forked or resumed from the CLI) starts
 immediately, whether or not it is on screen. A session restored from the last
-run starts only when it is selected.
+run starts when it is selected, or when a restart stopped its agent (Restore).
 
 `twapp suspend` and `twapp wake` stop and start a session's agent while it
 stays in the window, so its decisions, actions, blockers and notes stay under

@@ -261,8 +261,13 @@ pub fn claude_address(session: &Value) -> Option<String> {
         return None;
     }
     let pid = session.pointer("/status/harness_pid").and_then(Value::as_u64)?;
-    let socket = format!("/tmp/cc-socks/{}.sock", pid);
-    std::path::Path::new(&socket).exists().then(|| format!("uds:{}", socket))
+    let socket = claude_socket(u32::try_from(pid).ok()?);
+    socket.exists().then(|| format!("uds:{}", socket.display()))
+}
+
+/// Where the Claude of process `pid` listens for messages once it is up.
+pub fn claude_socket(pid: u32) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("/tmp/cc-socks/{}.sock", pid))
 }
 
 /// Record `text` on every other session's open blocker subscribed to one of

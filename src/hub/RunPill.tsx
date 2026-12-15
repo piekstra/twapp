@@ -290,7 +290,24 @@ export default function RunPill({
 /** The Running section of the session panel: every run the session lists,
  * running ones first, then those that ended in the last half hour. */
 export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
-  const [open, setOpen] = useState(true);
+  // Folded until opened, and then kept as the user left it: the pill names the
+  // command that matters most, and For you lists what waits on the user.
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem("twapp-runs-open") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    try {
+      localStorage.setItem("twapp-runs-open", next ? "1" : "0");
+    } catch {
+      // Not kept past this visit.
+    }
+  };
   const list = runs ?? [];
   const running = list.filter(isRunning).length;
   useTick(running > 0 && open, 1000);
@@ -298,7 +315,7 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
   const now = Date.now();
   return (
     <section className={`runs-card${open ? "" : " collapsed"}`}>
-      <button className="runs-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button className="runs-head" onClick={toggle} aria-expanded={open}>
         <svg className={`section-chevron${open ? " open" : ""}`} width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3.5 2l3 3-3 3" />
         </svg>

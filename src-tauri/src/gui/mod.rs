@@ -5,6 +5,7 @@ pub mod disk;
 pub mod files;
 pub mod hub;
 pub mod import;
+pub mod last_active;
 pub mod notes;
 pub mod pulls;
 pub mod sessions;
@@ -146,6 +147,8 @@ pub fn run(args: GuiArgs) {
             hub::hub_select,
             hub::hub_reorder,
             hub::hub_set_lane,
+            hub::hub_restart_wake,
+            hub::hub_restart_dismiss,
             hub::hub_dismiss_name,
             hub::hub_dismiss_ticket,
             hub::hub_ask_close,
