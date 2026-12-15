@@ -1834,6 +1834,8 @@ impl<S: Slack> Engine<S> {
                         picture_failures: 0,
                         taken: false,
                     });
+                    // Its thread is empty: the first read can wait its turn.
+                    self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
                     if let Err(e) = self.save(state) {
                         self.fail(state, &route.name, e, calls, now);
                     }

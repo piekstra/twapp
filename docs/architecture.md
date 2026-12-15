@@ -619,7 +619,7 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
 
 `cli/slack.rs` posts decisions and approval requests to Slack and takes their answers
 from there, run by `gui/slack.rs` every 20 seconds (every 4 while
-an approval request waits, its command runs, or the last pass left work)
+an approval request waits or its command runs, every second after a pass that left work)
 while `slack_asks.routes`
 in `config.yaml` sets at least one route.
 
@@ -732,7 +732,7 @@ in `config.yaml` sets at least one route.
 - **Order and size of a pass.** Approval requests are posted and followed
   before everything else. A pass reads at most five threads, the longest
   unread first, and posts or edits at most five cards of open decisions; the
-  rest follow in the next pass, four seconds later.
+  rest follow in the next pass, a second later.
 - **A listener that was away.** Slack does not send again a click made while
   no listener ran, and shows the person an error on the button. A route whose clicks
   cannot be read for a minute loses its buttons. Once they can be read, the
