@@ -56,15 +56,6 @@ export function sinceClock(run: Run, now: number): string {
   return `since ${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
-/** "3 running", "3 running, 2 watching", or "1 ended lately". */
-export function runsCount(runs: Run[] | undefined): string {
-  const work = workRuns(runs);
-  const running = work.filter(isRunning).length;
-  const watching = watchers(runs).length;
-  const parts = [running > 0 && `${running} running`, watching > 0 && `${watching} watching`].filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : `${work.length} ended lately`;
-}
-
 /** The runs the status pill shows, the one it leads with first: running ones
  * (those waiting on the user first) newest first, then those that ended in
  * the last few minutes, failures first. Watchers are not among them. */
@@ -147,7 +138,7 @@ export function announceChanges(prev: Map<string, string>, runs: Run[]): { said:
   return { said, next: new Map(runs.map((r) => [r.id, heard(r)])) };
 }
 
-/** Stages the Running section shows per feed at most. */
+/** Stages a run in the details shows per feed at most. */
 export const FEED_STAGES = 12;
 
 const STAGE_GLYPH: Record<FeedRecord["state"], string> = {

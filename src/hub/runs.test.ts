@@ -13,7 +13,6 @@ import {
   runLabel,
   runSpan,
   runStateLabel,
-  runsCount,
   sinceClock,
   spanLabel,
   watchedLabel,
@@ -217,9 +216,6 @@ it("keeps watchers out of the work, except one that failed", () => {
   expect(pillRuns(runs, now).map((r) => r.id)).toEqual(["tests", "broke"]);
   expect(workRuns(runs).map((r) => r.id)).toEqual(["tests", "broke"]);
   expect(watchers(runs).map((r) => r.id)).toEqual(["watching"]);
-  expect(runsCount(runs)).toBe("1 running, 1 watching");
-  expect(runsCount(runs.slice(1, 4))).toBe("1 watching");
-  expect(runsCount([runs[4]])).toBe("1 ended lately");
 });
 
 it("names what a watcher waits for and since when", () => {

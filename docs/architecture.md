@@ -1126,13 +1126,14 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   moves while that run works and takes the run's color once it ends or
   waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
   holds, with each run's command and what it last said; Escape on the pill
-  or a click outside closes it. The details list the same runs, and those
-  that ended in the last half hour, in a Running section above the summary
-  (folded to its count until opened, then kept as the user left it),
+  or a click outside closes it. The details list what runs now in a
+  Running section above the summary (folded to its count until opened, then
+  kept as the user left it; gone when nothing runs). What ended in the last
+  half hour folds into one line under it, "Ended lately 5, 1 failed",
   and a session's row in the list shows a turning ring with the number of
   runs going now. A program run shows its progress and, while it waits,
   what on (`waits on your approval`) in the approval color. A run whose
-  program reports in a status feed shows in the Running section, and not in
+  program reports in a status feed shows in the details' lists, and not in
   the pill, its stages with a glyph per state, their messages and progress,
   the command that would unblock it with a Copy button, its links, which
   open in the browser only when clicked, its warnings, and the runs it
@@ -1150,7 +1151,7 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   reports progress or waits on the user is work, and how long a run has run
   says nothing. Watchers neither lead the pill nor count in it: with nothing
   else to show, the pill is a small eye with their number, which opens into
-  them. The Running section folds them into one line under the work, a
+  them. The details fold them into one line of their own under Running, a
   session's row shows a faint eye beside the count of its work, and their
   time reads as since when. One that ends well or is stopped clears without
   a word; one that fails shows as any failure does.
