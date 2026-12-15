@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Ask, FeedDetail, Run, SessionView } from "./api";
-import { feedWaitSummary, feedWaits } from "./feedWaits";
+import { feedWaits } from "./feedWaits";
 
 function feed(over: Partial<FeedDetail>): FeedDetail {
   return {
@@ -36,11 +36,4 @@ it("leaves a command the agent already recorded to that item", () => {
 it("has nothing for a feed with no action, or a session with no runs", () => {
   expect(feedWaits(session([feed({ records: [gate] })]))).toEqual([]);
   expect(feedWaits({ key: "k", status: {} } as unknown as SessionView)).toEqual([]);
-});
-
-it("sums the waits up in one line", () => {
-  const one = feedWaits(session([feed({ records: [gate], actions: [approve] })]));
-  expect(feedWaitSummary([])).toBeNull();
-  expect(feedWaitSummary(one)).toBe("shipit 1.2.0 waits: Approve the apply");
-  expect(feedWaitSummary([...one, ...one])).toBe("2 programs wait on you");
 });

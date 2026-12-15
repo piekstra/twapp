@@ -1,10 +1,9 @@
-import { askSummary } from "./AskList";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
 import { dropTarget, groupsOf, hiddenFromList, laneRows, leavesGroup, type Drop, type ListRow } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
-import { feedWaitSummary, feedWaits } from "./feedWaits";
+import { forYou, forYouPressing, forYouSummary } from "./forYou";
 import { keptOpenBy } from "./quickTask";
 
 export function StateDot({ session }: { session: SessionView }) {
@@ -205,7 +204,7 @@ export default function SessionRail({
     const suspended = s.status.state === "suspended";
     const headline = headlineOf(s);
     const blocked = blockedLabel(s, now);
-    const waits = feedWaitSummary(feedWaits(s));
+    const waits = forYou([s]);
     const shortcut = shortcutIndex.get(s.key);
     const keptBy = keptOpenBy(s);
     return (
@@ -263,10 +262,7 @@ export default function SessionRail({
             {shortcut !== undefined && shortcut < 9 && <span className="rail-shortcut">⌘{shortcut + 1}</span>}
           </div>
           {blocked && <div className="rail-blocked">{blocked}</div>}
-          {waits && <div className="rail-waiting rail-asks decision">{waits}</div>}
-          {(s.asks?.length ?? 0) > 0 && (
-            <div className={`rail-waiting rail-asks${s.asks!.some((a) => a.kind === "decision" || a.kind === "approval") ? " decision" : ""}`}>{askSummary(s.asks!)}</div>
-          )}
+          {waits.total > 0 && <div className={`rail-waiting rail-asks${forYouPressing(waits) ? " decision" : ""}`}>{forYouSummary(waits)}</div>}
           {(s.blockers?.length ?? 0) > 0 && (
             <div className={`rail-waiting${s.attention && s.blockers!.some((b) => b.status === "updated") ? " updated" : ""}`}>
               {s.blockers!.some((b) => b.status === "updated")

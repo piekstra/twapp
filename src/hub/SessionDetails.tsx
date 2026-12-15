@@ -10,7 +10,7 @@ import { markdownComponents } from "../components/markdown";
 import { hubApi, sinceLabel, type Pull, type SessionView, type TicketHistoryEntry } from "./api";
 import { ExternalLink } from "./Linkify";
 import AskList from "./AskList";
-import { feedWaits } from "./feedWaits";
+import { forYou } from "./forYou";
 import BlockerList from "./BlockerList";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
@@ -122,15 +122,14 @@ export default function SessionDetails({ session, tab, onTab, notes, ticket, com
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const asks = session.asks ?? [];
-  const waits = feedWaits(session);
+  const waiting = forYou([session]);
   const blockers = session.blockers ?? [];
   const yaks = session.yaks?.yaks ?? [];
   const pulls = session.pulls ?? [];
   const tabs: { tab: DetailTab; label: string; count?: number; shown: boolean }[] = [
     { tab: "ticket", label: "Ticket", shown: true },
     { tab: "pulls", label: "Pull requests", count: pulls.length, shown: pulls.length > 0 },
-    { tab: "asks", label: "For you", count: asks.length + waits.length, shown: asks.length + waits.length > 0 },
+    { tab: "asks", label: "For you", count: waiting.total, shown: waiting.total > 0 },
     { tab: "blockers", label: "Waiting on", count: blockers.length, shown: blockers.length > 0 },
     { tab: "yaks", label: "Yaks", count: yaks.length, shown: yaks.length > 0 },
     { tab: "notes", label: "Notes", count: notes.notes.length, shown: true },
@@ -157,7 +156,7 @@ export default function SessionDetails({ session, tab, onTab, notes, ticket, com
           {tab === "ticket" && <TicketTab ticket={ticket} history={session.ticket_history ?? []} now={now} />}
           {tab === "pulls" && <PullsTab session={session} now={now} onPreview={onPreview} />}
           {tab === "asks" &&
-            (asks.length + waits.length ? <AskList items={asks.map((ask) => ({ ask, session }))} waits={waits.map((wait) => ({ wait, session }))} now={now} onPreview={(path) => onPreview(path)} /> : <div className="section-empty">Nothing open.</div>)}
+            (waiting.total ? <AskList items={waiting.asks} waits={waiting.waits} now={now} onPreview={(path) => onPreview(path)} /> : <div className="section-empty">Nothing open.</div>)}
           {tab === "blockers" &&
             (blockers.length ? <BlockerList items={blockers.map((blocker) => ({ blocker, session }))} now={now} /> : <div className="section-empty">Nothing open.</div>)}
           {tab === "yaks" && <YaksTab session={session} now={now} />}

@@ -154,18 +154,6 @@ export function feedStages(feed: FeedDetail): Stage[] {
   return feed.records.map((r) => stage(r, depth(r) - top));
 }
 
-/** The host a feed's URL opens, or null when it is not an http(s) URL and
- * must not be opened. The program picks the label, so the host is shown
- * beside it. */
-export function linkHost(url: string): string | null {
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" || u.protocol === "http:" ? u.host : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The program a feed came from, with its version. */
 export function feedProgram(feed: FeedDetail): string {
   return feed.version ? `${feed.app} ${feed.version}` : feed.app;
