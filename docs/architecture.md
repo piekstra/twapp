@@ -261,13 +261,17 @@ directory `STATUS_FEED_DIR` names. The agent's tab gets its own directory,
 `~/.local/state/twapp/feeds/<digest of the session key>/`, made owner-only
 when the tab starts (`feeds::prepare`) and removed when the session is
 closed, archived (a finished quick task's archive included) or deleted
-(`feeds::remove`).
+(`feeds::remove`), or forgotten after a failed wake. The root is twapp's
+own: when the window starts, `Hub::restore` sweeps it (`feeds::sweep`), and
+any entry that is not an open session's directory and has not been written
+for 24 hours is removed, a link without following it.
 Shell tabs get none: a program there has the terminal and reports over OSC
 7501, so it would be listed twice. Each poll lists the directory and reads,
 with the `status-feed` crate's `read_file` (this user's regular files only,
 without following links, bounded), only the files whose size, modification
-time or inode changed. The file of a run that ended or was lost, and a file
-that is not a feed, is removed 24 hours after its last write.
+time or inode changed. The file of a run that is not running
+(ended, lost or unknown), and a file that is not a feed, is removed 24 hours
+after its last write.
 
 Each feed run is tied once to the agent's run it came from: while its
 process runs, to the background shell whose output file the process, or an

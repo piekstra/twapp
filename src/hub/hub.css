@@ -2627,11 +2627,26 @@ kbd {
   min-width: 0;
 }
 
-.feed-links .text-link {
+.feed-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.feed-link .text-link {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Never clipped: it says where the link goes. */
+.feed-link-host {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 
 .feed-note-msg {
