@@ -62,6 +62,10 @@ fn both_streams_to_one_place_keep_their_order() {
     assert_eq!(d.feed().unwrap().end.unwrap().state, State::Done);
 }
 
+/// Counts each `$ARGV[0]` signal for a while after the first, and exits 40 plus
+/// the count. A shell's trap would take two close together for one.
+const COUNTER: &str = r#"$| = 1; $SIG{$ARGV[0]} = sub { $n++ }; print "1 of 9\n"; select(undef, undef, undef, 0.02) until $n; select(undef, undef, undef, 0.05) for 1..12; exit 40 + $n"#;
+
 /// In a session of its own, so no terminal is there to send the signal too.
 fn without_a_terminal(c: &mut Command) -> &mut Command {
     use std::os::unix::process::CommandExt;
@@ -78,9 +82,7 @@ fn kill(pid: u32, signal: i32) {
 fn a_signal_reaches_the_command_once_and_it_decides_how_to_end() {
     for (signal, name) in [(libc::SIGTERM, "TERM"), (libc::SIGINT, "INT"), (libc::SIGHUP, "HUP")] {
         let d = Dir::new();
-        // Counts for half a second after the first, so a second would show.
-        let script = format!("n=0; trap 'n=$((n+1))' {name}; echo '1 of 9'; while [ $n = 0 ]; do sleep 0.1; done; sleep 0.1; sleep 0.2; sleep 0.2; exit $((40+n))");
-        let mut c = progress(&d.0, &["Stop", "--", "sh", "-c", &script]);
+        let mut c = progress(&d.0, &["Stop", "--", "perl", "-e", COUNTER, name]);
         let mut child = without_a_terminal(&mut c).stdout(Stdio::null()).spawn().unwrap();
         // The count is printed once the trap is set.
         let until = Instant::now() + Duration::from_secs(20);
@@ -93,6 +95,46 @@ fn a_signal_reaches_the_command_once_and_it_decides_how_to_end() {
         let end = d.feed().unwrap().end.unwrap();
         assert_eq!((end.exit, end.state), (41, State::Idle), "{name}");
         assert!(end.msg.starts_with("Stopped"), "{}", end.msg);
+    }
+}
+
+#[test]
+fn a_terminals_interrupt_is_not_sent_a_second_time() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    for stdin in ["", "< /dev/null"] {
+        let d = Dir::new();
+        let line = format!("exec \"$0\" progress Stop -- perl -e \"$1\" INT {stdin}");
+        let (mut main, mut sub) = (0, 0);
+        assert_eq!(unsafe { libc::openpty(&mut main, &mut sub, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+        let (mut main, sub) = unsafe { (std::fs::File::from_raw_fd(main), std::fs::File::from_raw_fd(sub)) };
+        let mut c = Command::new("sh");
+        c.args(["-c", &line, env!("CARGO_BIN_EXE_twapp"), COUNTER]).env("STATUS_FEED_DIR", &d.0).env_remove("STATUS_FEED_PARENT");
+        c.stdin(sub.try_clone().unwrap()).stdout(sub.try_clone().unwrap()).stderr(sub);
+        without_a_terminal(&mut c);
+        // The new session takes the pseudo-terminal as its own.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            c.pre_exec(|| if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut child = c.spawn().unwrap();
+        drop(c);
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("1 of 9") {
+            let n = main.read(&mut buf).expect("the command's output");
+            seen.extend(&buf[..n]);
+        }
+        main.write_all(b"\x03").unwrap();
+        // macOS holds a process at its exit until the terminal's output is read.
+        let mut rest = main.try_clone().unwrap();
+        std::thread::spawn(move || while matches!(rest.read(&mut [0u8; 256]), Ok(n) if n > 0) {});
+        let until = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "still running after the interrupt");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(41), "one interrupt, with stdin {stdin:?}");
     }
 }
 
