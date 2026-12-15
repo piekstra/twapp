@@ -254,3 +254,11 @@ it("labels a list of runs at the time given, not at each one's place in it", () 
   const waits = [1, 2].map((n) => run({ id: `w${n}`, background: true, description: null, started_at: "2099-01-01T14:55:00Z", command }));
   expect(waits.map((r) => runLabel(r, Date.parse("2099-01-01T15:20:00Z")))).toEqual(["./check", "./check"]);
 });
+
+it("finds a waiting command after any setup, and only there", () => {
+  const command = (text: string) => run({ background: true, description: null, command: text });
+  const now = Date.parse("2099-01-01T15:00:00Z");
+  expect(isWatcher(command("S=$(date); cd /work && twapp decision wait 1a2b"), now)).toBe(true);
+  expect(isWatcher(command("S=$(date); cd /work && make"), now)).toBe(false);
+  expect(isWatcher(command("cd /work && make && twapp decision wait 1a2b"), now)).toBe(false);
+});
