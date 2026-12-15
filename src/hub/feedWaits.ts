@@ -37,13 +37,3 @@ export function feedWaits(session: SessionView): FeedWait[] {
   ];
   return (session.status.runs ?? []).flatMap((r) => (r.feed ? of(r.feed) : []));
 }
-
-export function feedWaitsOf(sessions: SessionView[]) {
-  return sessions.flatMap((session) => feedWaits(session).map((wait) => ({ wait, session })));
-}
-
-/** A session's waiting programs in one line, for the rail. */
-export function feedWaitSummary(waits: FeedWait[]): string | null {
-  if (waits.length === 0) return null;
-  return waits.length === 1 ? `${waits[0].program} waits: ${waits[0].label}` : `${waits.length} programs wait on you`;
-}

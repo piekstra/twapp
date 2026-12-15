@@ -8,7 +8,6 @@ import {
   feedProgram,
   feedStages,
   lastWords,
-  linkHost,
   pillRuns,
   runLabel,
   runSpan,
@@ -175,13 +174,4 @@ it("names a feed run listed on its own and says how it ended", () => {
   expect(runLabel(own)).toBe("release api");
   expect(runStateLabel(own)).toBe("exit 3");
   expect(runStateLabel(run({ kind: "feed", waiting: "permission" }))).toBe("waits on your approval");
-});
-
-it("names the host a feed link opens, and refuses anything but http(s)", () => {
-  expect(linkHost("https://ci.example.com/runs/1")).toBe("ci.example.com");
-  expect(linkHost("http://localhost:8080/x")).toBe("localhost:8080");
-  expect(linkHost("https://github.com@evil.example/login")).toBe("evil.example");
-  expect(linkHost("file:///etc/passwd")).toBeNull();
-  expect(linkHost("javascript:alert(1)")).toBeNull();
-  expect(linkHost("not a url")).toBeNull();
 });

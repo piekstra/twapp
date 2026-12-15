@@ -40,6 +40,31 @@ export function ExternalLink({ url, label }: { url: string; label?: string }) {
   );
 }
 
+/** The host a feed's URL opens, or null when it is not an http(s) URL and
+ * must not be opened. The program picks the label, so the host is shown
+ * beside it. */
+export function linkHost(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.host : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A link a program reported, with the host it opens beside the label the
+ * program gave it. One that is not http(s) is shown as text. */
+export function FeedLink({ url, label }: { url: string; label: string }) {
+  const host = linkHost(url);
+  if (!host) return <span className="feed-action-label">{label}</span>;
+  return (
+    <span className="feed-link">
+      <ExternalLink url={url} label={label} />
+      <span className="feed-link-host">{host}</span>
+    </span>
+  );
+}
+
 /** Text with every URL in it made a link. */
 export default function Linkify({ text }: { text: string }) {
   const parts: React.ReactNode[] = [];

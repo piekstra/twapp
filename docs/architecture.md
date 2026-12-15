@@ -543,9 +543,11 @@ item: the session may be told twice, never not at all.
 
 - **Window.** The panel's For you line counts a session's open items and
   opens them in the session details dialog; the
-  rail shows a one-line count (a single decision by its question); the
-  overview's For you section lists every session's items by kind and starts
-  folded, with its head counting the decisions waiting; opened, it starts
+  rail shows one line per session (a single waiting program, approval or
+  decision by name, otherwise counts), in the pressing color only for a
+  command, an approval or a decision; the overview's For you section lists
+  every session's items by kind and starts folded, with its head counting the
+  waiting programs, approvals and decisions (`hub/forYou.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
   into its input with a bracketed paste for the user to submit. An action's

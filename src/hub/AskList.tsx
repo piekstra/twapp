@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { isImageFile } from "../utils/file";
-import Linkify, { ExternalLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, copyText, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
-import { FeedLink } from "./RunPill";
+import CopyButton from "./CopyButton";
+import Linkify, { ExternalLink, FeedLink } from "./Linkify";
+import { RUN_IN_SHELL_EVENT, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -63,11 +63,32 @@ function AttachedFile({ path, session, onPreview }: { path: string; session: str
   );
 }
 
+/** A command for the user, to copy or, with `shell`, to open typed into a
+ * shell tab of the session. The window never runs it. */
+function CommandLine({ command, label, session, shell }: { command: string; label: string; session: SessionView; shell: boolean }) {
+  return (
+    <div className="ask-command">
+      <code>{command}</code>
+      <CopyButton text={command} label={label} />
+      {shell && session.tabs.length > 0 && (
+        <button
+          type="button"
+          className="button ghost small"
+          aria-label={`Run in a shell tab: ${label}`}
+          onClick={() => window.dispatchEvent(new CustomEvent(RUN_IN_SHELL_EVENT, { detail: { key: session.key, command } }))}
+          title="Open a shell tab in the session with this command typed in, for you to check and run with Enter"
+        >
+          Run in a shell tab
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { now: number; showSession?: boolean; onSelect?: (key: string) => void; onPreview?: Preview }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
-  const [copied, setCopied] = useState(false);
   const running = session.tabs.some((t) => t.tab === "main" && t.alive);
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -107,26 +128,7 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
           )}
         </div>
       )}
-      {ask.command && (
-        <div className="ask-command">
-          <code>{ask.command}</code>
-          <button
-            className="button ghost small"
-            onClick={() => copyText(ask.command!).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(console.error)}
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-          {ask.kind !== "approval" && session.tabs.length > 0 && (
-            <button
-              className="button ghost small"
-              onClick={() => window.dispatchEvent(new CustomEvent(RUN_IN_SHELL_EVENT, { detail: { key: session.key, command: ask.command } }))}
-              title="Open a shell tab in the session with this command typed in, for you to check and run with Enter"
-            >
-              Run in a shell tab
-            </button>
-          )}
-        </div>
-      )}
+      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} />}
       {ask.kind === "approval" && ask.cwd && (
         <div className="ask-meta">
           <span className="ask-after">Runs in {ask.cwd}{ask.expires_at ? `, asked until ${new Date(ask.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</span>
@@ -207,7 +209,6 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
 /** What a program waits on the user for. Its command is copied or typed into a
  * shell, never run by the window. */
 function WaitRow({ wait, session, showSession, onSelect }: { wait: FeedWait; session: SessionView; showSession?: boolean; onSelect?: (key: string) => void }) {
-  const [copied, setCopied] = useState(false);
   return (
     <div className="ask-row ask-wait">
       <div className="ask-top">
@@ -221,30 +222,7 @@ function WaitRow({ wait, session, showSession, onSelect }: { wait: FeedWait; ses
         )}
       </div>
       {wait.url && <div className="ask-meta"><FeedLink url={wait.url} label="Open" /></div>}
-      {wait.command && (
-        <div className="ask-command">
-          <code>{wait.command}</code>
-          <button
-            type="button"
-            className="button ghost small"
-            aria-label={`Copy command: ${wait.label}`}
-            onClick={() => copyText(wait.command!).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(console.error)}
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-          <span className="sr-only" role="status">{copied ? "Copied" : ""}</span>
-          {session.tabs.length > 0 && (
-            <button
-              type="button"
-              className="button ghost small"
-              onClick={() => window.dispatchEvent(new CustomEvent(RUN_IN_SHELL_EVENT, { detail: { key: session.key, command: wait.command } }))}
-              title="Open a shell tab in the session with this command typed in, for you to check and run with Enter"
-            >
-              Run in a shell tab
-            </button>
-          )}
-        </div>
-      )}
+      {wait.command && <CommandLine command={wait.command} label={wait.label} session={session} shell />}
     </div>
   );
 }
@@ -293,26 +271,4 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
       })}
     </div>
   );
-}
-
-export function asksOf(sessions: SessionView[]) {
-  return sessions.flatMap((session) => (session.asks ?? []).map((ask) => ({ ask, session })));
-}
-
-/** A one-line summary of a session's open asks, for the rail. */
-export function askSummary(asks: Ask[]): string | null {
-  const count = (k: AskKind) => asks.filter((a) => a.kind === k).length;
-  const decisions = count("decision");
-  const approvals = count("approval");
-  const actions = count("action");
-  const followups = count("followup");
-  if (approvals === 1 && decisions === 0) return `Approve: ${asks.find((a) => a.kind === "approval")!.title}`;
-  if (decisions === 1 && approvals === 0 && actions === 0) return `Decide: ${asks.find((a) => a.kind === "decision")!.title}`;
-  const parts = [
-    approvals && `${approvals} approval${approvals > 1 ? "s" : ""}`,
-    decisions && `${decisions} decision${decisions > 1 ? "s" : ""}`,
-    actions && `${actions} action${actions > 1 ? "s" : ""}`,
-    followups && `${followups} follow-up${followups > 1 ? "s" : ""}`,
-  ].filter(Boolean);
-  return parts.length ? `For you: ${parts.join(" · ")}` : null;
 }
