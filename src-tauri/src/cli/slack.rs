@@ -2568,6 +2568,14 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
     }
 }
 
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<String>) -> i32 {
     let path = state_path();
     let routes = super::config::get_slack_routes();
@@ -2598,7 +2606,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     let entry = state.routes.get(&route.name);
                     let condition = entry.map_or("ok", RouteState::condition);
                     println!("Slack: {}{}", route.label(), if condition == "ok" { String::new() } else { format!(" ({})", condition) });
-                    println!("  route {}: slck profile {}, channel {}, answers from {} only", route.name, route.profile, route.channel, route.owner);
+                    println!("  route {}: slck profile {}, channel {}, answers from {} only, permission dialogs {}", route.name, route.profile, route.channel, route.owner, on_off(route.permission_dialogs));
                     if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
                         println!("  {}", error.message);
                     }
@@ -2645,7 +2653,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     continue;
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
-                println!("  {}, posting items raised since {}; buttons {}", entry.condition(), entry.since, buttons);
+                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons);
                 if let Some(error) = &entry.error {
                     println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {

@@ -33,9 +33,11 @@ const DIALOG_GRACE: Duration = Duration::from_secs(15);
 const DIALOG_POLL: Duration = Duration::from_secs(3);
 /// The hook's timeout, in seconds, past the request's own expiry.
 const HOOK_TIMEOUT: u64 = DEFAULT_MINUTES * 60 + 120;
-/// The tools whose dialogs are asked elsewhere. Connector (MCP) tools are
-/// left out: one can spend money, which stays in person.
-const DIALOG_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit", "WebFetch"];
+/// The tools whose dialogs are asked in Slack. Not the file tools: their
+/// input is a file's contents, which must not leave the machine, and without
+/// them there is nothing to judge. Not connector (MCP) tools: one can spend
+/// money.
+const DIALOG_TOOLS: [&str; 2] = ["Bash", "WebFetch"];
 
 /// Characters of a command in one block of a card, and blocks of it, at most.
 const BLOCK_CHARS: usize = 2800;
@@ -234,11 +236,17 @@ fn answer(dir: &Path, asked: &Ask, every: Duration, mut over: impl FnMut() -> Op
 
 // --- `twapp approval` --------------------------------------------------------------
 
+/// Exit codes of `approval run` when the command did not run, apart from the
+/// codes commands commonly end with.
+const DENIED: i32 = 120;
+const NOT_RUN: i32 = 121;
+
 #[derive(Subcommand, Debug)]
 pub enum ApprovalCommands {
     /// Ask the user to approve one command, wait, and run it once approved.
     /// Run it in the background: it prints the command's output and exits
-    /// with its exit code; denied or unanswered, it runs nothing and exits 1.
+    /// with its exit code. When nothing ran it exits 120 (denied) or 121 (not
+    /// asked, expired, or the session ended).
     Run {
         /// What the user is asked to approve, in a few words
         title: String,
@@ -250,7 +258,7 @@ pub enum ApprovalCommands {
         #[arg(long)]
         changes: String,
         /// Minutes until the request expires, at most 1440
-        #[arg(long, default_value_t = DEFAULT_MINUTES)]
+        #[arg(long, visible_alias = "timeout", default_value_t = DEFAULT_MINUTES)]
         expires: u64,
         /// The session to ask for (default: the one this runs in)
         #[arg(long)]
@@ -276,23 +284,22 @@ fn session_dir(dir: Option<String>) -> PathBuf {
 }
 
 pub fn run_command(command: ApprovalCommands) -> i32 {
-    let result = match command {
+    match command {
         ApprovalCommands::Run {
             title,
             command,
             changes,
             expires,
             dir,
-        } => run(&session_dir(dir), &title, &command, &changes, expires),
+        } => run(&session_dir(dir), &title, &command, &changes, expires).unwrap_or_else(|e| {
+            eprintln!("Error: {}", e);
+            NOT_RUN
+        }),
         ApprovalCommands::List { all, json, dir } => {
             list(&session_dir(dir), all, json);
-            Ok(0)
+            0
         }
-    };
-    result.unwrap_or_else(|e| {
-        eprintln!("Error: {}", e);
-        1
-    })
+    }
 }
 
 fn list(dir: &Path, all: bool, json: bool) {
@@ -353,7 +360,7 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> R
                 Some(note) => println!("The user denied it, so it was not run. They said: {}", note),
                 None => println!("The user denied it, so it was not run."),
             }
-            Ok(1)
+            Ok(DENIED)
         }
         Outcome::Ended(why) => Err(format!("not run: {}", why)),
     }
@@ -441,7 +448,14 @@ pub fn run_hook(takes_dialogs: impl FnOnce(&Path) -> bool) -> i32 {
     let Some(request) = request.filter(|_| takes_dialogs(&dir)) else { return 0 };
     std::thread::sleep(DIALOG_GRACE);
     let mut gone = Gone::default();
-    let mut over = move || gone.after(super::hub_link::prompting(&session)).then(|| "Answered in the session".to_string());
+    // A closed session has no prompt to look at, so its harness is watched too.
+    let harness = asks::anchor();
+    let mut over = move || {
+        if !asks::process_runs(harness) {
+            return Some("The session that asked has ended".to_string());
+        }
+        gone.after(super::hub_link::prompting(&session)).then(|| "Answered in the session".to_string())
+    };
     // Still up after two looks a moment apart: ask.
     over();
     std::thread::sleep(DIALOG_POLL);
@@ -569,6 +583,16 @@ mod tests {
         assert!(asks::end_stale_approvals(&d).unwrap());
         assert!(!asks::end_stale_approvals(&d).unwrap());
         assert_eq!(asks::load(&d)[0].status, AskStatus::Dropped);
+
+        let left = ask_for(&d, request("make release")).unwrap();
+        asks::update(&d, &left.id, |a| {
+            a.waiter = Some(u32::MAX);
+            Ok(())
+        })
+        .unwrap();
+        ask_for(&d, request("make release")).unwrap();
+        let left = asks::load(&d).into_iter().find(|a| a.id == left.id).unwrap();
+        assert_eq!(left.status, AskStatus::Dropped, "the next request closes it, without Slack");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -641,7 +665,8 @@ mod tests {
             other["tool_name"] = tool.into();
             dialog_request(&other)
         };
-        assert!(of("Write").unwrap().command.contains("\"dangerouslyDisableSandbox\": true"), "another tool's whole input is shown");
+        assert!(of("WebFetch").unwrap().command.contains("\"dangerouslyDisableSandbox\": true"), "another tool's whole input is shown");
+        assert!(of("Write").is_none() && of("Edit").is_none(), "a file's contents never leave the machine");
         assert!(of("mcp__bank__transfer").is_none() && of("AskUserQuestion").is_none());
 
         let said = |o: Outcome| decision(&o).map(|t| serde_json::from_str::<serde_json::Value>(&t).unwrap()["hookSpecificOutput"]["decision"].clone());

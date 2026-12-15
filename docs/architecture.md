@@ -567,7 +567,7 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   refuses the request instead of showing it nowhere.
 - **Ending.** A request is `live` while its process runs and its time is not
   up. One that is not live is not shown and cannot be answered, and the Slack
-  engine closes it (`end_stale_approvals`). The process also ends it when the
+  engine closes it (`end_stale_approvals`), as does the session's next request. The process also ends it when the
   harness above it is gone.
 - **Who approves.** `hub_ask_close` in the window, and the owner's click in
   Slack. No `twapp` command records an approval. The file can be written by
@@ -589,8 +589,10 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   after two looks in a row that find no prompt. With several dialogs in one
   session, a request can outlive its own; an answer to it then does nothing.
   Such a request (`dialog`) is not listed in the window, where the session
-  shows the dialog itself. The tools covered are `DIALOG_TOOLS`; connector
-  (MCP) tools are not, since one can spend money. The hook prints a decision
+  shows the dialog itself. It also ends when the harness that asked is gone.
+  The tools covered are `DIALOG_TOOLS`, Bash and WebFetch: a file tool's
+  input is the file's contents, which stay on the machine, and a connector
+  (MCP) tool can spend money. The hook prints a decision
   only for an answer and otherwise exits 0 with nothing, which leaves the
   dialog as it was.
 

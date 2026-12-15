@@ -307,6 +307,7 @@ pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
 pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result<Ask, String> {
     with_lock(|| {
         let mut asks = load_for_update(dir)?;
+        close_stale(&mut asks);
         let ask = of(uuid::Uuid::new_v4().to_string());
         asks.push(ask.clone());
         save(dir, &asks)?;
@@ -314,19 +315,26 @@ pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result
     })
 }
 
+fn is_stale(ask: &Ask) -> bool {
+    ask.is_open() && !ask.live(chrono::Utc::now())
+}
+
+fn close_stale(asks: &mut [Ask]) {
+    for ask in asks.iter_mut().filter(|a| is_stale(a)) {
+        let why = if ask.expired(chrono::Utc::now()) { "Nobody answered before it expired" } else { "The session stopped waiting for it" };
+        ask.close(AskStatus::Dropped, Some(why), "agent");
+    }
+}
+
 /// Close approval requests nobody waits on any more: their process ended
 /// without closing them, or their time is up. Returns whether any was.
 pub fn end_stale_approvals(dir: &Path) -> Result<bool, String> {
-    let stale = |a: &Ask| a.is_open() && !a.live(chrono::Utc::now());
-    if !load_for_update(dir)?.iter().any(stale) {
+    if !load_for_update(dir)?.iter().any(is_stale) {
         return Ok(false);
     }
     with_lock(|| {
         let mut asks = load_for_update(dir)?;
-        for ask in asks.iter_mut().filter(|a| stale(a)) {
-            let why = if ask.expired(chrono::Utc::now()) { "Nobody answered before it expired" } else { "The session stopped waiting for it" };
-            ask.close(AskStatus::Dropped, Some(why), "agent");
-        }
+        close_stale(&mut asks);
         save(dir, &asks).map(|()| true)
     })
 }

@@ -90,7 +90,7 @@ A blocker is someone outside the session. What the session needs from the user g
   twapp approval run "<what they approve, in a few words>" --command "<the exact command>" --changes "<what it changes, and what cannot be undone>"
   ```
 
-  It asks in the window and in Slack, waits, and runs exactly that command once the user approves, printing its output and exiting with its exit code. Denied, it runs nothing, prints what the user said and exits 1; change the command as they say and ask again. It expires after four hours (`--expires <minutes>`). Never record such a command as an action for the user to run, and never run the command yourself as well.
+  It asks in the window and in Slack, waits, and runs exactly that command once the user approves, printing its output and exiting with its exit code. Exit 120 means the user denied it and nothing ran: it prints what they said, so change the command and ask again. Exit 121 means nothing ran because it expired (after four hours, or `--expires <minutes>`) or could not be asked. Any other code is the command's own, so it did run. Never record such a command as an action for the user to run, and never run the command yourself as well.
   - Write the command in full, with the version, repository and paths spelled out, so it can be judged on a phone. The user sees the command, not what is in a script or a variable it uses: name what those do in `--changes`.
   - Never put a secret in it; a command that seems to hold one, or one too long to show whole, can be approved only in the window.
   - Anything that pays money or accepts terms stays in person: record an action.

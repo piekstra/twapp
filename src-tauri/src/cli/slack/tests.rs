@@ -1767,6 +1767,24 @@ fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
 }
 
 #[test]
+fn the_deny_button_denies() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.approval("make release");
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", OWNER, "twapp_deny", &approvals::key(&ask))]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let denied = world.ask(&ask.id);
+    assert_eq!((denied.status, denied.closed_by.as_deref()), (AskStatus::Dropped, Some("slack")));
+    assert!(slack.text(&post.ts).contains("Denied"), "{}", slack.text(&post.ts));
+    assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+}
+
+#[test]
 fn a_reply_denies_an_approval_and_never_gives_one() {
     let world = World::new();
     let slack = FakeSlack::default();
