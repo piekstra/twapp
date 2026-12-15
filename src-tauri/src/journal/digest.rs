@@ -68,7 +68,10 @@ asked their agents, replies what the agents reported, headlines what they were d
 const DAY_PROMPT: &str = "You write one day's entry in a user's work journal from facts about \
 their coding-agent sessions that day. Each session record has the session name, its ticket, the \
 effort it belongs to (effort, else main_effort), the summaries' headlines in order, the prompts \
-the user typed, the agent's closing replies (what it reported back), and notes. Blockers are what sessions waited on outside themselves; yaks are \
+the user typed, the agent's closing replies (what it reported back), notes, and programs: releases, deploys and other \
+long commands its agent ran, each with how it ended in its own words (waiting means what it started \
+waits on a person, lost that it stopped without saying). Trust a program's outcome over a reply that \
+differs, and do not list routine ones. Blockers are what sessions waited on outside themselves; yaks are \
 tangents away from a session's main effort; asks are decisions the user made or still owes, actions \
 the user had to take, and follow-ups noticed for later. Name the decisions made and their answers in the \
 effort they belong to. wrapped_up lists sessions the user closed out that day because their work was \
@@ -120,6 +123,7 @@ fn day_input(facts: &DayFacts) -> Value {
             "prompts": s.prompts,
             "agent_replies": s.replies,
             "notes": s.notes,
+            "programs": s.programs,
         })).collect::<Vec<_>>(),
         "blockers": facts.blockers.iter().map(|b| serde_json::json!({
             "session": b.session,

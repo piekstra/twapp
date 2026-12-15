@@ -22,6 +22,7 @@ const PROMPT_CHARS: usize = 280;
 const NOTE_CHARS: usize = 400;
 const MAX_REPLIES: usize = 10;
 const REPLY_CHARS: usize = 500;
+const MAX_PROGRAMS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DayFacts {
@@ -99,6 +100,18 @@ pub struct SessionDay {
     pub replies: Vec<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// How the programs its agent ran ended that day, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<ProgramDay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgramDay {
+    pub app: String,
+    pub title: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -278,6 +291,15 @@ pub fn gather(day: NaiveDate, inputs: &Inputs) -> DayFacts {
         let skip = replies.len().saturating_sub(MAX_REPLIES);
         s.replies = replies.into_iter().skip(skip).collect();
         s.notes = notes;
+    }
+
+    for p in super::read_programs(inputs.root, day) {
+        entry(&p.key, &p.session, &mut sessions);
+        let programs = &mut sessions.get_mut(&p.key).expect("inserted").programs;
+        programs.push(ProgramDay { app: p.app, title: p.title, outcome: p.outcome, msg: p.msg });
+        if programs.len() > MAX_PROGRAMS {
+            programs.remove(0);
+        }
     }
 
     DayFacts {
@@ -538,11 +560,21 @@ mod tests {
         old.resolved_at = Some(at(11, 9));
         std::fs::write(dir.join(crate::cli::blockers::FILE_NAME), serde_json::to_string(&vec![open, done, old]).unwrap()).unwrap();
 
+        for (run, key, at) in [("r1", key.as_str(), at(22, 13)), ("r2", "/s/gone", at(22, 14)), ("r3", key.as_str(), at(23, 9))] {
+            super::super::record_program(&root, &super::super::ProgramRun {
+                run: run.into(), at, key: key.into(), session: "Closed since".into(), app: "shipit".into(),
+                title: format!("release {run}"), outcome: "done".into(), msg: None,
+            }).unwrap();
+        }
+
         let sources = [Source { key: dir.to_string_lossy().to_string(), dir: dir.clone(), data, retired: None }];
         let efforts = HashMap::from([(key.clone(), "Reporting".to_string())]);
         let facts = gather(day, &Inputs { root: &root, sources: &sources, efforts: &efforts, transcripts: &roots });
-        assert_eq!(facts.sessions.len(), 1);
+        assert_eq!(facts.sessions.len(), 2);
         let s = &facts.sessions[0];
+        let titles = |s: &SessionDay| s.programs.iter().map(|p| p.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(s), ["release r1"], "the next day's is left to it");
+        assert_eq!((facts.sessions[1].name.as_str(), titles(&facts.sessions[1])), ("Closed since", vec!["release r2".to_string()]), "a session deleted since keeps what it ran");
         assert_eq!(s.prompts, vec!["add a CSV export", "late night fix"]);
         assert_eq!(s.headlines, vec!["Writing the exporter"]);
         assert_eq!(s.effort.as_deref(), Some("Reporting"));
