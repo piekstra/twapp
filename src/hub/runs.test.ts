@@ -230,3 +230,21 @@ it("names what a watcher waits for and since when", () => {
   expect(sinceClock(started, at.getTime() + 3_600_000)).toBe(`since ${time}`);
   expect(sinceClock(started, at.getTime() + 3 * 86_400_000)).toMatch(/^since .*5.*, /);
 });
+
+it("names a clock wait by its time and keeps it apart from work until it comes", () => {
+  const wait = run({
+    background: true, description: null, started_at: "2099-01-01T14:55:00Z",
+    command: 'until [ "$(date -u +%H%M)" -ge 1518 ]; do sleep 20; done; ./check --all',
+  });
+  const before = Date.parse("2099-01-01T15:17:00Z");
+  const after = Date.parse("2099-01-01T15:19:00Z");
+  const at = new Date("2099-01-01T15:18:00Z").toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  expect([isWatcher(wait, before), runLabel(wait, before)]).toEqual([true, `Wait until ${at}`]);
+  expect([isWatcher(wait, after), runLabel(wait, after)]).toEqual([false, "./check --all"]);
+  expect(runLabel({ ...wait, description: "Check the sync at 15:18" }, before)).toBe("Check the sync at 15:18");
+});
+
+it("names another sleep loop by what it checks, and still shows it as work", () => {
+  const wait = run({ background: true, description: null, command: "until grep -q Done out.log; do sleep 2; done" });
+  expect([isWatcher(wait), runLabel(wait)]).toEqual([false, "Wait until grep -q Done out.log"]);
+});

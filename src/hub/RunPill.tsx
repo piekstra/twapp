@@ -141,6 +141,9 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
  * with `detail`, what its program reports in a status feed. */
 export function RunRow({ run, outputs, now, detail = false }: { run: Run; outputs?: Record<string, string>; now: number; detail?: boolean }) {
   const words = lastWords(run, outputs);
+  const label = runLabel(run, now);
+  // The command is shown too when the label is not the command itself.
+  const named = !!run.description || !run.command.startsWith(label);
   const kind =
     run.kind === "monitor" ? "monitor" : run.kind === "program" ? "shell tab" : run.kind === "feed" ? "status feed" : run.background ? "background" : null;
   // A program says how far it is or what it waits on; show that while it runs.
@@ -148,16 +151,16 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
   return (
     <li className={`run-row tone-${tone(run)}`}>
       <span className="run-dot" aria-hidden="true" />
-      <span className="run-label" title={runLabel(run)}>
-        {runLabel(run)}
+      <span className="run-label" title={label}>
+        {label}
       </span>
       <span className="run-meta">
         {isRunning(run) && isWatcher(run) ? sinceClock(run, now) : isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
       </span>
-      {(kind || run.description) && (
+      {(kind || named) && (
         <span className="run-detail">
           {kind && <span className="run-kind">{kind}</span>}
-          {run.description && (
+          {named && (
             <code className="run-command" title={run.command}>
               {run.command}
             </code>

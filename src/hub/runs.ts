@@ -1,11 +1,27 @@
 import type { FeedDetail, FeedRecord, Run } from "./api";
+import { clockLabel, sleepLoop } from "./waits";
 
 /** How long an ended run stays in the status pill. The panel lists it for
  * the half hour the backend keeps it. */
 export const PILL_FRESH_MS = 3 * 60_000;
 
-export function runLabel(run: Run): string {
-  return run.description || run.command.split("\n")[0] || "command";
+/** The agent's description, else what a sleep loop waits for or goes on to
+ * do, else the command. */
+export function runLabel(run: Run, now = Date.now()): string {
+  if (run.description) return run.description;
+  const loop = sleepLoop(run);
+  if (loop && isRunning(run)) {
+    if (loop.until == null) return `Wait until ${loop.condition}`;
+    if (now < loop.until) return `Wait until ${clockLabel(loop.until, now)}`;
+  }
+  return (loop?.then || run.command).split("\n")[0] || "command";
+}
+
+/** Whether a run sleeps until a time that has not come. After it, whatever
+ * the command goes on to do is work. */
+function waitsForTime(run: Run, now: number): boolean {
+  const until = sleepLoop(run)?.until;
+  return until != null && now < until;
 }
 
 export function isRunning(run: Run): boolean {
@@ -19,14 +35,15 @@ const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
 /**
  * Whether a run waits for something to happen rather than working towards an
  * end: a monitor, a known waiting command, or a background command whose
- * description says so and names no end ("until"). A run that reports progress, or waits on the user, is
+ * description says so and names no end ("until"), or one that sleeps until a
+ * time, which nothing can hurry or fail. A run that reports progress, or waits on the user, is
  * work whatever it is called. How long it has run says nothing: a build may
  * be long too.
  */
-export function isWatcher(run: Run): boolean {
+export function isWatcher(run: Run, now = Date.now()): boolean {
   if (run.waiting || run.progress != null || run.feed) return false;
   if (run.kind === "monitor") return true;
-  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? ""));
+  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? "") || (isRunning(run) && waitsForTime(run, now)));
 }
 
 /** The watchers running now. */
@@ -43,7 +60,7 @@ export function workRuns(runs: Run[] | undefined): Run[] {
 
 /** What a watcher waits for: its label without "Wait for the next". */
 export function watchedLabel(run: Run): string {
-  return runLabel(run).replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run);
+  return runLabel(run).replace(/^wait (?=until )/i, "").replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run);
 }
 
 /** "since 7:35 AM", with the day when that was not today; "watching" when

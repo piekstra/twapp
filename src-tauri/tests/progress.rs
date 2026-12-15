@@ -122,7 +122,8 @@ fn a_terminals_interrupt_is_not_sent_a_second_time() {
         let mut seen = Vec::new();
         let mut buf = [0u8; 256];
         while !String::from_utf8_lossy(&seen).contains("1 of 9") {
-            let n = main.read(&mut buf).expect("the command's output");
+            let n = main.read(&mut buf).unwrap_or(0);
+            assert!(n > 0, "the command ended before it reported: {}", String::from_utf8_lossy(&seen));
             seen.extend(&buf[..n]);
         }
         main.write_all(b"\x03").unwrap();
