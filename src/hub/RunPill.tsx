@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { copyText, type FeedDetail, type Run } from "./api";
 import { ExternalLink } from "./Linkify";
 import {
+  linkHost,
   FEED_STAGES,
   announceChanges,
   childStage,
@@ -61,6 +62,19 @@ function StageRow({ stage }: { stage: Stage }) {
   );
 }
 
+/** A link a program reported, with the host it opens beside the label the
+ * program gave it. One that is not http(s) is shown as text. */
+function FeedLink({ url, label }: { url: string; label: string }) {
+  const host = linkHost(url);
+  if (!host) return <span className="feed-action-label">{label}</span>;
+  return (
+    <span className="feed-link">
+      <ExternalLink url={url} label={label} />
+      <span className="feed-link-host">{host}</span>
+    </span>
+  );
+}
+
 /** A command an action offers, with a button that copies it. The window
  * never runs it. A screen reader hears "Copied" from a status region, since
  * a focused button's changed name is often not read. */
@@ -117,7 +131,7 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
         <ul className="feed-actions">
           {feed.actions.map((a) => (
             <li key={`${a.record}:${a.label}`} className="feed-action">
-              {a.url ? <ExternalLink url={a.url} label={a.label} /> : <span className="feed-action-label">{a.label}</span>}
+              {a.url ? <FeedLink url={a.url} label={a.label} /> : <span className="feed-action-label">{a.label}</span>}
               {a.command && <ActionCommand command={a.command} label={a.label} />}
             </li>
           ))}
@@ -126,7 +140,7 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
       {feed.links.length > 0 && (
         <div className="feed-links">
           {feed.links.map((l) => (
-            <ExternalLink key={`${l.record}:${l.rel}:${l.label}`} url={l.url} label={l.label} />
+            <FeedLink key={`${l.record}:${l.rel}:${l.label}`} url={l.url} label={l.label} />
           ))}
         </div>
       )}

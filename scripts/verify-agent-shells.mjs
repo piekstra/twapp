@@ -337,6 +337,7 @@ try {
     assert.equal(await copy.innerText(), 'Copied');
     assert.deepEqual(await page.evaluate(() => window.__copied), ['shipit approve 11f72f --environment production --reason "release api 2.4.1"']);
     assert.deepEqual(await page.evaluate(() => window.__opened), []);
+    assert.equal(await row.locator('.feed-link-host').first().innerText(), 'ci.example.com');
     await row.getByRole('link', { name: 'Deploy workflow run' }).click();
     assert.deepEqual(await page.evaluate(() => window.__opened), ['https://ci.example.com/runs/9123']);
     const lost = card.locator('.run-row', { hasText: 'release jobs' });
