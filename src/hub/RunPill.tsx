@@ -23,6 +23,7 @@ import {
   workRuns,
   type Stage,
 } from "./runs";
+import { commandLabel } from "./commandLabel";
 
 /** Re-renders every `every` ms while `on`, for times that count up. */
 function useTick(on: boolean, every: number) {
@@ -142,8 +143,8 @@ function FeedView({ feed, program }: { feed: FeedDetail; program: boolean }) {
 export function RunRow({ run, outputs, now, detail = false }: { run: Run; outputs?: Record<string, string>; now: number; detail?: boolean }) {
   const words = lastWords(run, outputs);
   const label = runLabel(run, now);
-  // The command is shown too when the label is not the command itself.
-  const named = !!run.description || !run.command.startsWith(label);
+  // The command is shown too when the label was not taken from it.
+  const named = label !== commandLabel(run.command);
   const kind =
     run.kind === "monitor" ? "monitor" : run.kind === "program" ? "shell tab" : run.kind === "feed" ? "status feed" : run.background ? "background" : null;
   // A program says how far it is or what it waits on; show that while it runs.
@@ -151,7 +152,7 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
   return (
     <li className={`run-row tone-${tone(run, now)}`}>
       <span className="run-dot" aria-hidden="true" />
-      <span className="run-label" title={label}>
+      <span className="run-label" title={named ? label : run.command}>
         {label}
       </span>
       <span className="run-meta">
