@@ -3,7 +3,7 @@
 // Running section in the session panel, and the count on each session's row,
 // in both themes at three sidebar widths, plus the stages, actions and links
 // of programs that report in a status feed. Native commands use synthetic
-// session data; times are set relative to now.
+// session data; the clock is fixed.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,9 @@ const base = JSON.parse(await fs.readFile(new URL('./fixtures/suspend-wake.json'
 const dir = process.env.TWAPP_ARTIFACT_DIR || await fs.mkdtemp(path.join(os.tmpdir(), 'twapp-agent-shells-'));
 await fs.mkdir(dir, { recursive: true });
 
-const ago = (secs) => new Date(Date.now() - secs * 1000).toISOString();
+// A fixed clock, so times of day render the same on every run.
+const NOW = Date.parse('2030-01-02T09:30:00Z');
+const ago = (secs) => new Date(NOW - secs * 1000).toISOString();
 const run = (over) => ({
   id: 'toolu', task_id: null, kind: 'shell', description: null, command: 'true', background: false,
   started_at: ago(60), ended_at: null, state: 'running', exit_code: null, output_path: null, last_event: null, ...over,
@@ -75,7 +77,8 @@ async function overflowing(page, selector) {
 }
 
 async function open(browser, theme, width, snapshot, runsOpen = true) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: theme, locale: 'en-US', timezoneId: 'UTC' });
+  await page.clock.setFixedTime(NOW);
   await page.route('https://api.github.com/**', (r) => r.abort());
   await page.addInitScript(({ theme, width, snapshot, outputs, runsOpen }) => {
     if (runsOpen && localStorage.getItem('twapp-runs-open') === null) localStorage.setItem('twapp-runs-open', '1');
@@ -161,24 +164,28 @@ try {
 
     // Collapsed: the newest running command leads, the rest are counted.
     assert.equal(await pill.locator('.run-pill-label').innerText(), 'Run the Rust tests');
-    assert.equal(await pill.locator('.run-pill-more').innerText(), '+3');
+    assert.equal(await pill.locator('.run-pill-more').innerText(), '+2');
     assert.ok(await pill.locator('.run-pill-bar.moving').count(), 'a running lead moves the bar');
     // A screen reader hears the state and what the count means.
-    await page.getByRole('button', { name: /^Run the Rust tests, running now, 3 more, \d+s$/ }).waitFor();
+    await page.getByRole('button', { name: /^Run the Rust tests, running now, 2 more, \d+s$/ }).waitFor();
 
     // Each session's row counts what its agent runs now.
     const chip = (name) => page.locator('.rail-row', { hasText: name }).locator('.rail-runs').textContent();
-    assert.equal(await chip('Alpha research'), '3 running');
+    assert.equal(await chip('Alpha research'), '2 running');
+    assert.equal(await page.locator('.rail-row', { hasText: 'Alpha research' }).locator('.rail-watching').textContent(), '1 watching');
+    assert.equal(await page.locator('.rail-row', { hasText: 'Beta' }).locator('.rail-watching').count(), 0);
     assert.equal(await chip('Beta'), '1 running');
 
     // The panel lists every run, running first, with what each last said.
     const card = page.locator('.runs-card');
     await card.waitFor();
-    assert.equal(await card.locator('.runs-count').innerText(), '3 running');
+    assert.equal(await card.locator('.runs-count').innerText(), '2 running, 1 watching');
+    assert.equal(await card.locator('.watchers-names').innerText(), 'Watching 1: apply');
+    await card.locator('.watchers-head').click();
     assert.deepEqual(await card.locator('.run-label').allInnerTexts(), [
-      'Run the Rust tests', 'Watch the apply',
+      'Run the Rust tests',
       'Watch the production release of the accounts service until it serves and its error check is clean',
-      'Wait for CI on PR 995', 'Build the release bundle',
+      'Wait for CI on PR 995', 'Build the release bundle', 'Watch the apply',
     ]);
     await page.waitForFunction(() => document.querySelector('.runs-card')?.textContent.includes('Waiting for the version to serve'));
     assert.ok((await card.innerText()).includes('exit 1'), 'a failed run shows its exit code');
@@ -218,6 +225,41 @@ try {
     await pill.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.closest('.hub-terminal-host'));
     results.push(`${theme} ${width}: ok`);
+    await page.close();
+  }
+
+  // Only watchers: a small eye with their number, which opens into them; the
+  // panel folds them into one line, and one that ends well leaves quietly.
+  const watching = [
+    run({ id: 'toolu_comments', background: true, started_at: ago(3900), description: 'Wait for the next social media comment', command: 'python3 -I tools/community/social.py next' }),
+    run({ id: 'toolu_prs', background: true, started_at: ago(3 * 86400), description: 'Watch for pull requests that need a review', command: 'bash watch-prs.sh' }),
+  ];
+  for (const theme of ['light', 'dark']) for (const width of [260, 340, 480]) {
+    const page = await open(browser, theme, width, snapshotWith(watching, [busy[0], watching[0]]));
+    const pill = page.locator('.run-pill');
+    await page.getByRole('button', { name: '2 watching', exact: true }).waitFor();
+    const box = await pill.boundingBox();
+    assert.ok(box.width < 50 && box.height < 26, `the eye stays small: ${box.width} by ${box.height}`);
+    const card = page.locator('.runs-card');
+    assert.equal(await card.locator('.runs-count').innerText(), '2 watching');
+    assert.equal(await card.locator('.watchers-names').innerText(), 'Watching 2: social media comment, pull requests that need a review');
+    assert.equal(await card.locator('.run-row').count(), 0);
+    await page.screenshot({ path: path.join(dir, `watching-${theme}-${width}.png`) });
+    await card.locator('.watchers-head').click();
+    await pill.locator('.run-pill-head').click();
+    await pill.locator('.run-row').first().waitFor();
+    const times = await pill.locator('.run-meta').allInnerTexts();
+    assert.deepEqual(times.map((t) => t.replace(/\s/g, ' ')), ['since 8:25 AM', 'since Dec 30, 9:30 AM']);
+    const wide = [...await overflowing(page, '.run-pill'), ...await overflowing(page, '.runs-card'), ...await overflowing(page, '.rail-row')];
+    assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
+    await page.screenshot({ path: path.join(dir, `watching-open-${theme}-${width}.png`) });
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.__endRun('toolu_comments', 'done', 0));
+    await page.getByRole('button', { name: '1 watching', exact: true }).waitFor();
+    assert.equal(await page.locator('[role=status]', { hasText: 'social media comment' }).count(), 0, 'not announced');
+    await page.evaluate(() => window.__endRun('toolu_prs', 'failed', 1));
+    await page.waitForFunction(() => document.querySelector('.run-pill.tone-error .run-pill-label')?.textContent === 'Watch for pull requests that need a review');
+    results.push(`watching ${theme} ${width}: ok`);
     await page.close();
   }
 

@@ -2377,6 +2377,13 @@ kbd {
   background: color-mix(in srgb, var(--state-working) 12%, transparent);
 }
 
+.rail-watching {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
 .rail-runs-ring circle {
   stroke: color-mix(in srgb, var(--state-working) 30%, transparent);
 }
@@ -2738,12 +2745,14 @@ kbd {
 }
 
 .run-pill-head:focus-visible,
+.watchers-head:focus-visible,
 .runs-head:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   border-radius: 13px;
 }
 
+.watchers-head:focus-visible,
 .runs-head:focus-visible {
   border-radius: var(--radius-s);
 }
@@ -2821,6 +2830,65 @@ kbd {
   overflow-y: auto;
   padding: 2px 12px 4px;
   border-top: 1px solid var(--line);
+}
+
+/* Only watchers: a small eye that covers as little of the terminal as it can. */
+.run-pill.watching:not(.open) {
+  box-shadow: none;
+  border-color: var(--line);
+}
+
+.run-pill.watching .run-pill-head {
+  gap: 4px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-pill.watching:not(.open) .run-pill-head {
+  padding: 3px 8px;
+}
+
+.run-pill.watching .run-pill-head:hover {
+  color: var(--text-1);
+}
+
+.watchers {
+  margin-top: 4px;
+}
+
+.watchers.after-runs {
+  border-top: 1px solid var(--line);
+}
+
+.watchers-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.watchers-head:hover {
+  color: var(--text-1);
+}
+
+.watchers-head .eye-icon {
+  flex-shrink: 0;
+}
+
+.watchers-names {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes run-sweep {

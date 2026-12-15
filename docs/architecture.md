@@ -1109,7 +1109,7 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   pill sits over the main tab's top-right corner, where harness interfaces
   rarely draw (`hub/RunPill.tsx`, `hub/runs.ts`). It names the run that
   matters most (one waiting on the user, else the newest running one, else
-  a fresh failure, else the latest to end), counts the others, and shows the
+  a fresh failure, else the latest to end; never a watcher, below), counts the others, and shows the
   time it has run, or what a waiting lead waits on; a thin line under it
   moves while that run works and takes the run's color once it ends or
   waits. A screen reader hears a run that ends or starts waiting, once. A click opens it in place into every run it
@@ -1130,6 +1130,18 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   `hub_run_outputs` reads the files of the runs the status engine listed
   (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every
   3 seconds while one of them runs.
+- **Watchers.** A command that only waits for something to happen may run
+  for days, so it is not shown as work. `isWatcher` (`hub/runs.ts`) takes a
+  monitor, a known waiting command (`twapp decision wait`, `twapp blocker
+  wait`, `slck watch wait`), and a background command whose description
+  starts with "Wait for" or "Watch" and names no end ("until"). One that
+  reports progress or waits on the user is work, and how long a run has run
+  says nothing. Watchers neither lead the pill nor count in it: with nothing
+  else to show, the pill is a small eye with their number, which opens into
+  them. The Running section folds them into one line under the work, a
+  session's row shows a faint eye beside the count of its work, and their
+  time reads as since when. One that ends well or is stopped clears without
+  a word; one that fails shows as any failure does.
 - **Images from the latest turn.** Under the main tab, a strip shows the
   pictures a Claude session's agent showed in its latest turn that showed
   any (`status::images`): each `tool_result` image block in the session's

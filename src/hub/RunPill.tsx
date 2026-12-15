@@ -10,11 +10,17 @@ import {
   feedProgram,
   feedStages,
   isRunning,
+  isWatcher,
   lastWords,
   pillRuns,
   runLabel,
   runSpan,
   runStateLabel,
+  runsCount,
+  sinceClock,
+  watchedLabel,
+  watchers,
+  workRuns,
   type Stage,
 } from "./runs";
 
@@ -28,9 +34,20 @@ function useTick(on: boolean, every: number) {
   }, [on, every]);
 }
 
+/** Marks what only watches. */
+export function EyeIcon() {
+  return (
+    <svg className="eye-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round" aria-hidden="true">
+      <path d="M.9 6S2.7 2.6 6 2.6 11.1 6 11.1 6 9.3 9.4 6 9.4.9 6 .9 6z" />
+      <circle cx="6" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function tone(run: Run): string {
   switch (run.state) {
     case "running":
+      if (isWatcher(run)) return "quiet";
       return run.waiting ? "waiting" : "working";
     case "failed":
       return "error";
@@ -145,7 +162,7 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
         {runLabel(run)}
       </span>
       <span className="run-meta">
-        {isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
+        {isRunning(run) && isWatcher(run) ? sinceClock(run, now) : isRunning(run) && !told ? runSpan(run, now) : `${runStateLabel(run)} · ${runSpan(run, now)}`}
       </span>
       {(kind || run.description) && (
         <span className="run-detail">
@@ -170,7 +187,8 @@ export function RunRow({ run, outputs, now, detail = false }: { run: Run; output
 /**
  * The status pill over the terminal's top-right corner: a capsule naming the
  * run that matters most, which opens in place into every run the pill holds.
- * It shows while a run is going or ended in the last few minutes.
+ * It shows while a run is going or ended in the last few minutes. With only
+ * watchers running it is a small eye and their number.
  */
 export default function RunPill({
   runs,
@@ -186,8 +204,9 @@ export default function RunPill({
   const ref = useRef<HTMLDivElement>(null);
   const now = Date.now();
   const shown = pillRuns(runs, now);
+  const watching = watchers(runs);
   const running = shown.some(isRunning);
-  // Seconds while something runs; otherwise often enough to drop ended runs.
+  // Seconds while something works; otherwise often enough to drop ended runs.
   useTick(shown.length > 0, running ? 1000 : 15000);
 
   // A run that ends, or starts waiting on the user, is said once to a
@@ -195,8 +214,10 @@ export default function RunPill({
   const [said, setSaid] = useState("");
   const states = useRef(new Map<string, string>());
   useEffect(() => {
-    const { said: changed, next } = announceChanges(states.current, runs ?? []);
+    const { said, next } = announceChanges(states.current, runs ?? []);
     states.current = next;
+    // A watcher that ended well is not news: the agent took it up.
+    const changed = workRuns(said);
     if (changed.length > 0) setSaid(changed.map((r) => `${runLabel(r)}: ${runStateLabel(r)}`).join(". "));
   }, [runs]);
   // Cleared once said, so nothing repeats it later.
@@ -217,7 +238,7 @@ export default function RunPill({
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
-  const empty = shown.length === 0;
+  const empty = shown.length === 0 && watching.length === 0;
   useEffect(() => {
     if (!empty) return;
     setOpen(false);
@@ -241,7 +262,8 @@ export default function RunPill({
     </span>
   );
   if (empty) return status;
-  const lead = shown[0];
+  const lead: Run | undefined = shown[0];
+  const watchingWords = `${watching.length} watching`;
   const others = shown.length - 1;
   const runningCount = shown.filter(isRunning).length;
   return (
@@ -249,7 +271,7 @@ export default function RunPill({
       {status}
       <div
         ref={ref}
-        className={`run-pill tone-${tone(lead)}${open ? " open" : ""}`}
+        className={`run-pill ${lead ? `tone-${tone(lead)}` : "tone-quiet watching"}${open ? " open" : ""}`}
         onFocus={() => (focused.current = true)}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) focused.current = false;
@@ -266,18 +288,27 @@ export default function RunPill({
           className="run-pill-head"
           onClick={() => (open ? close() : setOpen(true))}
           aria-expanded={open}
-          aria-label={[runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ")}
-          title={runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now"}
+          aria-label={lead ? [runLabel(lead), runStateLabel(lead), others > 0 && `${others} more`, runSpan(lead, now)].filter(Boolean).join(", ") : watchingWords}
+          title={lead ? (runningCount > 0 ? `${runningCount} command${runningCount === 1 ? "" : "s"} running` : "Commands that ended just now") : `Watching: ${watching.map(watchedLabel).join(", ")}`}
         >
-          <span className="run-dot" aria-hidden="true" />
-          <span className="run-pill-label">{runLabel(lead)}</span>
-          {others > 0 && <span className="run-pill-more">+{others}</span>}
-          <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? runSpan(lead, now) : runStateLabel(lead)}</span>
+          {lead ? (
+            <>
+              <span className="run-dot" aria-hidden="true" />
+              <span className="run-pill-label">{runLabel(lead)}</span>
+              {others > 0 && <span className="run-pill-more">+{others}</span>}
+              <span className="run-pill-time">{isRunning(lead) && !lead.waiting ? runSpan(lead, now) : runStateLabel(lead)}</span>
+            </>
+          ) : (
+            <>
+              <EyeIcon />
+              <span>{open ? "Watching" : watching.length}</span>
+            </>
+          )}
         </button>
-        <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />
+        {lead && <div className={`run-pill-bar${isRunning(lead) && !lead.waiting ? " moving" : ""}`} aria-hidden="true" />}
         {open && (
           <ul className="run-list run-pill-card">
-            {shown.map((r) => (
+            {[...shown, ...watching].map((r) => (
               <RunRow key={r.id} run={r} outputs={outputs} now={now} />
             ))}
           </ul>
@@ -288,7 +319,8 @@ export default function RunPill({
 }
 
 /** The Running section of the session panel: every run the session lists,
- * running ones first, then those that ended in the last half hour. */
+ * running ones first, then those that ended in the last half hour, then the
+ * watchers folded into one line. */
 export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
   // Folded until opened, and then kept as the user left it: the pill names the
   // command that matters most, and For you lists what waits on the user.
@@ -308,10 +340,11 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
       // Not kept past this visit.
     }
   };
-  const list = runs ?? [];
-  const running = list.filter(isRunning).length;
-  useTick(running > 0 && open, 1000);
-  if (list.length === 0) return null;
+  const [watchersOpen, setWatchersOpen] = useState(false);
+  const list = workRuns(runs);
+  const watching = watchers(runs);
+  useTick(list.some(isRunning) && open, 1000);
+  if (list.length === 0 && watching.length === 0) return null;
   const now = Date.now();
   return (
     <section className={`runs-card${open ? "" : " collapsed"}`}>
@@ -320,14 +353,32 @@ export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; output
           <path d="M3.5 2l3 3-3 3" />
         </svg>
         <span className="eyebrow">Running</span>
-        <span className="runs-count">{running > 0 ? `${running} running` : `${list.length} ended lately`}</span>
+        <span className="runs-count">{runsCount(runs)}</span>
       </button>
-      {open && (
+      {open && list.length > 0 && (
         <ul className="run-list">
           {list.map((r) => (
             <RunRow key={r.id} run={r} outputs={outputs} now={now} detail />
           ))}
         </ul>
+      )}
+      {open && watching.length > 0 && (
+        <div className={`watchers${list.length > 0 ? " after-runs" : ""}`}>
+          <button className="watchers-head" onClick={() => setWatchersOpen(!watchersOpen)} aria-expanded={watchersOpen}>
+            <EyeIcon />
+            <span className="watchers-names" title={watching.map(runLabel).join("\n")}>
+              Watching {watching.length}
+              {!watchersOpen && `: ${watching.map(watchedLabel).join(", ")}`}
+            </span>
+          </button>
+          {watchersOpen && (
+            <ul className="run-list">
+              {watching.map((r) => (
+                <RunRow key={r.id} run={r} outputs={outputs} now={now} />
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </section>
   );
