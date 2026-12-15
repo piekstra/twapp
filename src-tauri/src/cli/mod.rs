@@ -377,7 +377,7 @@ pub enum Commands {
     /// session's message address once it takes messages. Types nothing into
     /// the session. With --last-active, every session a restart of the Mac
     /// stopped instead
-    #[command(after_help = "Examples:\n  twapp wake --dir ~/work/ABC-12 --background   Resume it without switching to it, and print its address\n  twapp wake --timeout 0                         Start it and return without waiting\n  twapp wake --last-active                       Wake every session the last restart stopped\n  twapp wake --last-active --dry-run             List them and how far waking them is\n\nWith --last-active --dry-run, exit 1 means a session did not start and 2 that some are not awake yet.\n\nSend the woken session its instructions as a message, not as typed input.")]
+    #[command(after_help = "Examples:\n  twapp wake --dir ~/work/ABC-12 --background   Resume it without switching to it, and print its address\n  twapp wake --timeout 0                         Start it and return without waiting\n  twapp wake --last-active                       Wake every session the last restart stopped\n  twapp wake --last-active --dry-run             List them and how far waking them is\n\n--last-active asks the window to wake them and returns at once, listing them as they stand then; check with --dry-run, whose exit 1 means a session did not start and 2 that some are not awake yet.\n\nSend the woken session its instructions as a message, not as typed input.")]
     Wake {
         /// Wake every session whose agent a restart of the Mac stopped, a few
         /// at a time, in the background
@@ -386,7 +386,8 @@ pub enum Commands {
         /// With --last-active: list them, and how far waking them is, only
         #[arg(long, requires = "last_active")]
         dry_run: bool,
-        /// With --last-active: print them as JSON
+        /// With --last-active: print them as JSON, {"restart": null} when no
+        /// restart stopped any
         #[arg(long, requires = "last_active")]
         json: bool,
         /// Target session directory (default: current directory)

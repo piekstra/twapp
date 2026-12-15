@@ -340,6 +340,56 @@ pub fn label(description: Option<&str>, command: &str) -> String {
     )
 }
 
+/// What `--json` prints, apart from the file's own shape so that one can
+/// change without the other.
+#[derive(Serialize)]
+struct Report {
+    restart: Option<ReportRestart>,
+}
+
+#[derive(Serialize)]
+struct ReportRestart {
+    found_at: String,
+    booted_at: Option<String>,
+    started: bool,
+    settled: bool,
+    sessions: Vec<ReportSession>,
+}
+
+#[derive(Serialize)]
+struct ReportSession {
+    directory: String,
+    name: String,
+    /// `waiting`, `starting`, `woken`, `told` or `failed`.
+    outcome: Outcome,
+    error: Option<String>,
+    mid_turn: bool,
+    background: Vec<String>,
+}
+
+impl From<&Restart> for ReportRestart {
+    fn from(r: &Restart) -> Self {
+        Self {
+            found_at: r.found_at.clone(),
+            booted_at: r.booted_at.clone(),
+            started: r.started,
+            settled: r.settled(),
+            sessions: r
+                .sessions
+                .iter()
+                .map(|s| ReportSession {
+                    directory: s.key.clone(),
+                    name: s.agent.name.clone(),
+                    outcome: s.outcome,
+                    error: s.error.clone(),
+                    mid_turn: s.agent.mid_turn,
+                    background: s.agent.background.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// `twapp wake --last-active`. With `dry_run` it exits 1 when a session did
 /// not start and 2 while some are not awake yet.
 pub fn run_command(dry_run: bool, json: bool) -> i32 {
@@ -370,7 +420,7 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
         _ => 0,
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&record.restart).map_err(|e| e.to_string())?);
+        println!("{}", serde_json::to_string_pretty(&Report { restart: record.restart.as_ref().map(Into::into) }).map_err(|e| e.to_string())?);
         return Ok(code);
     }
     let Some(restart) = record.restart else {
@@ -523,6 +573,17 @@ mod tests {
         assert_eq!(boot_time("nonsense"), None);
         assert_eq!(label(Some("Watch the PRs"), "cd /w &&\n  ./watch.sh"), "Watch the PRs (`cd /w && ./watch.sh`)");
         assert_eq!(label(None, "make"), "`make`");
+    }
+
+    #[test]
+    fn the_report_is_an_object_with_or_without_a_restart() {
+        let none = serde_json::to_value(Report { restart: None }).unwrap();
+        assert_eq!(none, serde_json::json!({"restart": null}));
+        let mut record = running();
+        record.on_host(&second_boot(), Some(20), chrono::Utc::now());
+        let report = serde_json::to_value(Report { restart: record.restart.as_ref().map(Into::into) }).unwrap();
+        assert_eq!((&report["restart"]["settled"], &report["restart"]["sessions"][0]["outcome"]), (&serde_json::json!(false), &serde_json::json!("waiting")));
+        assert_eq!(report["restart"]["sessions"][0]["directory"], "/w/watching");
     }
 
     #[test]
