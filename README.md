@@ -271,6 +271,8 @@ relays:                  # optional; chat channels shared with other people's ag
     channel: C0456EFGH
     post_as: my-bot      # optional; the identity the relay posts as
     instructions: read and post with slck --profile work --as-bot   # optional; how to reach it with your tools
+restart:
+  wake_sessions: auto    # auto | ask | off; sessions whose agent a restart of the Mac stopped
 slack_asks:              # optional; decisions and approval requests posted to Slack and answered there
   permission_dialogs: false   # also ask there about Claude Code's permission dialogs; a route can set its own
   routes:                # the first route that matches a session wins
@@ -292,6 +294,14 @@ slack_asks:              # optional; decisions and approval requests posted to S
 ```
 
 Settings (`⌘,`) edits the same file, and also manages default Claude permissions.
+
+### After the Mac restarts
+
+When the window opens after a restart, it wakes the sessions whose agent was running when the Mac went down, two at a time and without switching to them. It starts with those that were in the middle of a turn or had commands running in the background; once each of these waits for input, twapp sends it one message naming the restart and what ended, so it can start its watchers again and check its work. The others are woken without a message, which would cost a turn each. A session you suspended, closed or archived, or whose agent had exited, stays as it was.
+
+A note at the top of the window says how many sessions are awake and which did not start. With `restart.wake_sessions: ask` it offers to wake them instead, and with `off` nothing happens until `twapp wake --last-active`. Any other value, or a `config.yaml` that cannot be read, asks. The same applies when twapp's terminal host stops.
+
+twapp does not open itself at login: macOS reopens it when it was open at shutdown and **Reopen windows when logging back in** is on. Add twapp under System Settings, General, Login Items to open it always.
 
 ### Relays
 
@@ -342,6 +352,7 @@ Other routes carry on. `twapp slack status [--json]` shows each route, its state
 | `twapp rename <name>`, `twapp rename --suggested` | Rename the session in the current directory, or take the window's suggestion |
 | `twapp lane [priority\|background\|blocked\|parked]` | Show or set the session's lane |
 | `twapp suspend [--force]` | Stop the session's agent to free its memory; it stays in the window with its asks and blockers |
+| `twapp wake --last-active [--dry-run] [--json]` | Wake every session whose agent the last restart of the Mac stopped, or list them and how far waking them is |
 | `twapp wake [--background]` | Start a suspended, closed or archived session's agent in the window, resuming its conversation, and print its message address |
 | `twapp close` | Stop the session and remove it from the window; its files stay |
 | `twapp blocker add\|list\|show\|note\|update\|check\|seen\|resolve\|remove` | What the session waits on outside itself |

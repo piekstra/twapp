@@ -233,6 +233,8 @@ pub struct HubSnapshot {
     pub host_error: Option<String>,
     /// Quick tasks archived once done, newest first.
     pub completed: Vec<CompletedTask>,
+    /// The last restart that stopped agents, until the user closes the note.
+    pub restart: Option<super::last_active::RestartView>,
 }
 
 #[derive(Serialize, Clone)]
@@ -837,6 +839,8 @@ pub struct Hub {
     /// running; kept here so a view that closes mid-measurement loses nothing.
     disk: Mutex<HashMap<String, super::disk::SessionDisk>>,
     disk_running: std::sync::atomic::AtomicBool,
+    /// The agents running now, kept for the next restart.
+    pub(super) last_active: super::last_active::LastActive,
 }
 
 impl Hub {
@@ -868,6 +872,7 @@ impl Hub {
             summarizer,
             disk: Mutex::new(HashMap::new()),
             disk_running: std::sync::atomic::AtomicBool::new(false),
+            last_active: super::last_active::LastActive::open(),
         });
         let _ = HUB.set(Arc::clone(&hub));
 
@@ -900,6 +905,8 @@ impl Hub {
         std::thread::spawn(move || poller.poll_loop());
         let listener = Arc::clone(&hub);
         std::thread::spawn(move || listener.socket_loop());
+        let waker = Arc::clone(&hub);
+        std::thread::spawn(move || super::last_active::wake_loop(waker));
         let checker = Arc::clone(&hub);
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
@@ -1133,12 +1140,14 @@ impl Hub {
     }
 
     pub fn snapshot(&self) -> HubSnapshot {
+        let restart = self.last_active.view();
         let inner = self.inner.lock();
         HubSnapshot {
             sessions: inner.sessions.iter().map(|s| s.view()).collect(),
             selected: inner.selected.clone(),
             host_error: inner.host_error.clone(),
             completed: inner.completed.clone(),
+            restart,
         }
     }
 
@@ -1221,6 +1230,63 @@ impl Hub {
         if changed {
             self.emit_changed();
         }
+    }
+
+    /// The state of a hosted session's agent; `None` when it is not in the
+    /// window.
+    pub(super) fn agent_state(&self, key: &str) -> Option<State> {
+        self.inner.lock().session(key).map(|s| if s.tabs[0].spawning { State::Starting } else { s.status.state })
+    }
+
+    /// Whether a session's harness is up as far as it says: a Claude listens
+    /// for messages from other sessions once its input is ready. Other
+    /// harnesses say nothing, so they count as ready.
+    pub(super) fn harness_ready(&self, key: &str) -> bool {
+        let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
+        let pid = self.inner.lock().session(key).and_then(|s| s.status.harness_pid);
+        provider != AgentProvider::Claude || pid.is_some_and(|pid| crate::cli::who::claude_socket(pid).exists())
+    }
+
+    /// Keep the record of running agents for the next restart, after finding
+    /// those the last one stopped. Returns whether any were.
+    fn record_agents(&self) -> bool {
+        // Until the host is known, the sessions show as stopped whatever the
+        // record says, and taking that in would empty it.
+        if self.daemon_pid.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return false;
+        }
+        let found = self.find_stopped();
+        let sessions: Vec<(String, bool, SessionStatus)> =
+            self.inner.lock().sessions.iter().map(|s| (s.key.clone(), s.main_running(), s.status.clone())).collect();
+        let seen = sessions
+            .into_iter()
+            .map(|(key, running, status)| {
+                let name = || read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
+                let seen = super::last_active::seen(name, running, &status);
+                (key, seen)
+            })
+            .collect();
+        self.last_active.observe(seen);
+        found
+    }
+
+    /// Compare the terminal host with the one the recorded agents ran under.
+    fn find_stopped(&self) -> bool {
+        // A host that does not say which it is says nothing about them.
+        match self.daemon_pid.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => false,
+            pid => self.last_active.on_host(pid),
+        }
+    }
+
+    /// Wake what the last restart stopped, now (`twapp wake --last-active`,
+    /// the note's button). False when there is nothing to wake.
+    pub fn wake_last_active(&self) -> Result<bool, String> {
+        self.ptyd()?;
+        self.find_stopped();
+        let started = self.last_active.start();
+        self.emit_changed();
+        Ok(started)
     }
 
     /// Whether a session's agent waits for input with nothing typed in it, so
@@ -2497,7 +2563,7 @@ impl Hub {
         if newly_waiting {
             self.request_attention();
         }
-        if context_changed {
+        if self.record_agents() || context_changed {
             self.emit_changed();
         }
         if refresh_resources {
@@ -2717,6 +2783,10 @@ impl Hub {
                     None => HubReply::err("the session is not open in the window".to_string()),
                 }
             }
+            Ok(HubRequest::WakeLastActive) => match self.wake_last_active() {
+                Ok(started) => HubReply { changed: Some(started), ..HubReply::ok(None) },
+                Err(e) => HubReply::err(e),
+            },
             Ok(HubRequest::Suspend { key, force }) => {
                 let key = session_key(&key);
                 match self.suspend(&key, force) {
@@ -2949,6 +3019,8 @@ pub enum HubRequest {
     /// Start a session's agent in the window, resuming its conversation, and
     /// with `select` switch to it (`twapp wake`).
     Wake { key: String, select: bool },
+    /// Wake the sessions the last restart stopped (`twapp wake --last-active`).
+    WakeLastActive,
     /// Session files changed on disk (a rename from the CLI); redraw.
     Changed,
     /// Whether a hosted session shows a dialog that waits on the user
@@ -3021,6 +3093,21 @@ pub async fn hub_open(directory: String) -> Result<String, String> {
 #[tauri::command]
 pub fn hub_select(key: String) -> Result<(), String> {
     require_hub()?.select(&key);
+    Ok(())
+}
+
+/// Wake the sessions the last restart stopped.
+#[tauri::command]
+pub async fn hub_restart_wake() -> Result<bool, String> {
+    require_hub()?.wake_last_active()
+}
+
+/// Close the window's note about the last restart.
+#[tauri::command]
+pub fn hub_restart_dismiss() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.last_active.dismiss();
+    hub.emit_changed();
     Ok(())
 }
 

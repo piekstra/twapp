@@ -3335,6 +3335,88 @@ kbd {
   margin: 0;
 }
 
+.restart-note {
+  pointer-events: auto;
+  box-sizing: border-box;
+  max-width: min(620px, calc(100vw - 32px));
+  padding: 7px 10px 7px 14px;
+  border-radius: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-2);
+  font: 500 12px var(--font-ui);
+  color: var(--text-1);
+}
+
+.restart-note.error {
+  border-color: var(--state-error);
+}
+
+.restart-note-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.restart-note-line .starting-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+}
+
+.restart-note-text {
+  flex: 1;
+  min-width: 0;
+  margin-right: 6px;
+}
+
+.restart-note-error,
+.restart-note-outcome.failed {
+  color: var(--state-error);
+}
+
+.restart-note-list {
+  list-style: none;
+  margin: 8px 0 2px;
+  padding: 6px 4px 0 0;
+  border-top: 1px solid var(--line);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.restart-note-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 0;
+}
+
+.restart-note-session {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.restart-note-session:hover {
+  text-decoration: underline;
+}
+
+.restart-note-outcome {
+  flex: 0 1 auto;
+  max-width: 60%;
+  color: var(--text-2);
+  text-align: right;
+}
+
 .hub-terminal-stack {
   flex: 1;
   min-height: 0;
