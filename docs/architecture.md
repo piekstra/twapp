@@ -143,6 +143,12 @@ blocker update arrived since the user last viewed it. The session
 on screen in the focused window counts as viewed. The rail and the dock badge
 count those sessions.
 
+The dock icon also has a progress bar (`dock_progress` in `gui/hub.rs`) while
+a command running in any session not parked says how far it is, from a status
+feed or OSC 7501. There is one bar for all of them, so it follows the one least
+far along and fills as the last finishes. It is yellow while that one waits on
+the user, and goes when nothing running reports progress.
+
 Signals, in priority order per harness:
 
 - **Claude Code**
