@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shortUrl } from "./Linkify";
+import { linkHost, shortUrl } from "./Linkify";
 
 describe("shortUrl", () => {
   it("keeps the host and the last path segment", () => {
@@ -9,4 +9,13 @@ describe("shortUrl", () => {
     expect(shortUrl("https://example.com")).toBe("example.com");
     expect(shortUrl("not a url")).toBe("not a url");
   });
+});
+
+it("names the host a feed link opens, and refuses anything but http(s)", () => {
+  expect(linkHost("https://ci.example.com/runs/1")).toBe("ci.example.com");
+  expect(linkHost("http://localhost:8080/x")).toBe("localhost:8080");
+  expect(linkHost("https://github.com@evil.example/login")).toBe("evil.example");
+  expect(linkHost("file:///etc/passwd")).toBeNull();
+  expect(linkHost("javascript:alert(1)")).toBeNull();
+  expect(linkHost("not a url")).toBeNull();
 });

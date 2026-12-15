@@ -9,7 +9,7 @@ import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
 import { PLAIN_INPUT } from "../utils/plainInput";
-import { forYou, forYouParts } from "./forYou";
+import { forYou, forYouCount, forYouParts } from "./forYou";
 import { keptOpenBy } from "./quickTask";
 import { RunsSection } from "./RunPill";
 
@@ -263,7 +263,6 @@ export default function SessionPanel({
 
   const isDark = document.documentElement.classList.contains("dark");
   const blockers = session.blockers ?? [];
-  const asks = session.asks ?? [];
   const waiting = forYou([session]);
   const yaks = session.yaks?.yaks ?? [];
   const pulls = session.pulls ?? [];
@@ -666,8 +665,8 @@ export default function SessionPanel({
             <span className="panel-row-value">
               <span className="count">{waiting.total}</span>
               {waiting.waits.length > 0 && <span className="ask-badge">Waiting</span>}
-              {asks.some((a) => a.kind === "approval") && <span className="ask-badge">Approval</span>}
-              {asks.some((a) => a.kind === "decision") && <span className="ask-badge">Decision</span>}
+              {forYouCount(waiting, "approval") > 0 && <span className="ask-badge">Approval</span>}
+              {forYouCount(waiting, "decision") > 0 && <span className="ask-badge">Decision</span>}
               <span className="panel-row-text">{forYouParts(waiting).join(" · ")}</span>
             </span>
             <Chevron open={false} />

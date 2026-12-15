@@ -21,6 +21,7 @@ use crate::cli::session::{read_session, AgentProvider};
 use crate::gui::types::GuiArgs;
 use crate::ptyd::{ClientEvent, PtydClient, SpawnRequest};
 use crate::status::proctree::Resources;
+use crate::status::runs::{Run, RunState};
 use crate::status::{PollContext, SessionProbe, SessionStatus, State, StatusRoots, StatusTracker};
 use crate::summary::{Summarizer, SummarizerConfig, Summary, SummaryRequest};
 
@@ -829,6 +830,8 @@ pub struct Hub {
     /// Signalled when a finished quick task's copy is made.
     copied: parking_lot::Condvar,
     focused: std::sync::atomic::AtomicBool,
+    /// What the dock icon's progress bar shows now.
+    dock: Mutex<Option<DockProgress>>,
     summarizer: Summarizer,
     /// What the last disk measurement found per session, and whether one is
     /// running; kept here so a view that closes mid-measurement loses nothing.
@@ -861,6 +864,7 @@ impl Hub {
             persist_lock: Mutex::new(()),
             copied: parking_lot::Condvar::new(),
             focused: std::sync::atomic::AtomicBool::new(true),
+            dock: Mutex::new(None),
             summarizer,
             disk: Mutex::new(HashMap::new()),
             disk_running: std::sync::atomic::AtomicBool::new(false),
@@ -2583,15 +2587,19 @@ impl Hub {
 
     fn update_badge(&self) {
         use tauri::Manager;
-        let count = self
-            .inner
-            .lock()
-            .sessions
-            .iter()
-            .filter(|s| s.attention())
-            .count();
-        if let Some(window) = self.app.get_webview_window("main") {
-            let _ = window.set_badge_count(if count > 0 { Some(count as i64) } else { None });
+        let (count, progress) = {
+            let inner = self.inner.lock();
+            (
+                inner.sessions.iter().filter(|s| s.attention()).count(),
+                dock_progress(inner.sessions.iter().filter(|s| s.lane.lane != Lane::Parked).flat_map(|s| &s.status.runs)),
+            )
+        };
+        let Some(window) = self.app.get_webview_window("main") else { return };
+        let _ = window.set_badge_count(if count > 0 { Some(count as i64) } else { None });
+        // Set only when it changes: each call redraws the dock icon.
+        let mut shown = self.dock.lock();
+        if *shown != progress && window.set_progress_bar(progress_bar(progress)).is_ok() {
+            *shown = progress;
         }
     }
 
@@ -2868,6 +2876,34 @@ fn agent_env(key: &str, brief: Option<&str>) -> Vec<(String, String)> {
         env.push((crate::cli::BRIEF_VAR.to_string(), brief.to_string()));
     }
     env
+}
+
+/// The dock icon's progress bar: how far, and whether it waits on the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DockProgress {
+    percent: u8,
+    waiting: bool,
+}
+
+/// The dock has one bar for every session, so it follows the running command
+/// that is least far along: it fills as the last of them finishes. Nothing
+/// when no running command says how far it is.
+fn dock_progress<'a>(runs: impl Iterator<Item = &'a Run>) -> Option<DockProgress> {
+    runs.filter(|r| r.state == RunState::Running)
+        .filter_map(|r| r.progress.map(|percent| DockProgress { percent: percent.min(100), waiting: r.waiting.is_some() }))
+        .min_by_key(|p| (p.percent, !p.waiting))
+}
+
+fn progress_bar(progress: Option<DockProgress>) -> tauri::window::ProgressBarState {
+    use tauri::window::ProgressBarStatus;
+    tauri::window::ProgressBarState {
+        status: Some(match progress {
+            None => ProgressBarStatus::None,
+            Some(p) if p.waiting => ProgressBarStatus::Paused,
+            Some(_) => ProgressBarStatus::Normal,
+        }),
+        progress: progress.map(|p| u64::from(p.percent)),
+    }
 }
 
 fn session_env(key: &str) -> Vec<(String, String)> {
@@ -3990,6 +4026,25 @@ mod tests {
         assert_eq!(info.checked_at.as_deref(), Some("2026-01-02T00:00:00Z"));
         let old: PersistedHub = serde_json::from_str(r#"{"order":["/w/a"]}"#).unwrap();
         assert!(old.lanes.is_empty(), "a hub.json from before lanes still loads");
+    }
+
+    #[test]
+    fn the_dock_bar_follows_the_running_command_least_far_along() {
+        let run = |state: &str, progress: Option<u8>, waiting: Option<&str>| -> Run {
+            serde_json::from_value(serde_json::json!({
+                "id": "r", "task_id": null, "kind": "shell", "description": null, "command": "c", "background": true,
+                "started_at": "2099-01-01T00:00:00Z", "ended_at": null, "state": state, "exit_code": null,
+                "output_path": null, "last_event": null, "progress": progress, "waiting": waiting,
+            }))
+            .unwrap()
+        };
+        let of = |runs: &[Run]| dock_progress(runs.iter()).map(|p| (p.percent, p.waiting));
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[run("running", None, Some("permission")), run("done", Some(100), None)]), None, "nothing running says how far it is");
+        assert_eq!(of(&[run("running", Some(80), None), run("running", Some(30), None), run("failed", Some(5), None)]), Some((30, false)));
+        assert_eq!(of(&[run("running", Some(40), None), run("running", Some(40), Some("permission"))]), Some((40, true)), "a tie goes to the one that waits");
+        assert_eq!(of(&[run("running", Some(0), None)]), Some((0, false)), "just started is still progress");
+        assert_eq!(of(&[run("running", Some(255), None)]), Some((100, false)));
     }
 
     #[test]
