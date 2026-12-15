@@ -12,11 +12,64 @@ export function isRunning(run: Run): boolean {
   return run.state === "running";
 }
 
+/** Commands that only wait for something to happen. */
+const WAITING_COMMAND = /^(?:cd [^&;\n]+(?:&&|;)\s*)?(?:twapp (?:decision|action|blocker) wait|slck (?:--profile \S+ )?watch (?:wait|listen))\b/;
+const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
+
+/**
+ * Whether a run waits for something to happen rather than working towards an
+ * end: a monitor, a known waiting command, or a background command whose
+ * description says so and names no end ("until"). A run that reports progress, or waits on the user, is
+ * work whatever it is called. How long it has run says nothing: a build may
+ * be long too.
+ */
+export function isWatcher(run: Run): boolean {
+  if (run.waiting || run.progress != null || run.feed) return false;
+  if (run.kind === "monitor") return true;
+  return run.kind === "shell" && run.background && (WAITING_COMMAND.test(run.command) || WAITING_WORDS.test(run.description ?? ""));
+}
+
+/** The watchers running now. */
+export function watchers(runs: Run[] | undefined): Run[] {
+  return (runs ?? []).filter((r) => isRunning(r) && isWatcher(r));
+}
+
+/** The runs shown as work: all but watchers, and a watcher that failed. One
+ * that ended otherwise clears quietly: what it waited for came, and the
+ * agent took it up. */
+export function workRuns(runs: Run[] | undefined): Run[] {
+  return (runs ?? []).filter((r) => r.state === "failed" || !isWatcher(r));
+}
+
+/** What a watcher waits for: its label without "Wait for the next". */
+export function watchedLabel(run: Run): string {
+  return runLabel(run).replace(/^(?:wait(?:ing)? for|watch(?:ing)?(?: for)?)\s+(?:the (?:next )?)?/i, "") || runLabel(run);
+}
+
+/** "since 7:35 AM", with the day when that was not today; "watching" when
+ * its start is not known. */
+export function sinceClock(run: Run, now: number): string {
+  const at = new Date(run.started_at);
+  if (Number.isNaN(at.getTime())) return "watching";
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (at.toDateString() === new Date(now).toDateString()) return `since ${time}`;
+  return `since ${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+/** "3 running", "3 running, 2 watching", or "1 ended lately". */
+export function runsCount(runs: Run[] | undefined): string {
+  const work = workRuns(runs);
+  const running = work.filter(isRunning).length;
+  const watching = watchers(runs).length;
+  const parts = [running > 0 && `${running} running`, watching > 0 && `${watching} watching`].filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : `${work.length} ended lately`;
+}
+
 /** The runs the status pill shows, the one it leads with first: running ones
  * (those waiting on the user first) newest first, then those that ended in
- * the last few minutes, failures first. */
+ * the last few minutes, failures first. Watchers are not among them. */
 export function pillRuns(runs: Run[] | undefined, now: number): Run[] {
-  const list = runs ?? [];
+  const list = workRuns(runs);
   const running = list
     .filter(isRunning)
     .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.started_at.localeCompare(a.started_at));

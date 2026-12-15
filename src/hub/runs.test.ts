@@ -7,12 +7,18 @@ import {
   feedConditionLabel,
   feedProgram,
   feedStages,
+  isWatcher,
   lastWords,
   pillRuns,
   runLabel,
   runSpan,
   runStateLabel,
+  runsCount,
+  sinceClock,
   spanLabel,
+  watchedLabel,
+  watchers,
+  workRuns,
 } from "./runs";
 
 const now = Date.parse("2099-01-01T09:20:00Z");
@@ -174,4 +180,57 @@ it("names a feed run listed on its own and says how it ended", () => {
   expect(runLabel(own)).toBe("release api");
   expect(runStateLabel(own)).toBe("exit 3");
   expect(runStateLabel(run({ kind: "feed", waiting: "permission" }))).toBe("waits on your approval");
+});
+
+const watcher = (over: Partial<Run>) => run({ background: true, description: "Wait for the next comment", command: "python3 comments.py next", ...over });
+
+it("tells a watcher from work by what it is, not by its age", () => {
+  for (const yes of [
+    watcher({}),
+    watcher({ description: "Watch for pull requests that need a review" }),
+    watcher({ description: null, command: "twapp decision wait 80c65472" }),
+    watcher({ description: "The answer", command: "cd /work/a && twapp blocker wait 1a2b --every 5" }),
+    watcher({ description: null, command: "slck --profile dev watch wait C0TEST/1.2" }),
+    run({ kind: "monitor", background: true, description: "Apply events" }),
+  ]) expect(isWatcher(yes), yes.description ?? yes.command).toBe(true);
+  for (const no of [
+    watcher({ background: false }),
+    watcher({ description: "Build the release", started_at: "2098-12-01T09:00:00Z" }),
+    watcher({ description: "Review PR 46 once CI passes" }),
+    watcher({ description: "Rebuild the watch window", command: "echo twapp decision wait" }),
+    watcher({ description: "Watchdog tests" }),
+    watcher({ description: "Watch the release until it serves" }),
+    watcher({ waiting: "permission" }),
+    watcher({ progress: 40 }),
+    run({ kind: "program", description: "Watch the build" }),
+  ]) expect(isWatcher(no), no.description ?? no.command).toBe(false);
+});
+
+it("keeps watchers out of the work, except one that failed", () => {
+  const runs = [
+    run({ id: "tests" }),
+    watcher({ id: "watching", started_at: "2099-01-01T09:19:00Z" }),
+    watcher({ id: "got-it", state: "done", ended_at: "2099-01-01T09:19:30Z" }),
+    watcher({ id: "killed", state: "stopped", ended_at: "2099-01-01T09:19:30Z" }),
+    watcher({ id: "broke", state: "failed", exit_code: 1, ended_at: "2099-01-01T09:19:30Z" }),
+  ];
+  expect(pillRuns(runs, now).map((r) => r.id)).toEqual(["tests", "broke"]);
+  expect(workRuns(runs).map((r) => r.id)).toEqual(["tests", "broke"]);
+  expect(watchers(runs).map((r) => r.id)).toEqual(["watching"]);
+  expect(runsCount(runs)).toBe("1 running, 1 watching");
+  expect(runsCount(runs.slice(1, 4))).toBe("1 watching");
+  expect(runsCount([runs[4]])).toBe("1 ended lately");
+});
+
+it("names what a watcher waits for and since when", () => {
+  expect(watchedLabel(watcher({}))).toBe("comment");
+  expect(watchedLabel(watcher({ description: "Watch for pull requests that need a review" }))).toBe("pull requests that need a review");
+  expect(watchedLabel(watcher({ description: "Watch the apply" }))).toBe("apply");
+  expect(watchedLabel(watcher({ description: "Watch" }))).toBe("Watch");
+  const at = new Date(2099, 0, 5, 7, 35);
+  expect(sinceClock(watcher({ started_at: "" }), now)).toBe("watching");
+  const started = watcher({ started_at: at.toISOString() });
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  expect(sinceClock(started, at.getTime() + 3_600_000)).toBe(`since ${time}`);
+  expect(sinceClock(started, at.getTime() + 3 * 86_400_000)).toMatch(/^since .*5.*, /);
 });

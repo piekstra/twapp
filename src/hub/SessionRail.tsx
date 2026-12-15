@@ -5,6 +5,8 @@ import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedT
 import CompletedTasks, { QuickMark } from "./CompletedTasks";
 import { forYou, forYouPressing, forYouSummary } from "./forYou";
 import { keptOpenBy } from "./quickTask";
+import EyeIcon from "./EyeIcon";
+import { isRunning, runLabel, watchedLabel, watchers, workRuns } from "./runs";
 
 export function StateDot({ session }: { session: SessionView }) {
   const state = session.status.state;
@@ -17,20 +19,30 @@ export function StateDot({ session }: { session: SessionView }) {
   );
 }
 
-/** A turning ring and the number of commands the session's agent runs now. */
+/** A turning ring and the number of commands the session's agent works on
+ * now, and a faint eye while others only watch for something. */
 export function RunsChip({ session }: { session: SessionView }) {
-  const running = (session.status.runs ?? []).filter((r) => r.state === "running");
-  if (running.length === 0) return null;
-  const names = running.map((r) => r.description || r.command.split("\n")[0]).join(", ");
+  const running = workRuns(session.status.runs).filter(isRunning);
+  const watching = watchers(session.status.runs);
   return (
-    <span className="rail-runs" title={`Running: ${names}`}>
-      <svg className="rail-runs-ring" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-        <circle cx="5" cy="5" r="3.75" fill="none" strokeWidth="1.5" />
-        <path d="M5 1.25a3.75 3.75 0 0 1 3.75 3.75" fill="none" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-      {running.length}
-      <span className="sr-only"> running</span>
-    </span>
+    <>
+      {running.length > 0 && (
+        <span className="rail-runs" title={`Running: ${running.map(runLabel).join(", ")}`}>
+          <svg className="rail-runs-ring" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <circle cx="5" cy="5" r="3.75" fill="none" strokeWidth="1.5" />
+            <path d="M5 1.25a3.75 3.75 0 0 1 3.75 3.75" fill="none" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          {running.length}
+          <span className="sr-only"> running</span>
+        </span>
+      )}
+      {watching.length > 0 && (
+        <span className="rail-watching" title={`Watching: ${watching.map(watchedLabel).join(", ")}`}>
+          <EyeIcon />
+          <span className="sr-only">{watching.length} watching</span>
+        </span>
+      )}
+    </>
   );
 }
 
