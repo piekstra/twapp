@@ -64,7 +64,7 @@ function StageRow({ stage }: { stage: Stage }) {
 
 /** A link a program reported, with the host it opens beside the label the
  * program gave it. One that is not http(s) is shown as text. */
-function FeedLink({ url, label }: { url: string; label: string }) {
+export function FeedLink({ url, label }: { url: string; label: string }) {
   const host = linkHost(url);
   if (!host) return <span className="feed-action-label">{label}</span>;
   return (

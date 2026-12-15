@@ -3861,6 +3861,7 @@ kbd {
   background: var(--surface-raised);
 }
 
+.ask-row.ask-wait,
 .ask-row.ask-decision,
 .ask-row.ask-approval {
   border-left: 3px solid var(--state-your-turn);

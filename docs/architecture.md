@@ -300,8 +300,9 @@ from the root record; `Run.waiting` and `Run.last_event` from the first
 blocked record (the root first, then the run's others, then the runs it
 started), else the root's message, the latest working record's, or the end's.
 Text from a feed is shown as text, without invisible format characters, and
-clipped to 300 characters; a command or URL is shown as written, since the
-crate refuses one that holds such characters.
+clipped to 300 characters; a command is shown as written, since the crate
+refuses one that holds such characters. A link shows the host its URL opens
+beside its label, and a URL that is not http(s) is plain text, not a link.
 
 The harness process is found by walking the process tree from the PTY's shell.
 The engine re-reads the process tree and status files every two seconds while
@@ -550,6 +551,12 @@ item: the session may be told twice, never not at all.
   start a new session named after it, with the follow-up as its prefilled
   prompt, or, when its own session runs, be pasted into that session as
   "Go ahead with the follow-up you recorded: ..."; either marks it picked up.
+- **Waiting programs.** An action in a session's status feeds (a release's
+  gate and the command that approves it) is also listed under For you, above
+  the recorded items, with the program that asks, why, and its command to copy
+  or open typed into a shell tab (`hub/feedWaits.ts`). It is read from the
+  session's runs and stored nowhere, so it goes when the program moves on, and
+  it is left out when the agent recorded an item with the same command.
 - **Journal.** A day's facts include the items raised or closed that day,
   with decisions' answers, and decisions still open when it ended.
 

@@ -9,6 +9,7 @@ import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
 import { PLAIN_INPUT } from "../utils/plainInput";
+import { feedWaits } from "./feedWaits";
 import { keptOpenBy } from "./quickTask";
 import { RunsSection } from "./RunPill";
 
@@ -53,6 +54,7 @@ interface Props {
 }
 
 const ASK_NOUNS: Record<string, [string, string]> = {
+  wait: ["waiting program", "waiting programs"],
   decision: ["decision", "decisions"],
   approval: ["approval", "approvals"],
   action: ["action", "actions"],
@@ -269,6 +271,7 @@ export default function SessionPanel({
   const isDark = document.documentElement.classList.contains("dark");
   const blockers = session.blockers ?? [];
   const asks = session.asks ?? [];
+  const waits = feedWaits(session);
   const yaks = session.yaks?.yaks ?? [];
   const pulls = session.pulls ?? [];
   const earlierTickets = session.ticket_history?.length ?? 0;
@@ -664,14 +667,15 @@ export default function SessionPanel({
             <Chevron open={false} />
           </button>
         )}
-        {asks.length > 0 && (
-          <button className="panel-row" onClick={() => openDetails("asks")} title="Decisions, actions and follow-ups the session's agent recorded for you">
+        {asks.length + waits.length > 0 && (
+          <button className="panel-row" onClick={() => openDetails("asks")} title="What the session's agent recorded for you, and what programs it runs wait on you for">
             <span className="panel-row-label">For you</span>
             <span className="panel-row-value">
-              <span className="count">{asks.length}</span>
+              <span className="count">{asks.length + waits.length}</span>
+              {waits.length > 0 && <span className="ask-badge">Waiting</span>}
               {asks.some((a) => a.kind === "approval") && <span className="ask-badge">Approval</span>}
               {asks.some((a) => a.kind === "decision") && <span className="ask-badge">Decision</span>}
-              <span className="panel-row-text">{countParts(asks.map((a) => a.kind), ASK_NOUNS)}</span>
+              <span className="panel-row-text">{countParts([...waits.map(() => "wait"), ...asks.map((a) => a.kind)], ASK_NOUNS)}</span>
             </span>
             <Chevron open={false} />
           </button>

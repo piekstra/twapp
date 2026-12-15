@@ -354,6 +354,21 @@ try {
     const wide = [...await overflowing(page, '.runs-card'), ...await overflowing(page, '.run-pill')];
     assert.deepEqual(wide, [], `elements wider than their container: ${wide.join(', ')}`);
     await page.locator('.session-panel').screenshot({ path: path.join(dir, `feeds-${theme}-${width}.png`) });
+    // The gate's action is also under For you: counted in the panel and the
+    // rail, and listed in full in the details with who asks and why.
+    const line = page.locator('.panel-row', { hasText: 'For you' });
+    assert.ok((await line.innerText()).includes('1 waiting program'), await line.innerText());
+    assert.ok((await page.locator('.rail-asks').allInnerTexts()).includes('shipit 1.42.0 waits: Approve the production apply'));
+    await line.click();
+    const wait = page.locator('.ask-wait');
+    await wait.waitFor();
+    for (const text of ['Approve the production apply', 'Asked by shipit 1.42.0: release api 2.4.1 to production', 'Apply waits on environment protection rules']) {
+      assert.ok((await wait.innerText()).includes(text), text);
+    }
+    await wait.getByRole('button', { name: 'Copy command: Approve the production apply' }).click();
+    assert.equal((await page.evaluate(() => window.__copied)).at(-1), 'shipit approve 11f72f --environment production --reason "release api 2.4.1"');
+    assert.deepEqual(await overflowing(page, '.ask-wait'), []);
+    if (width === 340) await page.screenshot({ path: path.join(dir, `foryou-${theme}.png`) });
     results.push(`feeds ${theme} ${width}: ok`);
     await page.close();
   }
