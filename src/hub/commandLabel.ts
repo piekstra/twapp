@@ -35,13 +35,10 @@ function endOf(text: string, stop: RegExp): number {
   return text.length;
 }
 
-/**
- * A shell command as a label: its first line from the first statement that
- * does something, past the directory changes, variables and loop heads before
- * it, with a link to a GitHub pull request or issue as "repo#12". A command
- * that is nothing but setup is shown as it is.
- */
-export function commandLabel(command: string): string {
+/** A shell command from its first statement that does something, past the
+ * directory changes, variables and loop heads before it; "" when it is
+ * nothing but setup. */
+export function stripSetup(command: string): string {
   let rest = command;
   for (;;) {
     const opening = OPENING.exec(rest);
@@ -52,8 +49,14 @@ export function commandLabel(command: string): string {
     } else if (SETUP.test(rest)) {
       rest = rest.slice(endOf(rest, /^(?:\n|;|&&|\|\|)/)).replace(/^(?:&&|\|\|)/, "");
     } else {
-      break;
+      return rest;
     }
   }
-  return (rest || command.trim()).split("\n")[0].replace(GITHUB_ITEM, "$1#$2") || "command";
+}
+
+/** A shell command as a label: its first line without setup, with a link to a
+ * GitHub pull request or issue as "repo#12". A command that is nothing but
+ * setup is shown as it is. */
+export function commandLabel(command: string): string {
+  return (stripSetup(command) || command.trim()).split("\n")[0].replace(GITHUB_ITEM, "$1#$2") || "command";
 }
