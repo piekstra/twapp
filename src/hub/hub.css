@@ -2392,10 +2392,6 @@ kbd {
   stroke: var(--state-working);
 }
 
-.rail-runs-ring {
-  animation: run-turn 1.2s linear infinite;
-}
-
 /* --- Runs: the commands an agent runs --- */
 
 .run-list {
@@ -2455,7 +2451,7 @@ kbd {
 }
 
 .tone-working .run-dot {
-  animation: state-pulse 1.6s ease-in-out infinite;
+  animation: state-pulse 3s ease-in-out infinite;
 }
 
 .run-label {
@@ -2819,21 +2815,10 @@ kbd {
   transition: width 0.4s ease-out;
 }
 
-.run-pill-bar.moving {
-  background: color-mix(in srgb, var(--state-working) 16%, transparent);
-}
-
-.run-pill-bar.moving::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 30%;
-  background: var(--state-working);
-  /* transform, so the sweep stays off the main thread under the blur. */
-  animation: run-sweep 1.6s ease-in-out infinite;
-  will-change: transform;
+/* Still, and fainter than an ended run's line: a line that moves beside the
+   terminal all day draws the eye. The dot and the clock say it runs. */
+.run-pill-bar.running {
+  background: color-mix(in srgb, var(--run-tone) 30%, transparent);
 }
 
 .run-pill-card {
@@ -2918,31 +2903,9 @@ kbd {
   text-overflow: ellipsis;
 }
 
-@keyframes run-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    /* The bar is 30% wide, so 100% of the track is 333% of it. */
-    transform: translateX(334%);
-  }
-}
-
-@keyframes run-turn {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .rail-runs-ring,
-  .tone-working .run-dot,
-  .run-pill-bar.moving::after {
+  .tone-working .run-dot {
     animation: none;
-  }
-
-  .run-pill-bar.moving::after {
-    width: 100%;
   }
 }
 
