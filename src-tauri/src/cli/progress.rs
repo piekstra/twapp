@@ -131,12 +131,28 @@ fn copy(mut from: impl Read, mut to: impl Write, reporter: &Reporter) {
 
 extern "C" fn forward(signal: libc::c_int) {
     SIGNALED.store(signal, Ordering::SeqCst);
-    // A terminal sends these to the command as well, and some programs take a
-    // second one as an order to quit at once.
-    // SAFETY: this and `kill` are async-signal-safe, and the rest is atomics.
-    let terminal = signal != libc::SIGTERM && unsafe { libc::tcgetpgrp(0) } != -1;
-    if !terminal {
+    if !sent_by_terminal(signal) {
         send(signal);
+    }
+}
+
+/// Whether the terminal sent this to the command too: a Ctrl-C or a hangup
+/// goes to every process in the terminal's foreground group, which the command
+/// shares with twapp. Some programs take a second one as an order to quit at
+/// once. Told by the terminal and not by standard input, which may be a file.
+fn sent_by_terminal(signal: i32) -> bool {
+    if signal == libc::SIGTERM {
+        return false;
+    }
+    // SAFETY: each call is async-signal-safe, and the path is a C string.
+    unsafe {
+        let tty = libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY | libc::O_NOCTTY | libc::O_CLOEXEC);
+        if tty < 0 {
+            return false;
+        }
+        let foreground = libc::tcgetpgrp(tty) == libc::getpgrp();
+        libc::close(tty);
+        foreground
     }
 }
 
@@ -146,6 +162,16 @@ fn send(signal: i32) {
         // SAFETY: `CHILD` is cleared before the child is reaped, so the pid is
         // still its own.
         unsafe { libc::kill(child, signal) };
+    }
+}
+
+/// Sends signals to the command from now on, starting with one that came while
+/// it was being started and had no one to go to.
+fn take_over(child: i32) {
+    CHILD.store(child, Ordering::SeqCst);
+    let signal = SIGNALED.load(Ordering::SeqCst);
+    if signal != 0 && !sent_by_terminal(signal) {
+        send(signal);
     }
 }
 
@@ -231,12 +257,7 @@ pub fn cmd_progress(title: &str, pattern: Option<&str>, total: Option<i64>, comm
             return Err((code, format!("{}: {e}", command[0])));
         }
     };
-    CHILD.store(child.id() as i32, Ordering::SeqCst);
-    // One that came while the command started had no one to go to.
-    match SIGNALED.load(Ordering::SeqCst) {
-        0 => {}
-        signal => send(signal),
-    }
+    take_over(child.id() as i32);
 
     let reporter = Arc::new(Reporter { run, reader, last: Mutex::new((None, String::new())) });
     let streams: Vec<_> = [
@@ -292,6 +313,16 @@ mod tests {
         for line in ["2026/12/15 started", "wrote a/b/3/4", "", "9 of 3", "250% more", "0 of 0"] {
             assert_eq!(r.read(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn a_signal_from_before_the_command_started_is_sent_to_it() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        SIGNALED.store(libc::SIGTERM, Ordering::SeqCst);
+        take_over(child.id() as i32);
+        SIGNALED.store(0, Ordering::SeqCst);
+        CHILD.store(0, Ordering::SeqCst);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
     }
 
     #[test]
