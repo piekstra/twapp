@@ -136,6 +136,7 @@ pub fn day_markdown_with_style(record: &DayRecord, style: SummaryStyle) -> Strin
                 crate::cli::asks::AskKind::Decision => "Decision",
                 crate::cli::asks::AskKind::Action => "Action",
                 crate::cli::asks::AskKind::Followup => "Follow-up",
+                crate::cli::asks::AskKind::Approval => "Approval",
             };
             let mut line = format!("- {} ({}): {} ({})", kind, a.outcome, a.title, a.session);
             if let Some(answer) = &a.answer {

@@ -27,6 +27,10 @@ fn decision(options: &[&str]) -> Ask {
         source: None,
         waiter: None,
         delivered_at: None,
+        cwd: None,
+        expires_at: None,
+        dialog: false,
+        result: None,
     }
 }
 
@@ -125,7 +129,7 @@ fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     action.after = Some("the build".into());
     let text = shown(&open_card(&action, from("s"), OWNER, false, None));
     assert!(text.contains("\n```twapp install-gui '''x'''```\n*After*\nthe build\n"), "{}", text);
-    assert!(text.ends_with("react with :white_check_mark: or reply \"done\" once it is done."));
+    assert!(text.ends_with("For you at your Mac; nothing to answer here."));
 }
 
 fn actions(card: &Card) -> Vec<(String, String)> {
@@ -149,8 +153,7 @@ fn a_card_carries_buttons_that_answer_it_while_the_listener_takes_clicks() {
     let mut action = decision(&[]);
     action.kind = AskKind::Action;
     let card = open_card(&action, from("s"), OWNER, true, None);
-    assert_eq!(actions(&card), vec![("twapp_done".to_string(), "Done".to_string())]);
-    assert!(shown(&card).ends_with("press Done, react with :white_check_mark: or reply \"done\" once it is done."));
+    assert!(actions(&card).is_empty(), "an action is done at the Mac");
 
     let options: Vec<String> = (1..=35).map(|i| format!("option {}", i)).collect();
     let many = decision(&options.iter().map(String::as_str).collect::<Vec<_>>());
@@ -272,16 +275,16 @@ fn without_a_listener_cards_have_no_buttons_and_threads_still_answer() {
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    world.add(AskKind::Action, "Install the build", &[]);
+    world.add(AskKind::Decision, "Which font?", &["Small"]);
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
     assert!(world.state().routes["studio"].error.is_none(), "no listener is not a failing route");
 
-    // The listener starts: the card gains its Done button.
+    // The listener starts: the card gains its button.
     *slack.clicks.borrow_mut() = Some(Vec::new());
     engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(actions(&slack.cards.borrow()[&post.ts]), vec![("twapp_done".to_string(), "Done".to_string())]);
+    assert_eq!(actions(&slack.cards.borrow()[&post.ts]), vec![("twapp_pick_1".to_string(), "1. Small".to_string())]);
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains("route studio: buttons off: slck watch clicks exited with 1: the listener is not running"), "{}", log);
 }
@@ -294,10 +297,10 @@ fn a_click_that_cannot_be_recorded_is_taken_again() {
     *slack.clicks.borrow_mut() = Some(Vec::new());
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    let ask = world.add(AskKind::Action, "Install the build", &[]);
+    let ask = world.add(AskKind::Decision, "Install the build?", &["Yes"]);
     engine.tick(&world.host, chrono::Utc::now());
     let post = world.state().posts[0].clone();
-    let done = |at: &str, user: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: "twapp_done".into(), value: "done".into() };
+    let done = |at: &str, user: &str| Click { at: at.into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: user.into(), action: "twapp_pick_1".into(), value: option_key("Yes") };
     *slack.clicks.borrow_mut() = Some(vec![done("1790000100.000001", "U0OTHER001"), done("1790000200.000001", OWNER)]);
     let session = Path::new(&world.session);
     std::fs::set_permissions(session, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -652,6 +655,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         channel_name: Some("decisions".into()),
         owner: owner.into(),
         default: false,
+        permission_dialogs: false,
         efforts: vec!["Clock*".into()],
         repos: vec![],
         directories: vec![],
@@ -664,7 +668,7 @@ fn earlier() -> chrono::DateTime<chrono::Utc> {
 }
 
 #[test]
-fn posts_each_decision_and_action_raised_since_posting_started_once() {
+fn posts_each_decision_raised_since_posting_started_once() {
     let world = World::new();
     let before = world.add(AskKind::Decision, "Raised before posting started?", &[]);
     let slack = FakeSlack::default();
@@ -674,13 +678,13 @@ fn posts_each_decision_and_action_raised_since_posting_started_once() {
 
     let state = world.state();
     let decision = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
-    let action = world.add(AskKind::Action, "Approve the build", &[]);
+    world.add(AskKind::Action, "Sign in at the Mac", &[]);
     world.add(AskKind::Followup, "Tidy the fonts", &[]);
     assert!(state.routes.contains_key("studio"));
     engine.tick(&world.host, chrono::Utc::now());
     engine.tick(&world.host, chrono::Utc::now());
     let posts = world.state().posts;
-    assert_eq!(posts.iter().map(|p| p.ask.as_str()).collect::<Vec<_>>(), vec![decision.id.as_str(), action.id.as_str()]);
+    assert_eq!(posts.iter().map(|p| p.ask.as_str()).collect::<Vec<_>>(), vec![decision.id.as_str()], "an action stays in the window");
     assert!(!posts.iter().any(|p| p.ask == before.id));
     assert!(slack.text(&posts[0].ts).contains("*1.* Small\n*2.* Large"));
 }
@@ -881,7 +885,7 @@ fn a_failed_upload_waits_to_be_tried_again_and_the_route_carries_on() {
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
     let shot = world.file("screenshot.png", PNG);
-    let ask = world.add(AskKind::Action, "Check the new layout", &[]);
+    let ask = world.add(AskKind::Decision, "Is the new layout right?", &[]);
     world.attach(&ask.id, &[&shot]);
     *slack.fail_on.borrow_mut() = Some("upload".into());
     *slack.fail.borrow_mut() = Some(CallError::Failed("slck files upload exited with 1: Error: get upload URL: missing_scope".into()));
@@ -1102,7 +1106,7 @@ fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
     let clip = world.file("layout.mp4", MP4);
-    let ask = world.add(AskKind::Action, "Check the new layout", &[]);
+    let ask = world.add(AskKind::Decision, "Is the new layout right?", &[]);
     world.attach(&ask.id, &[&clip]);
     *slack.fail_on.borrow_mut() = Some("attach".into());
     *slack.fail.borrow_mut() = Some(CallError::Hung("slck messages send did not finish within 61s".into()));
@@ -1142,13 +1146,22 @@ fn an_upload_that_may_have_finished_is_not_made_again_until_resumed() {
 }
 
 #[test]
-fn an_action_is_done_by_the_owners_check_mark_only() {
+fn an_action_posted_earlier_is_done_by_the_owners_check_mark_only() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    let ask = world.add(AskKind::Action, "Approve the build", &[]);
+    let ask = world.add(AskKind::Decision, "Approve the build", &[]);
     engine.tick(&world.host, chrono::Utc::now());
+    // As a release that posted actions left it.
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.kind = AskKind::Action;
+        Ok(())
+    })
+    .unwrap();
+    let mut state = world.state();
+    state.posts[0].kind = AskKind::Action;
+    engine.save(&state).unwrap();
 
     *slack.reactions.borrow_mut() = vec![("white_check_mark".into(), "U0OTHER001".into())];
     *slack.replies.borrow_mut() = vec![Reply { ts: "1790000100.000001".into(), user: OWNER.into(), text: "on it".into() }];
@@ -1648,6 +1661,10 @@ fn slck_round_trip() {
         source: None,
         waiter: None,
         delivered_at: None,
+        cwd: None,
+        expires_at: None,
+        dialog: false,
+        result: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
@@ -1668,4 +1685,175 @@ fn slck_round_trip() {
     ask.close(AskStatus::Done, Some("Large"), "slack");
     ask.source = Some(format!("slack:{} {}", owner, link));
     Slck.update(&to, &posted.ts, &closed_card(Some(&ask), AskKind::Decision, None, from, &owner, None)).unwrap();
+}
+
+// --- Approval requests ---------------------------------------------------------
+
+impl World {
+    /// An approval request held by this process.
+    fn approval(&self, command: &str) -> Ask {
+        asks::add_approval(Path::new(&self.session), |id| Ask {
+            id,
+            kind: AskKind::Approval,
+            title: "Push the tag".into(),
+            context: Some("Publishes v1.2.0".into()),
+            command: Some(command.into()),
+            cwd: Some("/work/app".into()),
+            waiter: Some(std::process::id()),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            expires_at: Some((chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()),
+            ..decision(&[])
+        })
+        .unwrap()
+    }
+    fn change(&self, id: &str, change: impl FnOnce(&mut Ask)) {
+        asks::update(Path::new(&self.session), id, |a| {
+            change(a);
+            Ok(())
+        })
+        .unwrap();
+    }
+    fn press(&self, post: &Post, at: &str, user: &str, action: &str, value: &str) -> Click {
+        Click { at: at.into(), channel: post.channel.clone(), message: post.ts.clone(), user: user.into(), action: action.into(), value: value.into() }
+    }
+}
+
+/// The command a card shows, its pieces joined.
+fn command_on(card: &Card) -> String {
+    card.blocks.iter().filter(|b| b["type"] == "rich_text").map(|b| b["elements"][0]["elements"][0]["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let command = "git push origin v1.2.0 && echo '<done> & ```ok```'";
+    let ask = world.approval(command);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(engine.urgent, "the next pass comes soon");
+    let post = world.state().posts[0].clone();
+    let card = slack.cards.borrow()[&post.ts].clone();
+    assert_eq!(command_on(&card), command, "the command as it is, not in Slack's markup");
+    assert_eq!(actions(&card), vec![("twapp_approve".to_string(), "Approve".to_string()), ("twapp_deny".to_string(), "Deny".to_string())]);
+    assert_eq!(card.over_limits(), None);
+
+    let key = approvals::key(&ask);
+    let older = approvals::key(&Ask { command: Some("rm -r build".into()), ..ask.clone() });
+    *slack.clicks.borrow_mut() = Some(vec![
+        world.press(&post, "1790000100.000001", "U0OTHER001", "twapp_approve", &key),
+        world.press(&post, "1790000200.000001", OWNER, "twapp_approve", &older),
+        world.press(&post, "1790000300.000001", OWNER, "twapp_done", "done"),
+    ]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "someone else's click, another command's, and another button approve nothing");
+
+    slack.clicks.borrow_mut().as_mut().unwrap().push(world.press(&post, "1790000400.000001", OWNER, "twapp_approve", &key));
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    let approved = world.ask(&ask.id);
+    assert_eq!((approved.status, approved.closed_by.as_deref()), (AskStatus::Done, Some("slack")));
+    assert!(world.host.sent.borrow().is_empty(), "the process that asked reads it; nothing is pasted");
+    assert!(slack.text(&post.ts).contains("It is running."), "{}", slack.text(&post.ts));
+    assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
+    assert!(engine.urgent);
+
+    world.change(&ask.id, |a| a.result = Some("It ran and succeeded".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
+    assert!(!engine.urgent && world.state().posts[0].finished());
+}
+
+#[test]
+fn a_reply_denies_an_approval_and_never_gives_one() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.approval("make release");
+    engine.tick(&world.host, chrono::Utc::now());
+    let reply = |ts: &str, user: &str, text: &str| Reply { ts: ts.into(), user: user.into(), text: text.into() };
+    *slack.replies.borrow_mut() = vec![reply("1790000100.000001", "U0OTHER001", "no"), reply("1790000200.000001", OWNER, "Approve!")];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open());
+    assert!(slack.calls.borrow().iter().any(|c| c.contains("A reply cannot approve this.")));
+
+    slack.replies.borrow_mut().push(reply("1790000300.000001", OWNER, "bump the minor &amp; retry"));
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let denied = world.ask(&ask.id);
+    assert_eq!((denied.status, denied.answer.as_deref(), denied.closed_by.as_deref()), (AskStatus::Dropped, Some("bump the minor & retry"), Some("slack")));
+    let ts = world.state().posts[0].ts.clone();
+    assert!(slack.text(&ts).contains("*Denied:* bump the minor &amp; retry\nDenied by <@U0OWNER001> in Slack"), "{}", slack.text(&ts));
+}
+
+#[test]
+fn a_command_slack_must_not_show_is_only_announced() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.approval("deploy --password correcthorse");
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    let card = slack.cards.borrow()[&post.ts].clone();
+    let all = serde_json::to_string(&card).unwrap();
+    assert!(!all.contains("correcthorse") && !all.contains("Publishes") && actions(&card).is_empty(), "{}", all);
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", OWNER, "twapp_approve", &approvals::key(&ask))]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "nothing Slack did not show is approved there");
+
+    world.change(&ask.id, |a| a.close(AskStatus::Done, None, "user"));
+    engine.tick(&world.host, chrono::Utc::now());
+    let all = serde_json::to_string(&slack.cards.borrow()[&post.ts]).unwrap();
+    assert!(!all.contains("correcthorse") && all.contains("Approved"), "{}", all);
+}
+
+#[test]
+fn a_request_nobody_waits_on_closes_and_a_late_click_approves_nothing() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.approval("make release");
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", OWNER, "twapp_approve", &approvals::key(&ask))]);
+    world.change(&ask.id, |a| a.expires_at = Some(earlier().to_rfc3339()));
+    engine.tick(&world.host, chrono::Utc::now());
+    let ended = world.ask(&ask.id);
+    assert_eq!((ended.status, ended.closed_by.as_deref()), (AskStatus::Dropped, Some("agent")));
+    assert!(slack.text(&post.ts).contains("*Not approved:* Nobody answered before it expired"), "{}", slack.text(&post.ts));
+}
+
+#[test]
+fn answers_given_while_a_session_works_reach_it_in_one_message() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    for title in ["Which font?", "Which colour?", "Which size?"] {
+        world.add(AskKind::Decision, title, &["A", "B"]);
+    }
+    engine.tick(&world.host, chrono::Utc::now());
+    let posts = world.state().posts;
+    *slack.clicks.borrow_mut() = Some(posts.iter().map(|p| world.press(p, "1790000100.000001", OWNER, "twapp_pick_1", &option_key("A"))).collect());
+    engine.tick(&world.host, chrono::Utc::now());
+    let last = world.state().posts[2].ask.clone();
+    world.change(&last, |a| a.delivered_at = Some(chrono::Utc::now().to_rfc3339()));
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let sent = world.host.sent.borrow().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.starts_with("2 answers given in Slack while you worked"), "{}", sent[0].1);
+    assert!(sent[0].1.contains("Which font?") && sent[0].1.contains("Which colour?") && !sent[0].1.contains("Which size?"));
+    assert!(world.state().posts.iter().all(Post::finished));
 }

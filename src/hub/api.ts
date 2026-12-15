@@ -287,7 +287,7 @@ export interface SessionView {
 }
 
 /** Something the session waits on outside itself (`twapp blocker`). */
-export type AskKind = "decision" | "action" | "followup";
+export type AskKind = "decision" | "approval" | "action" | "followup";
 
 export interface Ask {
   id: string;
@@ -296,6 +296,9 @@ export interface Ask {
   context?: string | null;
   options?: string[];
   command?: string | null;
+  /** For an approval: the directory its command runs in, and when it expires. */
+  cwd?: string | null;
+  expires_at?: string | null;
   after?: string | null;
   reference?: string | null;
   /** Files the user needs to see, as absolute paths. */

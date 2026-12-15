@@ -54,6 +54,7 @@ interface Props {
 
 const ASK_NOUNS: Record<string, [string, string]> = {
   decision: ["decision", "decisions"],
+  approval: ["approval", "approvals"],
   action: ["action", "actions"],
   followup: ["follow-up", "follow-ups"],
 };
@@ -668,6 +669,7 @@ export default function SessionPanel({
             <span className="panel-row-label">For you</span>
             <span className="panel-row-value">
               <span className="count">{asks.length}</span>
+              {asks.some((a) => a.kind === "approval") && <span className="ask-badge">Approval</span>}
               {asks.some((a) => a.kind === "decision") && <span className="ask-badge">Decision</span>}
               <span className="panel-row-text">{countParts(asks.map((a) => a.kind), ASK_NOUNS)}</span>
             </span>

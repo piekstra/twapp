@@ -1,0 +1,13 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/-work-app/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/work/app",
+  "permission_mode": "default",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git push origin v1.2.0",
+    "description": "Push the release tag",
+    "dangerouslyDisableSandbox": true
+  }
+}

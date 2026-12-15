@@ -4,6 +4,8 @@
 //! - a **decision** only the user can make, which the work waits on;
 //! - an **action** only the user can take: run a command, click an approval,
 //!   delete a secret;
+//! - an **approval**: one exact command the session runs itself once the user
+//!   says so (`cli::approvals`);
 //! - a **follow-up**: work the agent noticed that is outside the session's
 //!   scope, for later or for another session.
 //!
@@ -19,6 +21,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const FILE_NAME: &str = ".twapp-asks.json";
+/// Approval requests, apart from the rest: a twapp from before them reads
+/// `FILE_NAME` and would refuse a kind it does not know.
+pub const APPROVALS_FILE: &str = ".twapp-approvals.json";
+/// How long an answered approval request is kept.
+const APPROVALS_KEEP: chrono::TimeDelta = chrono::TimeDelta::days(30);
 const TITLE_CHARS: usize = 300;
 /// Files attached to one item, and each one's size, at most: enough for
 /// previews (a GIF, PNGs, a short clip) and quick to upload to Slack.
@@ -33,6 +40,7 @@ pub enum AskKind {
     Decision,
     Action,
     Followup,
+    Approval,
 }
 
 impl AskKind {
@@ -41,6 +49,7 @@ impl AskKind {
             Self::Decision => "decision",
             Self::Action => "action",
             Self::Followup => "follow-up",
+            Self::Approval => "approval request",
         }
     }
 }
@@ -109,9 +118,39 @@ pub struct Ask {
     /// does not send it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<String>,
+    /// For an approval: the directory its command runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// For an approval: when it can no longer be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// For an approval: it stands for a permission dialog the harness shows
+    /// in the session, which answers it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dialog: bool,
+    /// For an approval: how its command ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 impl Ask {
+    /// Whether an approval's time is up; one without a time never was given
+    /// any.
+    pub fn expired(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.kind == AskKind::Approval && !self.expires_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now < at)
+    }
+
+    /// Whether it can still be answered: open and, for an approval, with the
+    /// process that asked still waiting and its time not up.
+    pub fn live(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.is_open() && (self.kind != AskKind::Approval || (self.waited_on() && !self.expired(now)))
+    }
+
+    /// Whether an approved command still runs, so its result is to come.
+    pub fn running(&self) -> bool {
+        self.kind == AskKind::Approval && self.status == AskStatus::Done && !self.dialog && self.result.is_none() && self.waited_on()
+    }
+
     pub fn is_open(&self) -> bool {
         self.status == AskStatus::Open
     }
@@ -148,6 +187,8 @@ impl Ask {
             (AskKind::Action, _) => format!("Done: {}", self.title),
             (AskKind::Followup, AskStatus::Dropped) => format!("Dropped the follow-up: {}", self.title),
             (AskKind::Followup, _) => format!("Done: {}", self.title),
+            (AskKind::Approval, AskStatus::Dropped) => format!("Denied: {}{}", self.title, note),
+            (AskKind::Approval, _) => format!("Approved: {}", self.title),
         }
     }
 
@@ -176,8 +217,13 @@ pub fn load(dir: &Path) -> Vec<Ask> {
 /// The session's asks for a change to be saved back; a file that does not
 /// parse is an error, so a save never replaces what it could not read.
 pub fn load_for_update(dir: &Path) -> Result<Vec<Ask>, String> {
-    let path = path_in(dir);
-    match std::fs::read_to_string(&path) {
+    let mut asks = read_file(&path_in(dir))?;
+    asks.extend(read_file(&dir.join(APPROVALS_FILE))?);
+    Ok(asks)
+}
+
+fn read_file(path: &Path) -> Result<Vec<Ask>, String> {
+    match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("reading {}: {}", path.display(), e)),
         Ok(c) if c.trim().is_empty() => Ok(Vec::new()),
@@ -215,7 +261,7 @@ fn lock_path() -> Result<PathBuf, String> {
 }
 
 /// Whether the process exists.
-fn process_runs(pid: u32) -> bool {
+pub(super) fn process_runs(pid: u32) -> bool {
     // SAFETY: kill(2) with signal 0 only checks that the process exists; it
     // takes plain integers and touches no memory.
     i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
@@ -224,7 +270,7 @@ fn process_runs(pid: u32) -> bool {
 /// The process whose end means nobody reads this wait's output: the nearest
 /// agent harness above it (Claude, Codex), whose session started it in the
 /// background, or its parent when no harness runs it.
-fn anchor() -> u32 {
+pub(super) fn anchor() -> u32 {
     let table = crate::status::proctree::ProcTable::snapshot();
     let mut current = std::process::id();
     for _ in 0..64 {
@@ -241,12 +287,55 @@ fn anchor() -> u32 {
 }
 
 pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(asks).map_err(|e| e.to_string())?;
-    super::fsutil::write_atomic(&path_in(dir), json).map_err(|e| e.to_string())
+    let now = chrono::Utc::now();
+    let old = |a: &Ask| a.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| now - at.with_timezone(&chrono::Utc) > APPROVALS_KEEP);
+    let (approvals, rest): (Vec<&Ask>, Vec<&Ask>) = asks.iter().partition(|a| a.kind == AskKind::Approval);
+    let approvals: Vec<&Ask> = approvals.into_iter().filter(|a| !old(a)).collect();
+    let write = |path: PathBuf, asks: Vec<&Ask>| {
+        if asks.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let json = serde_json::to_string_pretty(&asks).map_err(|e| e.to_string())?;
+        super::fsutil::write_atomic(&path, json).map_err(|e| e.to_string())
+    };
+    write(path_in(dir), rest)?;
+    write(dir.join(APPROVALS_FILE), approvals)
 }
 
+/// Add an approval request, made by `of` with the id it gets. Unlike the
+/// other kinds, one with the same title is another request.
+pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result<Ask, String> {
+    with_lock(|| {
+        let mut asks = load_for_update(dir)?;
+        let ask = of(uuid::Uuid::new_v4().to_string());
+        asks.push(ask.clone());
+        save(dir, &asks)?;
+        Ok(ask)
+    })
+}
+
+/// Close approval requests nobody waits on any more: their process ended
+/// without closing them, or their time is up. Returns whether any was.
+pub fn end_stale_approvals(dir: &Path) -> Result<bool, String> {
+    let stale = |a: &Ask| a.is_open() && !a.live(chrono::Utc::now());
+    if !load_for_update(dir)?.iter().any(stale) {
+        return Ok(false);
+    }
+    with_lock(|| {
+        let mut asks = load_for_update(dir)?;
+        for ask in asks.iter_mut().filter(|a| stale(a)) {
+            let why = if ask.expired(chrono::Utc::now()) { "Nobody answered before it expired" } else { "The session stopped waiting for it" };
+            ask.close(AskStatus::Dropped, Some(why), "agent");
+        }
+        save(dir, &asks).map(|()| true)
+    })
+}
+
+/// The open asks to show the user, without approval requests nobody waits on
+/// and permission dialogs, which the session itself shows.
 pub fn open_asks(dir: &Path) -> Vec<Ask> {
-    load(dir).into_iter().filter(Ask::is_open).collect()
+    let now = chrono::Utc::now();
+    load(dir).into_iter().filter(|a| a.live(now) && !a.dialog).collect()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -614,6 +703,10 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 source: None,
                 waiter: None,
                 delivered_at: None,
+                cwd: None,
+                expires_at: None,
+                dialog: false,
+                result: None,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -816,10 +909,12 @@ fn resolve_dir(dir: Option<&str>) -> PathBuf {
     dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
-fn print_ask(a: &Ask) {
+pub(super) fn print_ask(a: &Ask) {
     let state = match a.status {
         AskStatus::Open => "open",
         AskStatus::Done if a.kind == AskKind::Decision => "answered",
+        AskStatus::Done if a.kind == AskKind::Approval => "approved",
+        AskStatus::Dropped if a.kind == AskKind::Approval && a.closed_by.as_deref() != Some("agent") => "denied",
         AskStatus::Done => "done",
         AskStatus::Dropped => "dropped",
     };
@@ -838,6 +933,9 @@ fn print_ask(a: &Ask) {
     }
     if let Some(answer) = &a.answer {
         println!("          {}: {}", if a.kind == AskKind::Decision { "answer" } else { "note" }, answer);
+    }
+    if let Some(result) = &a.result {
+        println!("          result: {}", result);
     }
     if let Some(source) = &a.source {
         println!("          from: {}", source);
@@ -942,6 +1040,7 @@ fn kind_command(kind: AskKind) -> &'static str {
         AskKind::Decision => "decision",
         AskKind::Action => "action",
         AskKind::Followup => "followup",
+        AskKind::Approval => "approval",
     }
 }
 
@@ -1103,6 +1202,10 @@ mod tests {
             source: None,
             waiter: Some(std::process::id()),
             delivered_at: None,
+            cwd: None,
+            expires_at: None,
+            dialog: false,
+            result: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();

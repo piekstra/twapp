@@ -314,7 +314,9 @@ fn name_suggestion(name: &str, summary: Option<&Summary>, dismissed: &[String]) 
 pub const SESSION_CONTEXT: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user. \
 When the work waits on someone outside the session (a support case, a ticket, an email, a review, a reply to a chat message), record \
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
-twapp decision or twapp action, and work noticed outside the scope of the session with twapp followup. Follow the twapp \
+twapp decision or twapp action, when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
+release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
+and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Follow the twapp \
 skill for these; twapp note adds a note the user sees in the session panel. twapp --help lists the commands. Before merging, \
 releasing or deploying, run twapp who on the pull requests, tickets or repository involved and message the other sessions \
 that hold them. When the work waits on work in another session, record a blocker with --on instead of polling; when you \
@@ -361,10 +363,14 @@ fn follow_conversation(
 /// shell's line editor starts reading is cut at the terminal's 1024-byte limit.
 const SESSION_CONTEXT_VAR: &str = "TWAPP_SESSION_CONTEXT";
 
+/// Settings Claude is launched with while a Slack route takes permission
+/// dialogs: the hook that asks there (`cli::approvals`).
+const CLAUDE_SETTINGS_VAR: &str = "TWAPP_CLAUDE_SETTINGS";
+
 /// A harness command with twapp's session context added: Claude takes it as
 /// an appended system prompt, Codex as developer instructions. Other
 /// harnesses have no such option and run unchanged.
-fn with_session_context(command: &str) -> String {
+fn with_session_context(command: &str, dialogs: bool) -> String {
     let insert = |command: &str, program: &str, args: &str| -> Option<String> {
         // The program starts the command or follows the `cd ... && ` prefix
         // a conversation begun elsewhere resumes with.
@@ -376,7 +382,10 @@ fn with_session_context(command: &str) -> String {
         let end = at + program.len();
         Some(format!("{}{}{}", &command[..end], args, &command[end..]))
     };
-    let claude = format!(" --append-system-prompt \"${}\"", SESSION_CONTEXT_VAR);
+    let mut claude = format!(" --append-system-prompt \"${}\"", SESSION_CONTEXT_VAR);
+    if dialogs {
+        claude.push_str(&format!(" --settings \"${}\"", CLAUDE_SETTINGS_VAR));
+    }
     let codex = format!(" -c \"developer_instructions=\\\"${}\\\"\"", SESSION_CONTEXT_VAR);
     insert(command, "claude", &claude)
         .or_else(|| insert(command, "codex", &codex))
@@ -1584,14 +1593,22 @@ impl Hub {
                     .gui
             }
         };
+        let mut env = agent_env(key, args.brief.as_deref());
+        // Every session gets the hook while any route takes dialogs; it asks
+        // only where its session's own route does.
+        let hook = crate::cli::config::get_slack_routes().iter().any(|r| r.permission_dialogs).then(std::env::current_exe).and_then(Result::ok);
+        let dialogs = hook.is_some();
+        if let Some(twapp) = hook {
+            env.push((CLAUDE_SETTINGS_VAR.to_string(), crate::cli::approvals::claude_settings(&twapp)));
+        }
         Ok((
             SpawnRequest {
                 session_key: key.to_string(),
                 tab: MAIN_TAB.to_string(),
                 cwd: key.to_string(),
-                command: args.command.as_deref().map(with_session_context),
+                command: args.command.as_deref().map(|c| with_session_context(c, dialogs)),
                 prefill: args.prefill.clone(),
-                env: agent_env(key, args.brief.as_deref()),
+                env,
                 rows,
                 cols,
             },
@@ -2681,6 +2698,14 @@ impl Hub {
                     HubReply::err("the session is not open in the window".to_string())
                 }
             }
+            Ok(HubRequest::Prompting(key)) => {
+                let key = session_key(&key);
+                let state = self.inner.lock().sessions.iter().find(|s| s.key == key).map(|s| s.status.state);
+                match state {
+                    Some(state) => HubReply { changed: Some(state == State::NeedsApproval), ..HubReply::ok(Some(key)) },
+                    None => HubReply::err("the session is not open in the window".to_string()),
+                }
+            }
             Ok(HubRequest::Suspend { key, force }) => {
                 let key = session_key(&key);
                 match self.suspend(&key, force) {
@@ -2887,6 +2912,9 @@ pub enum HubRequest {
     Wake { key: String, select: bool },
     /// Session files changed on disk (a rename from the CLI); redraw.
     Changed,
+    /// Whether a hosted session shows a dialog that waits on the user
+    /// (`twapp approval`, `twapp permission-hook`).
+    Prompting(String),
     /// Put a hosted session in an effort; `None` takes it out.
     SetEffort { key: String, name: Option<String> },
 }
@@ -3108,10 +3136,14 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         if here && a.kind != AskKind::Followup {
             return Err("only a follow-up is picked up in its session".into());
         }
+        if a.kind == AskKind::Approval && !a.live(chrono::Utc::now()) {
+            return Err("the session no longer waits for this".into());
+        }
         a.close(status, answer.as_deref().or(here.then_some("Picked up in this session")), "user");
         Ok(())
     })?;
-    let send = (send || here || ask.kind == AskKind::Decision) && hub.is_hosted_running(&key);
+    // An approval is read by the process that asked for it.
+    let send = (send || here || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval && hub.is_hosted_running(&key);
     if send {
         let text = if here { ask.pickup_message() } else { ask.message() };
         let paste = format!("\x1b[200~{}\x1b[201~", text);
@@ -3900,21 +3932,26 @@ mod tests {
     #[test]
     fn harness_commands_carry_the_session_context() {
         assert_eq!(
-            with_session_context("cd '/w' && claude --resume abc --chrome"),
+            with_session_context("cd '/w' && claude --resume abc --chrome", false),
             "cd '/w' && claude --append-system-prompt \"$TWAPP_SESSION_CONTEXT\" --resume abc --chrome"
         );
         assert_eq!(
-            with_session_context("codex resume t1 -C '/w'"),
+            with_session_context("codex resume t1 -C '/w'", false),
             "codex -c \"developer_instructions=\\\"$TWAPP_SESSION_CONTEXT\\\"\" resume t1 -C '/w'"
         );
-        assert_eq!(with_session_context("agy --workspace /w"), "agy --workspace /w");
+        assert_eq!(with_session_context("agy --workspace /w", false), "agy --workspace /w");
+        assert_eq!(
+            with_session_context("claude --resume abc", true),
+            "claude --append-system-prompt \"$TWAPP_SESSION_CONTEXT\" --settings \"$TWAPP_CLAUDE_SETTINGS\" --resume abc"
+        );
+        assert!(!with_session_context("codex resume t1", true).contains("--settings"));
         assert!(!SESSION_CONTEXT.contains('"') && !SESSION_CONTEXT.contains('\\'));
     }
 
     #[test]
     fn the_shell_hands_the_harness_the_whole_session_context() {
         let argv = |program: &str, command: &str| {
-            let script = format!("{}() {{ printf '%s\\n' \"$@\"; }}; {}", program, with_session_context(command));
+            let script = format!("{}() {{ printf '%s\\n' \"$@\"; }}; {}", program, with_session_context(command, false));
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", &script])
                 .env(SESSION_CONTEXT_VAR, SESSION_CONTEXT)

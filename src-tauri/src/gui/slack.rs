@@ -11,6 +11,9 @@ use crate::cli::slack::{state_path, Engine, Host, RouteShown, Slck};
 
 /// How often new items are posted and due threads read.
 const TICK: Duration = Duration::from_secs(20);
+/// The same while an approval request waits in Slack, or its command runs.
+/// Clicks are read from a local file, so this costs no call to Slack.
+const URGENT_TICK: Duration = Duration::from_secs(4);
 
 struct Window<'a>(&'a super::hub::Hub);
 
@@ -47,7 +50,7 @@ impl Host for Window<'_> {
 pub fn slack_loop(hub: Arc<super::hub::Hub>) {
     let mut engine: Option<Engine<Slck>> = None;
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(if engine.as_ref().is_some_and(|e| e.urgent) { URGENT_TICK } else { TICK });
         let routes = crate::cli::config::get_slack_routes();
         if routes.is_empty() {
             if engine.take().is_some() {
