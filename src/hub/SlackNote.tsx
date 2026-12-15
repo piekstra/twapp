@@ -25,6 +25,7 @@ export default function SlackNote({ route }: { route: SlackRoute }) {
   if (dismissed || !route.route) return null;
   const name = route.route;
   const resume = () => {
+    if (trying) return;
     setError(null);
     setTrying(true);
     hubApi.slackResume(name).catch((e) => {
@@ -36,7 +37,7 @@ export default function SlackNote({ route }: { route: SlackRoute }) {
     <div className="restart-note error" role="status">
       <div className="restart-note-line">
         <span className="restart-note-text">Slack stopped for {route.label ?? name}: new questions and answers there wait</span>
-        <button className="button primary small" disabled={trying} onClick={resume}>{trying ? "Trying…" : "Try again"}</button>
+        <button className="button primary small" aria-disabled={trying} aria-label={`${trying ? "Trying…" : "Try again"}: Slack ${route.label ?? name}`} onClick={resume}>{trying ? "Trying…" : "Try again"}</button>
         <button className="button ghost small" onClick={() => setDismissed(true)}>Dismiss</button>
       </div>
       <div className="slack-note-why">{error ?? route.error}</div>

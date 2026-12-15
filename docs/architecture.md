@@ -881,7 +881,8 @@ in `config.yaml` sets at least one route.
   A route stopped by a call past the limit starts again by itself once a
   later call by another route on the same profile works (`restart_hung`):
   both read the same keychain entry, so no prompt holds it. It waits as
-  after any failure, longer each time. A send that may have posted, a
+  after any failure, longer each time, and stays stopped after six such
+  calls in a row (`HUNG_TRIES`). A send that may have posted, a
   keychain error, and a route alone on its profile stay stopped.
 
   A stop holds only its own route. The window shows a note while a route

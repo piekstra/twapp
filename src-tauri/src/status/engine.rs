@@ -262,14 +262,13 @@ fn decide_claude(s: &Signals) -> (State, Option<String>) {
         // The turn ended and something it started still runs: the harness
         // goes on by itself when that ends, and takes a message until then.
         // `busy` covers its agents, `shell` its background commands.
-        Some("busy" | "shell") if s.transcript_turn_complete == Some(true) && s.background_agents > 0 => {
-            return (State::Working, Some(agents_detail(s.background_agents)));
-        }
-        Some("shell") if s.transcript_turn_complete == Some(true) && s.background_commands > 0 => {
-            return match &s.transcript_error {
-                Some(err) => (State::Errored, Some(err.clone())),
-                None => (State::Working, Some(commands_detail(s.background_commands))),
-            };
+        Some("busy" | "shell") if s.transcript_turn_complete == Some(true) && (s.background_agents > 0 || (s.claude_status.as_deref() == Some("shell") && s.background_commands > 0)) => {
+            // As under `idle`: a turn that ended in an error waits on the user.
+            if let Some(err) = &s.transcript_error {
+                return (State::Errored, Some(err.clone()));
+            }
+            let detail = if s.background_agents > 0 { agents_detail(s.background_agents) } else { commands_detail(s.background_commands) };
+            return (State::Working, Some(detail));
         }
         Some("busy") | Some("shell") => return (State::Working, None),
         Some("idle") => {
@@ -882,6 +881,16 @@ mod tests {
         assert_eq!(of("shell", true, 0, 1), working("1 background command running"));
         assert_eq!(of("shell", true, 2, 1), working("2 background agents running"));
         assert_eq!(of("busy", true, 1, 0), working("1 background agent running"));
+        for (status, agents, commands) in [("shell", 0, 1), ("busy", 1, 0)] {
+            let failed = sig(Claude, |s| {
+                s.claude_status = Some(status.into());
+                s.transcript_turn_complete = Some(true);
+                s.transcript_error = Some("API Error: overloaded".into());
+                s.background_agents = agents;
+                s.background_commands = commands;
+            });
+            assert_eq!(decide(&failed), (State::Errored, Some("API Error: overloaded".into())));
+        }
         // Mid-turn, or a command the user runs with `!`: no detail.
         assert_eq!(of("shell", false, 0, 1), (State::Working, None));
         assert_eq!(of("busy", false, 1, 1), (State::Working, None));

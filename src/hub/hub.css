@@ -3471,6 +3471,11 @@ kbd {
   color: var(--state-error);
 }
 
+.restart-note .button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .slack-note-why {
   margin: 2px 0 1px;
   font-weight: 400;

@@ -89,6 +89,9 @@ const LISTENER_GRACE: chrono::Duration = chrono::Duration::seconds(60);
 /// After a failed call, the first wait before the route's next one; it
 /// doubles with each failure in a row, up to `BACKOFF_MOST`.
 const BACKOFF: Duration = Duration::from_secs(60);
+/// Calls in a row that may hang before a route stays stopped although its
+/// profile works elsewhere: about half an hour of waits.
+const HUNG_TRIES: u32 = 6;
 const BACKOFF_MOST: Duration = Duration::from_secs(30 * 60);
 /// Credential, channel or permission errors in a row that stop a route.
 const STOP_AFTER: u32 = 3;
@@ -1599,7 +1602,8 @@ impl<S: Slack> Engine<S> {
     /// Start again the routes a call that did not answer stopped, once
     /// another route's call on the same profile has worked since: both read
     /// the same keychain entry. They wait as after any failure, longer each
-    /// time one hangs again. Returns whether any did.
+    /// time one hangs again, and stay stopped after `HUNG_TRIES` in a row.
+    /// Returns whether any route changed.
     fn restart_hung(&mut self, state: &mut State, calls: &Calls, now: chrono::DateTime<chrono::Utc>) -> bool {
         let worked: BTreeSet<String> = self.routes.iter().filter(|r| calls.ok.contains(&r.name) && !calls.failed.contains(&r.name)).map(|r| r.profile.clone()).collect();
         let mut any = false;
@@ -1607,6 +1611,13 @@ impl<S: Slack> Engine<S> {
             // One stopped in this very pass may have hung after that call.
             let unsent = state.sending.iter().any(|s| s.route == route.name);
             let Some(error) = state.routes.get_mut(&route.name).and_then(|e| e.error.as_mut()).filter(|f| f.stopped && f.hung && f.at != now.to_rfc3339() && !unsent) else { continue };
+            if error.count >= HUNG_TRIES {
+                // Only this route hangs: the user sees that it stopped.
+                error.hung = false;
+                log_line(&self.state_path, &format!("route {} stays stopped: {} calls in a row did not answer", route.name, error.count));
+                any = true;
+                continue;
+            }
             error.stopped = false;
             self.retry_at.insert(route.name.clone(), Instant::now() + backoff(error.count));
             log_line(&self.state_path, &format!("route {} starts again in {} minutes: calls on its profile {} work, so no keychain prompt holds it", route.name, backoff(error.count).as_secs() / 60, route.profile));

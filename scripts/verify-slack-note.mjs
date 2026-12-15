@@ -62,7 +62,10 @@ try {
     assert.deepEqual(outside, [], `${theme}, ${width}`);
     await page.screenshot({ path: path.join(dir, `slack-note-${theme}-${width}.png`) });
     await note.getByRole('button', { name: 'Try again' }).click();
-    assert.equal(await note.getByRole('button', { name: 'Trying…' }).isDisabled(), true);
+    // Still focused, and a second press asks nothing more.
+    const trying = note.getByRole('button', { name: 'Trying…: Slack Example workspace #decisions-home' });
+    assert.equal(await trying.evaluate((e) => e === document.activeElement && e.getAttribute('aria-disabled') === 'true'), true);
+    await page.keyboard.press('Enter');
     assert.deepEqual(await page.evaluate(() => window.__calls), ['home']);
     await note.getByRole('button', { name: 'Dismiss' }).click();
     assert.equal(await note.count(), 0);

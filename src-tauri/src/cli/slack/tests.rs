@@ -1830,6 +1830,12 @@ fn a_route_a_call_hung_starts_again_once_its_profile_works_elsewhere() {
 
     let again = hang(&mut engine);
     assert_eq!((again.count, again.stopped), (2, true), "the next wait is longer");
+    let mut often = world.state();
+    often.routes.get_mut("studio").unwrap().error.as_mut().unwrap().count = HUNG_TRIES;
+    assert!(engine.restart_hung(&mut often, &works("home"), later + chrono::Duration::minutes(9)));
+    assert_eq!(often.routes["studio"].condition(), "stopped", "one that keeps hanging stays stopped for the user to see");
+    assert!(!engine.restart_hung(&mut often, &works("home"), later + chrono::Duration::minutes(10)), "and is logged once");
+
     let mut other = world.state();
     engine.routes[1].profile = "other".into();
     assert!(!engine.restart_hung(&mut other, &works("home"), later + chrono::Duration::minutes(9)), "another profile proves nothing");
