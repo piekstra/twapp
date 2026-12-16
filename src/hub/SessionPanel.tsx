@@ -103,6 +103,7 @@ export default function SessionPanel({
     setNameDraft(null);
     setColorsOpen(false);
     setDetails(null);
+    setEditingEffort(false);
   }, [session.key]);
   useEffect(() => {
     if (!colorsOpen) return;
@@ -129,11 +130,16 @@ export default function SessionPanel({
   const openDetails = (tab: DetailTab, composing = false) => setDetails({ tab, composing });
   const [editingEffort, setEditingEffort] = useState(false);
   const [effortDraft, setEffortDraft] = useState("");
-  const effortName = session.effort?.name ?? linkedEffort ?? null;
+  // A group of links can be named after this very session; repeating its name says nothing.
+  const effortName = session.effort?.name ?? (linkedEffort === session.name ? null : linkedEffort) ?? null;
+  const editEffort = () => {
+    setEffortDraft(effortName ?? "");
+    setEditingEffort(true);
+  };
   const saveEffort = () => {
     setEditingEffort(false);
     const name = effortDraft.trim();
-    if (name === (session.effort?.name ?? "")) return;
+    if (name === (effortName ?? "")) return;
     hubApi.setEffort(session.key, name || null).catch(console.error);
   };
 
@@ -314,6 +320,45 @@ export default function SessionPanel({
           </div>
         )}
         <div className="panel-head-text">
+          {editingEffort ? (
+            <input
+              className="panel-effort-input"
+              aria-label="Effort"
+              autoFocus
+              list="twapp-efforts"
+              value={effortDraft}
+              placeholder="Name the larger effort"
+              onChange={(e) => setEffortDraft(e.target.value)}
+              onFocus={(e) => e.target.select()}
+              onBlur={saveEffort}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveEffort();
+                if (e.key === "Escape") setEditingEffort(false);
+                e.stopPropagation();
+              }}
+            />
+          ) : (
+            effortName && (
+              <button
+                className="panel-effort"
+                onClick={editEffort}
+                title={`Effort: ${effortName}\n${
+                  session.effort?.source === "auto"
+                    ? "Found by Find related sessions. Click to change, or clear it to take the session out"
+                    : session.effort
+                      ? "Click to change, or clear it to take the session out"
+                      : "From the sessions this one is linked to. Click to set another"
+                }`}
+              >
+                {effortName}
+              </button>
+            )
+          )}
+          <datalist id="twapp-efforts">
+            {knownEfforts.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
           {nameDraft === null ? (
             <button className="panel-title" title={`${shownPath}\nClick to rename`} onClick={() => setNameDraft(session.name)}>
               {session.name}
@@ -342,6 +387,11 @@ export default function SessionPanel({
               <span className="panel-state-detail" title={status.detail}>
                 {status.detail}
               </span>
+            )}
+            {!effortName && !editingEffort && (
+              <button className="panel-effort-add" onClick={editEffort} title="Name the larger effort this session belongs to">
+                + Effort
+              </button>
             )}
           </div>
         </div>
@@ -446,50 +496,8 @@ export default function SessionPanel({
         {session.lane === "blocked" && <span className="panel-lane-since">{blockedLabel(session, now)}</span>}
       </div>
 
-      <div className="panel-effort">
-        <span className="eyebrow">Effort</span>
-        {editingEffort ? (
-          <input
-            className="panel-effort-input"
-            autoFocus
-            list="twapp-efforts"
-            value={effortDraft}
-            placeholder="Name the larger effort"
-            onChange={(e) => setEffortDraft(e.target.value)}
-            onBlur={() => saveEffort()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") saveEffort();
-              if (e.key === "Escape") setEditingEffort(false);
-            }}
-          />
-        ) : (
-          <button
-            className={`panel-effort-value${effortName ? "" : " empty"}`}
-            onClick={() => {
-              setEffortDraft(effortName ?? "");
-              setEditingEffort(true);
-            }}
-            title={session.effort?.source === "auto" ? "Found by Find related sessions; click to change" : "Click to set"}
-          >
-            {effortName ?? "None"}
-            {session.effort?.source === "auto" && <span className="panel-effort-source">found</span>}
-            {!session.effort && effortName && <span className="panel-effort-source">linked</span>}
-          </button>
-        )}
-        {session.effort && !editingEffort && (
-          <button className="icon-button small" title="Take the session out of this effort" onClick={() => hubApi.setEffort(session.key, null).catch(console.error)}>
-            &times;
-          </button>
-        )}
-        <datalist id="twapp-efforts">
-          {knownEfforts.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
-      </div>
-
       {session.slack && (
-        <div className="panel-effort panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
+        <div className="panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
           <span className="eyebrow">Slack</span>
           {session.slack.route ? (
             <>

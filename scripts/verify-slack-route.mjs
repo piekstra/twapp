@@ -58,7 +58,7 @@ try {
       };
     }, { theme, width, snapshot });
     await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
-    await page.locator('.panel-effort').first().waitFor();
+    await page.locator('.panel-head').waitFor();
     const line = page.locator('.panel-slack');
     if (shown === null) {
       assert.equal(await line.count(), 0, 'no Slack line while no route is set');
@@ -88,8 +88,8 @@ try {
         assert.match(await also.getAttribute('title'), /also matches studio/);
       }
     }
-    // The effort row and the Slack line under it, with some of the panel around them.
-    const rows = await page.locator('.panel-effort').evaluateAll(els => {
+    // The panel's head and the Slack line under it, with some of the panel around them.
+    const rows = await page.locator('.panel-head, .panel-slack').evaluateAll(els => {
       const boxes = els.map(e => e.getBoundingClientRect());
       const top = Math.min(...boxes.map(b => b.top)), bottom = Math.max(...boxes.map(b => b.bottom));
       return { x: boxes[0].left, y: Math.max(0, top - 40), width: boxes[0].width, height: bottom - top + 80 };
