@@ -152,22 +152,26 @@ fn reached(key: &str, next: impl Fn(&str) -> Vec<String>) -> Vec<String> {
 }
 
 /// The sessions forked from or started by `key`.
-fn under<'a>(key: &'a str, links: &'a LinkMap) -> impl Iterator<Item = (&'a String, &'a EffortLinks)> {
-    links.iter().filter(move |(_, s)| s.from.iter().any(|f| f == key))
+fn under<'a>(key: &'a str, links: &'a LinkMap) -> impl Iterator<Item = &'a String> {
+    links.iter().filter(move |(_, s)| s.from.iter().any(|f| f == key)).map(|(k, _)| k)
 }
 
 /// What to record so a just-started session is in an effort: the nearest one
 /// up its links, on it alone; else `name`, on every session without an effort
-/// that links join to it. Nothing when there is neither.
-fn join_plan(key: &str, name: Option<String>, links: &LinkMap) -> Option<(EffortInfo, Vec<String>)> {
+/// that links join to it. Nothing when there is neither. `alone` gives it
+/// `name` whatever its links.
+fn join_plan(key: &str, name: Option<String>, alone: bool, links: &LinkMap) -> Option<(EffortInfo, Vec<String>)> {
+    if alone {
+        return Some((EffortInfo { name: name?, source: "agent".into() }, vec![key.to_string()]));
+    }
     if let Some(effort) = effort_up(key, links) {
         return Some((effort, vec![key.to_string()]));
     }
     let effort = EffortInfo { name: name?, source: "agent".into() };
-    let unset = |k: &str| links.get(k).is_some_and(|s| s.effort.is_none());
+    let unset = |k: &str| links.contains_key(k) && effort_up(k, links).is_none();
     let group = reached(key, |k| {
         let up = links.get(k).into_iter().flat_map(|s| s.from.iter());
-        up.chain(under(k, links).map(|(k, _)| k)).filter(|k| unset(k)).cloned().collect()
+        up.chain(under(k, links)).filter(|k| unset(k)).cloned().collect()
     });
     Some((effort, group))
 }
@@ -177,7 +181,7 @@ fn join_plan(key: &str, name: Option<String>, links: &LinkMap) -> Option<(Effort
 fn effort_followers(key: &str, links: &LinkMap) -> Vec<String> {
     let name = effort_up(key, links).map(|e| e.name);
     let mut found = reached(key, |k| {
-        under(k, links).filter(|(_, s)| s.effort.as_ref().is_none_or(|e| Some(&e.name) == name.as_ref())).map(|(k, _)| k.clone()).collect()
+        under(k, links).filter(|k| effort_up(k, links).map(|e| e.name) == name).cloned().collect()
     });
     found.split_off(1)
 }
@@ -1849,11 +1853,7 @@ impl Hub {
         let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
         let effort = {
             let mut inner = self.inner.lock();
-            let mut links = effort_links(&inner.sessions);
-            if alone {
-                links.retain(|k, _| k == key);
-            }
-            let (effort, keys) = join_plan(key, name, &links)?;
+            let (effort, keys) = join_plan(key, name, alone, &effort_links(&inner.sessions))?;
             for key in keys {
                 if let Some(session) = inner.session(&key) {
                     session.effort = Some(effort.clone());
@@ -4359,7 +4359,7 @@ mod tests {
                 .collect()
         };
         let plan = |links: &LinkMap, key: &str, name: Option<&str>| {
-            join_plan(key, name.map(str::to_string), links).map(|(e, mut keys)| {
+            join_plan(key, name.map(str::to_string), false, links).map(|(e, mut keys)| {
                 keys.sort();
                 (e, keys)
             })
@@ -4368,7 +4368,7 @@ mod tests {
 
         let none = map(&[("/r", None, &[]), ("/c", None, &["/r"]), ("/g", None, &["/c"]), ("/sibling", None, &["/r"]), ("/other", None, &[])]);
         assert_eq!(plan(&none, "/g", Some("Goal")), Some((effort("Goal", "agent"), keys(&["/c", "/g", "/r", "/sibling"]))));
-        assert_eq!(plan(&none, "/other", Some("Goal")), Some((effort("Goal", "agent"), keys(&["/other"]))), "--separate");
+        assert_eq!(plan(&none, "/other", Some("Goal")), Some((effort("Goal", "agent"), keys(&["/other"]))), "no links");
         assert_eq!(plan(&none, "/g", None), None);
 
         let set = map(&[("/r", Some("Far"), &[]), ("/c", Some("Near"), &["/r"]), ("/g", None, &["/c"])]);
@@ -4386,6 +4386,8 @@ mod tests {
         assert_eq!(plan(&roots, "/g", Some("Goal")).unwrap().1, keys(&["/g", "/original", "/r", "/starter"]), "links to two roots");
         let forked = map(&[("/original", Some("First"), &[]), ("/starter", Some("Second"), &[]), ("/g", None, &["/original", "/starter"])]);
         assert_eq!(plan(&forked, "/g", None).unwrap().0.name, "First", "the original of a fork comes first, as in effortsOf");
+        assert_eq!(join_plan("/g", Some("Goal".into()), true, &forked), Some((effort("Goal", "agent"), keys(&["/g"]))), "--separate");
+        assert_eq!(effort_followers("/starter", &forked), keys(&[]), "/g takes its effort from the original");
     }
 
     #[test]
