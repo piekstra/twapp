@@ -388,11 +388,6 @@ export default function SessionPanel({
                 {status.detail}
               </span>
             )}
-            {!effortName && !editingEffort && (
-              <button className="panel-effort-add" onClick={editEffort} title="Name the larger effort this session belongs to">
-                + Effort
-              </button>
-            )}
           </div>
         </div>
         <button className="icon-button" onClick={() => setSettingsOpen(true)} title="Session settings">

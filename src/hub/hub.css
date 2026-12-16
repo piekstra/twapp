@@ -4228,24 +4228,6 @@ kbd {
   color: var(--text-1);
 }
 
-/* Takes its place on the state line at all times, so showing it moves nothing. */
-.panel-effort-add {
-  flex-shrink: 0;
-  margin-left: auto;
-  padding: 0 2px;
-  border: 0;
-  background: none;
-  color: var(--text-2);
-  font: 500 11px var(--font-ui);
-  cursor: pointer;
-  opacity: 0;
-}
-
-.panel-head:hover .panel-effort-add,
-.panel-effort-add:focus-visible {
-  opacity: 1;
-}
-
 .panel-slack {
   display: flex;
   align-items: center;
