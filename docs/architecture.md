@@ -1317,10 +1317,13 @@ it, and neither path runs twice on repeated Enter.
 ## Efforts
 
 A session's effort comes from, in order: the user (`hub.json`, source
-`user`); **Find related sessions**, which sends every hosted session's name,
+`user`); the agent that started another session for the same goal and named it
+(`twapp work --effort`, source `agent`), kept on the top-most starter in the
+window, which the sessions under it take it from, and used only when neither
+the new session nor its starters are in one; **Find related sessions**, which sends every hosted session's name,
 ticket, epic, main effort and headline to one metered small-model call and
 stores the groups it names (source `auto`, replaced on the next run, never
-over a `user` effort); and links the frontend computes on every render, which
+over a `user` or `agent` effort); and links the frontend computes on every render, which
 join sessions sharing an epic or a ticket, a fork and its parent, or a session
 and the one that started it (`started_by`). A link needs two sessions to make
 a group. A forked or started session takes the effort of the nearest session
@@ -1609,6 +1612,7 @@ long conversation) holds up no other:
 | `"wake_last_active"` | Wake the sessions the last restart stopped, failed ones again (`twapp wake --last-active`). `changed` is false when there is nothing to wake. |
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
 | `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). |
+| `{"join_effort": {"key": "<dir>", "name": "..."}}` | The effort a just-started session is in, its starters' included (`effort` in the reply), naming it when there is none and a name is given (`twapp work`). |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
 | `"ping"` | Liveness check. |
 

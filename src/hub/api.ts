@@ -270,8 +270,8 @@ export interface SessionView {
   ticket_history?: TicketHistoryEntry[];
   /** The linked ticket as last fetched. */
   ticket?: { title: string; status: string; url?: string | null } | null;
-  /** The effort the user put the session in, or one "Find related" found. */
-  effort?: { name: string; source: "user" | "auto" } | null;
+  /** The effort the user put the session in, one an agent named when it started a session for it, or one "Find related" found. */
+  effort?: { name: string; source: "user" | "agent" | "auto" } | null;
   /** The Slack route its decisions and actions go to; unset while config.yaml sets no slack_asks routes. */
   slack?: SlackRoute | null;
   epic?: string | null;

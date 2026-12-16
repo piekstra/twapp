@@ -92,6 +92,17 @@ pub fn set_effort(directory: &str, name: Option<String>) -> Result<(), String> {
     expect_ok(&HubRequest::SetEffort { key: directory.to_string(), name })
 }
 
+/// The effort a just-started session is in, its starters' included; with
+/// `name`, naming it when there is none.
+pub fn join_effort(directory: &str, name: Option<String>) -> Result<Option<String>, String> {
+    let reply = request(&HubRequest::JoinEffort { key: directory.to_string(), name })?;
+    if reply.ok {
+        Ok(reply.effort)
+    } else {
+        Err(refused(reply.error))
+    }
+}
+
 pub fn close(directory: &str) -> Result<(), String> {
     expect_ok(&HubRequest::Close(directory.to_string()))
 }

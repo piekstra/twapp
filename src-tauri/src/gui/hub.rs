@@ -101,8 +101,37 @@ use crate::cli::quick::{recent_completed, CompletedTask, Done};
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct EffortInfo {
     pub name: String,
-    /// `user` or `auto`. An effort the user set is never replaced by one found.
+    /// `user`; `agent`, named by the session that started another for it
+    /// (`twapp work --effort`); or `auto`. Only an `auto` one is replaced by
+    /// one found.
     pub source: String,
+}
+
+/// Where a started session's effort is, or goes when it has none.
+#[derive(Debug, PartialEq, Eq)]
+enum EffortPlace {
+    /// The session, or the nearest one up its starters, is in this effort.
+    In(String),
+    /// None of them is in one: naming this session, the top-most starter in
+    /// the window, names it for every session under it.
+    On(String),
+}
+
+/// Follow a session's starters up to the nearest effort, or to the top.
+/// `lookup` gives a hosted session's effort and starter.
+fn effort_place(key: &str, lookup: impl Fn(&str) -> Option<(Option<String>, Option<String>)>) -> EffortPlace {
+    let mut seen = std::collections::HashSet::new();
+    let mut top = key.to_string();
+    let mut cursor = Some(key.to_string());
+    while let Some(key) = cursor.take().filter(|k| seen.insert(k.clone())) {
+        let Some((effort, starter)) = lookup(&key) else { break };
+        if let Some(name) = effort {
+            return EffortPlace::In(name);
+        }
+        top = key;
+        cursor = starter;
+    }
+    EffortPlace::On(top)
 }
 
 /// How the user files a session: what they are focused on today, what they
@@ -1740,8 +1769,32 @@ impl Hub {
         self.emit_changed();
     }
 
+    /// The effort a just-started session is in: its own or its starters'.
+    /// When none has one and `name` is given, the top-most starter takes the
+    /// name, so every session under it is in that effort.
+    pub fn join_effort(&self, key: &str, name: Option<&str>) -> Option<String> {
+        let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
+        {
+            let mut inner = self.inner.lock();
+            let place = effort_place(key, |k| {
+                let session = inner.sessions.iter().find(|s| s.key == k)?;
+                let starter = read_session(Path::new(k)).ok().and_then(|d| d.started_by);
+                Some((session.effort.as_ref().map(|e| e.name.clone()), starter))
+            });
+            let on = match place {
+                EffortPlace::In(existing) => return Some(existing),
+                EffortPlace::On(on) => on,
+            };
+            let session = inner.session(&on)?;
+            session.effort = Some(EffortInfo { name: name.clone()?, source: "agent".into() });
+        }
+        self.persist();
+        self.emit_changed();
+        name
+    }
+
     /// Group the hosted sessions by effort with one model call. Efforts the
-    /// user set stay; earlier found ones are replaced.
+    /// user or an agent set stay; earlier found ones are replaced.
     pub fn find_efforts(&self) -> Result<usize, String> {
         let inputs: Vec<crate::summary::efforts::EffortInput> = {
             let inner = self.inner.lock();
@@ -1761,7 +1814,7 @@ impl Hub {
                             .and_then(|x| x.main_effort.clone())
                             .or(view.yaks.main_effort),
                         headline: s.summary.as_ref().map(|x| x.headline.clone()).unwrap_or_default(),
-                        user_effort: s.effort.as_ref().filter(|e| e.source == "user").map(|e| e.name.clone()),
+                        user_effort: s.effort.as_ref().filter(|e| e.source != "auto").map(|e| e.name.clone()),
                     }
                 })
                 .collect()
@@ -2836,6 +2889,14 @@ impl Hub {
                     HubReply::err("the session is not open in the window".to_string())
                 }
             }
+            Ok(HubRequest::JoinEffort { key, name }) => {
+                let key = session_key(&key);
+                if self.is_hosted(&key) {
+                    HubReply { effort: self.join_effort(&key, name.as_deref()), ..HubReply::ok(Some(key)) }
+                } else {
+                    HubReply::err("the session is not open in the window".to_string())
+                }
+            }
             Ok(HubRequest::Prompting(key)) => {
                 let key = session_key(&key);
                 let state = self.inner.lock().sessions.iter().find(|s| s.key == key).map(|s| s.status.state);
@@ -3089,6 +3150,9 @@ pub enum HubRequest {
     Prompting(String),
     /// Put a hosted session in an effort; `None` takes it out.
     SetEffort { key: String, name: Option<String> },
+    /// The effort a just-started session is in, its starters' included,
+    /// naming it when there is none (`twapp work --effort`).
+    JoinEffort { key: String, name: Option<String> },
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -3106,6 +3170,9 @@ pub struct HubReply {
     /// agent, rather than finding it already so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
+    /// For `join_effort`: the effort the session is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl HubReply {
@@ -4203,6 +4270,27 @@ mod tests {
         assert_eq!(launch_kind(Some("claude --session-id abc")), "new");
         assert_eq!(launch_kind(Some("codex -C '/w'")), "new");
         assert_eq!(launch_kind(None), "new");
+    }
+
+    #[test]
+    fn a_started_session_takes_the_nearest_effort_up_its_starters_or_names_the_top() {
+        let place = |sessions: &[(&str, Option<&str>, Option<&str>)], key: &str| {
+            effort_place(key, |k| {
+                sessions
+                    .iter()
+                    .find(|(s, ..)| *s == k)
+                    .map(|(_, effort, starter)| (effort.map(str::to_string), starter.map(str::to_string)))
+            })
+        };
+        let none = [("/r", None, None), ("/c", None, Some("/r")), ("/g", None, Some("/c"))];
+        assert_eq!(place(&none, "/g"), EffortPlace::On("/r".into()));
+        assert_eq!(place(&none, "/r"), EffortPlace::On("/r".into()), "started outside a session, or with --separate");
+        let set = [("/r", Some("Far"), None), ("/c", Some("Near"), Some("/r")), ("/g", None, Some("/c"))];
+        assert_eq!(place(&set, "/g"), EffortPlace::In("Near".into()));
+        let closed = [("/c", None, Some("/gone")), ("/g", None, Some("/c"))];
+        assert_eq!(place(&closed, "/g"), EffortPlace::On("/c".into()), "the starter's own starter left the window");
+        let looped = [("/a", None, Some("/b")), ("/b", None, Some("/a"))];
+        assert_eq!(place(&looped, "/a"), EffortPlace::On("/b".into()));
     }
 
     #[test]

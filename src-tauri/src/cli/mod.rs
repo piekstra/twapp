@@ -90,6 +90,11 @@ pub enum Commands {
         /// command: its work is not part of that session's
         #[arg(long)]
         separate: bool,
+        /// Name the larger effort the new session and the one running this
+        /// command both serve, in at most 40 characters. An effort that
+        /// session is already in is kept.
+        #[arg(long)]
+        effort: Option<String>,
     },
     /// Resume session in current directory
     #[command(after_help = "Examples:\n  twapp resume              Continue where you left off\n  twapp resume --fork       New session with context from current one\n  twapp resume --fork --provider codex  Copy into another harness")]
@@ -806,6 +811,7 @@ pub fn run(cmd: Commands) -> i32 {
             quick,
             brief,
             separate,
+            effort,
         } => cmd_work(
             ticket,
             name,
@@ -823,6 +829,7 @@ pub fn run(cmd: Commands) -> i32 {
                 running_in: std::env::var("TWAPP_SESSION_KEY").ok(),
                 separate,
             },
+            effort,
         ),
         Commands::Resume { fork, provider } => cmd_resume(fork, provider),
         Commands::Status { json } => cmd_status(json),
@@ -959,6 +966,7 @@ pub fn run(cmd: Commands) -> i32 {
 }
 
 pub struct SessionCreationResult {
+    pub directory: String,
     pub name: String,
     pub color: String,
     pub app_args: Vec<String>,
@@ -1255,6 +1263,7 @@ pub fn create_session_core(
     }
 
     Ok(SessionCreationResult {
+        directory: work_dir.to_string_lossy().to_string(),
         name: window_name,
         color,
         app_args,
@@ -1273,6 +1282,7 @@ fn cmd_work(
     chrome: bool,
     background: bool,
     new: NewSession,
+    effort: Option<String>,
 ) -> i32 {
     if ticket_id.is_none() && session_name.is_none() {
         eprintln!("Error: Provide a ticket or --name for the session.");
@@ -1335,6 +1345,7 @@ fn cmd_work(
         return 1;
     }
 
+    let in_session = new.running_in.as_deref().is_some_and(|k| !k.is_empty()) && !new.separate;
     let result = match create_session_core(
         ticket_id,
         session_name,
@@ -1364,6 +1375,16 @@ fn cmd_work(
     if let Err(e) = opened {
         eprintln!("Error: {}", e);
         return 1;
+    }
+
+    // The session is open by now, so an effort that cannot be set is only said.
+    let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+    if effort.is_some() || in_session {
+        match hub_link::join_effort(&result.directory, effort) {
+            Ok(Some(name)) => println!("Effort: {}", name),
+            Ok(None) => println!("It is listed under this session, and their effort has no name. Name what both serve: twapp effort \"<name>\""),
+            Err(e) => eprintln!("The session is open, but its effort could not be read or set: {}", e),
+        }
     }
 
     0
@@ -3635,6 +3656,8 @@ mod starter_tests {
         use clap::Parser;
         let cli = crate::Cli::try_parse_from(["twapp", "work", "--name", "x", "--quick", "--separate"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Work { separate: true, quick: true, .. })));
+        let cli = crate::Cli::try_parse_from(["twapp", "work", "--name", "x", "--effort", "Partner cutover"]).unwrap();
+        assert!(matches!(cli.command, Some(super::Commands::Work { effort: Some(ref e), .. }) if e == "Partner cutover"));
         let cli = crate::Cli::try_parse_from(["twapp", "group", "--backfill", "--yes"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Group { backfill: true, yes: true, under: None, .. })));
         let cli = crate::Cli::try_parse_from(["twapp", "group", "--under", "/w/lead", "--dir", "/w/a"]).unwrap();

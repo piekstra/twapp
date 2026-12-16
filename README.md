@@ -219,7 +219,7 @@ These calls use your harness account. The overview shows what they used over the
 
 ### Efforts: sessions that serve the same larger goal
 
-Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from or started by the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set; it is counted with the other smart features. List rows and cards show each session's effort.
+Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`), or an agent named when it started another session for the same goal (`twapp work --effort`); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from or started by the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set; it is counted with the other smart features. List rows and cards show each session's effort.
 
 ### Waiting on: blockers outside the session
 
@@ -344,7 +344,7 @@ The window shows a note with **Try again** while a route is stopped. Other route
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |
-| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--separate` so a session started from another is not listed under it) |
+| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--effort` to name the larger effort a session started from another shares with it, `--separate` so it is not listed under it) |
 | `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
