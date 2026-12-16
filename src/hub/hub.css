@@ -3217,6 +3217,12 @@ kbd {
   text-overflow: ellipsis;
 }
 
+/* The tooltip needs a pointer; a keyboard user sees the whole text. */
+.suggestion-line:has(:focus-visible) .suggestion-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .suggestion-text strong {
   color: var(--text-1);
   font-weight: 600;
@@ -3242,8 +3248,10 @@ kbd {
   background: var(--surface-2);
 }
 
-.name-suggestion {
+/* A notice that explains itself, its buttons under the text. */
+.panel-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 0 14px 10px;
@@ -3254,18 +3262,10 @@ kbd {
   color: var(--text-2);
 }
 
-.name-suggestion-text {
-  flex: 1;
+.panel-notice-text {
+  flex: 1 0 100%;
   min-width: 0;
   line-height: 1.35;
-}
-
-.name-suggestion-stacked {
-  flex-wrap: wrap;
-}
-
-.name-suggestion-stacked .name-suggestion-text {
-  flex-basis: 100%;
 }
 
 .overview-return {
