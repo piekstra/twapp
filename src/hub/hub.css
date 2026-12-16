@@ -1132,7 +1132,6 @@ kbd {
 }
 
 .panel-state-since {
-  color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 
