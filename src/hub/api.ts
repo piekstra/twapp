@@ -605,7 +605,7 @@ export function sinceLabel(iso: string, now = Date.now()): string {
 }
 
 /**
- * The effort each session belongs to: the one the user set, else one "Find
+ * The effort each session belongs to: the one the user set or an agent named, else one "Find
  * related sessions" found, else a group the sessions' own links make (the same
  * epic or ticket, one forked from or started by the other). A forked or
  * started session takes the effort of the nearest session up its links that

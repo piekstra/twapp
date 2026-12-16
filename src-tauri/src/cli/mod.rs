@@ -304,7 +304,8 @@ pub enum Commands {
         #[command(subcommand)]
         command: slack::SlackCommands,
     },
-    /// Show or set the larger effort the session belongs to in the window
+    /// Show or set the larger effort the session belongs to in the window.
+    /// A change also goes to the sessions under it that share it
     #[command(after_help = "Examples:\n  twapp effort                       Show this session's effort\n  twapp effort \"Payments integration\"\n  twapp effort --clear")]
     Effort {
         name: Option<String>,
@@ -1348,6 +1349,7 @@ fn cmd_work(
         return 1;
     }
 
+    let separate = new.separate;
     let result = match create_session_core(
         ticket_id,
         session_name,
@@ -1382,7 +1384,7 @@ fn cmd_work(
     // The session is open by now, so an effort that cannot be set is only said.
     let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
     if effort.is_some() || result.started_by.is_some() {
-        match hub_link::join_effort(&result.directory, effort) {
+        match hub_link::join_effort(&result.directory, effort, separate) {
             Ok(Some(name)) => println!("Effort: {}", name),
             Ok(None) => println!("It is listed under this session, and their effort has no name. Name what both serve: twapp effort \"<name>\""),
             Err(e) => eprintln!("The session is open, but its effort could not be read or set: {}", e),

@@ -93,9 +93,9 @@ pub fn set_effort(directory: &str, name: Option<String>) -> Result<(), String> {
 }
 
 /// The effort a just-started session is in, its starters' included; with
-/// `name`, naming it when there is none.
-pub fn join_effort(directory: &str, name: Option<String>) -> Result<Option<String>, String> {
-    joined(request(&HubRequest::JoinEffort { key: directory.to_string(), name })?)
+/// `name`, naming it when there is none. `alone` leaves its links out.
+pub fn join_effort(directory: &str, name: Option<String>, alone: bool) -> Result<Option<String>, String> {
+    joined(request(&HubRequest::JoinEffort { key: directory.to_string(), name, alone })?)
 }
 
 fn joined(reply: HubReply) -> Result<Option<String>, String> {

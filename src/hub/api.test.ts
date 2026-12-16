@@ -163,6 +163,15 @@ describe("effortsOf", () => {
     }
   });
 
+  it("takes the original's effort before the starter's, as effort_up in hub.rs does", () => {
+    const list = [
+      session({ key: "/w/starter", effort: { name: "Second", source: "user" } }),
+      session({ key: "/w/original", session_id: "o-id", effort: { name: "First", source: "user" } }),
+      session({ key: "/w/g", forked_from: "o-id", started_by: "/w/starter" }),
+    ];
+    expect(effortsOf(list).get("/w/g")).toBe("First");
+  });
+
   it("names a loop of starters after one of its sessions without hanging", () => {
     const list = [session({ key: "/w/a", name: "A", started_by: "/w/b" }), session({ key: "/w/b", name: "B", started_by: "/w/a" })];
     const efforts = effortsOf(list);

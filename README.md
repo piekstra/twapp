@@ -219,7 +219,7 @@ These calls use your harness account. The overview shows what they used over the
 
 ### Efforts: sessions that serve the same larger goal
 
-Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`), or an agent named when it started another session for the same goal (`twapp work --effort`); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from or started by the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set or an agent named; it is counted with the other smart features. List rows and cards show each session's effort.
+Within each lane, the overview groups sessions by effort: an effort with two or more sessions in the lane gets its own heading, and the other sessions show their effort on their card. Lanes fold from their headers (Blocked starts folded). A session's effort is, in order: one you set in its panel (or with `twapp effort <name>`), or an agent named when it started another session for the same goal (`twapp work --effort`, which joins the effort the starter is already in, if any); one **Find related sessions** found; or a group its links make, when two sessions share an epic or a ticket, or one was forked from or started by the other. **Find related sessions** makes one small-model call over every session's name, ticket and main effort, and never changes an effort you set or an agent named; it is counted with the other smart features. List rows and cards show each session's effort.
 
 ### Waiting on: blockers outside the session
 
@@ -360,7 +360,7 @@ The window shows a note with **Try again** while a route is stopped. Other route
 | `twapp install-skill` | Install the twapp skills for agents |
 | `twapp yaks [--json]`, `twapp yaks --all [--days N]` | The session's main effort and tangents, or tangents across all sessions |
 | `twapp journal [day\|period] [--paragraph]` | Read a concise bullet recap, or its paragraph overview, for a day, week, month, or year |
-| `twapp effort [name\|--clear]` | Show or set the larger effort the session belongs to |
+| `twapp effort [name\|--clear]` | Show or set the larger effort the session belongs to; a change also goes to the sessions under it that share it |
 | `twapp ungroup` | List the session in its own lane instead of under the session that started it |
 | `twapp group --under <dir>` | List the session under another session |
 | `twapp group --backfill [--yes]` | Find the session that started each older session in Claude's transcripts, and with `--yes` list them under it |

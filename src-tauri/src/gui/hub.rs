@@ -117,60 +117,68 @@ struct EffortLinks {
 
 type LinkMap = HashMap<String, EffortLinks>;
 
-/// The nearest effort up a session's links, its own first, or the session
-/// the links lead to when none has one. `effortsOf` in `src/hub/api.ts`
-/// walks the same links in the same order for sessions with none recorded.
-fn effort_up(key: &str, links: &LinkMap) -> Result<EffortInfo, String> {
+/// The nearest effort up a session's links, its own first. `effortsOf` in
+/// `src/hub/api.ts` walks the same links in the same order for sessions with
+/// none recorded; keep the two in step.
+fn effort_up(key: &str, links: &LinkMap) -> Option<EffortInfo> {
     let mut seen = std::collections::HashSet::new();
-    let mut queue = std::collections::VecDeque::from([key.to_string()]);
-    let mut top = None;
+    let mut queue = std::collections::VecDeque::from([key]);
     while let Some(key) = queue.pop_front() {
-        let Some(session) = links.get(&key) else { continue };
-        if !seen.insert(key.clone()) {
+        let Some(session) = links.get(key) else { continue };
+        if !seen.insert(key) {
             continue;
         }
-        if let Some(effort) = &session.effort {
-            return Ok(effort.clone());
+        if session.effort.is_some() {
+            return session.effort.clone();
         }
-        if !session.from.iter().any(|f| links.contains_key(f)) {
-            top = Some(key.clone());
-        }
-        queue.extend(session.from.iter().cloned());
+        queue.extend(session.from.iter().map(String::as_str));
     }
-    // Links that only loop lead nowhere: their first key stands for them, the
-    // same one from anywhere in the loop.
-    Err(top.or_else(|| seen.into_iter().min()).unwrap_or_else(|| key.to_string()))
+    None
+}
+
+/// Every session reached from `key` through `next`, `key` first.
+fn reached(key: &str, next: impl Fn(&str) -> Vec<String>) -> Vec<String> {
+    let mut found = vec![key.to_string()];
+    let mut at = 0;
+    while at < found.len() {
+        for k in next(&found[at]) {
+            if !found.contains(&k) {
+                found.push(k);
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
+/// The sessions forked from or started by `key`.
+fn under<'a>(key: &'a str, links: &'a LinkMap) -> impl Iterator<Item = (&'a String, &'a EffortLinks)> {
+    links.iter().filter(move |(_, s)| s.from.iter().any(|f| f == key))
 }
 
 /// What to record so a just-started session is in an effort: the nearest one
-/// up its links, on it alone; else `name`, on every session whose links lead
-/// where its do. Nothing when there is neither.
+/// up its links, on it alone; else `name`, on every session without an effort
+/// that links join to it. Nothing when there is neither.
 fn join_plan(key: &str, name: Option<String>, links: &LinkMap) -> Option<(EffortInfo, Vec<String>)> {
-    match effort_up(key, links) {
-        Ok(effort) => Some((effort, vec![key.to_string()])),
-        Err(top) => {
-            let effort = EffortInfo { name: name?, source: "agent".into() };
-            let keys = links.keys().filter(|k| effort_up(k, links).err().as_ref() == Some(&top)).cloned().collect();
-            Some((effort, keys))
-        }
+    if let Some(effort) = effort_up(key, links) {
+        return Some((effort, vec![key.to_string()]));
     }
+    let effort = EffortInfo { name: name?, source: "agent".into() };
+    let unset = |k: &str| links.get(k).is_some_and(|s| s.effort.is_none());
+    let group = reached(key, |k| {
+        let up = links.get(k).into_iter().flat_map(|s| s.from.iter());
+        up.chain(under(k, links).map(|(k, _)| k)).filter(|k| unset(k)).cloned().collect()
+    });
+    Some((effort, group))
 }
 
-/// The sessions down the links from `key` in the same effort, which follow
-/// it when the user changes or clears that effort.
+/// The sessions down the links from `key` in the effort it is in, recorded or
+/// taken from its links, which follow it when that effort changes.
 fn effort_followers(key: &str, links: &LinkMap) -> Vec<String> {
-    let Some(name) = links.get(key).and_then(|s| s.effort.as_ref()).map(|e| e.name.clone()) else { return Vec::new() };
-    let mut found = vec![key.to_string()];
-    let mut next = 0;
-    while next < found.len() {
-        let from = found[next].clone();
-        for (k, session) in links {
-            if session.from.contains(&from) && session.effort.as_ref().is_some_and(|e| e.name == name) && !found.contains(k) {
-                found.push(k.clone());
-            }
-        }
-        next += 1;
-    }
+    let Some(name) = effort_up(key, links).map(|e| e.name) else { return Vec::new() };
+    let mut found = reached(key, |k| {
+        under(k, links).filter(|(_, s)| s.effort.as_ref().is_none_or(|e| e.name == name)).map(|(k, _)| k.clone()).collect()
+    });
     found.split_off(1)
 }
 
@@ -1836,12 +1844,16 @@ impl Hub {
     }
 
     /// Record the effort of a just-started session (`join_plan`), and say
-    /// which it is in.
-    pub fn join_effort(&self, key: &str, name: Option<&str>) -> Option<String> {
+    /// which it is in. `alone` (`--separate`) names it without its links.
+    pub fn join_effort(&self, key: &str, name: Option<&str>, alone: bool) -> Option<String> {
         let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
         let effort = {
             let mut inner = self.inner.lock();
-            let (effort, keys) = join_plan(key, name, &effort_links(&inner.sessions))?;
+            let mut links = effort_links(&inner.sessions);
+            if alone {
+                links.retain(|k, _| k == key);
+            }
+            let (effort, keys) = join_plan(key, name, &links)?;
             for key in keys {
                 if let Some(session) = inner.session(&key) {
                     session.effort = Some(effort.clone());
@@ -2950,10 +2962,10 @@ impl Hub {
                     HubReply::err("the session is not open in the window".to_string())
                 }
             }
-            Ok(HubRequest::JoinEffort { key, name }) => {
+            Ok(HubRequest::JoinEffort { key, name, alone }) => {
                 let key = session_key(&key);
                 if self.is_hosted(&key) {
-                    HubReply { effort: self.join_effort(&key, name.as_deref()), ..HubReply::ok(Some(key)) }
+                    HubReply { effort: self.join_effort(&key, name.as_deref(), alone), ..HubReply::ok(Some(key)) }
                 } else {
                     HubReply::err("the session is not open in the window".to_string())
                 }
@@ -3212,8 +3224,9 @@ pub enum HubRequest {
     /// Put a hosted session in an effort; `None` takes it out.
     SetEffort { key: String, name: Option<String> },
     /// The effort a just-started session is in, its starters' included,
-    /// naming it when there is none (`twapp work --effort`).
-    JoinEffort { key: String, name: Option<String> },
+    /// naming it when there is none (`twapp work --effort`). `alone` leaves
+    /// its links out.
+    JoinEffort { key: String, name: Option<String>, alone: bool },
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -4369,22 +4382,31 @@ mod tests {
         // top before the starter, and still ends there.
         let both = map(&[("/r", None, &[]), ("/c", None, &["/r"]), ("/g", None, &["/r", "/c"])]);
         assert_eq!(plan(&both, "/g", Some("Goal")).unwrap().1, keys(&["/c", "/g", "/r"]));
+        let roots = map(&[("/r", None, &[]), ("/starter", None, &["/r"]), ("/original", None, &[]), ("/g", None, &["/original", "/starter"])]);
+        assert_eq!(plan(&roots, "/g", Some("Goal")).unwrap().1, keys(&["/g", "/original", "/r", "/starter"]), "links to two roots");
         let forked = map(&[("/original", Some("First"), &[]), ("/starter", Some("Second"), &[]), ("/g", None, &["/original", "/starter"])]);
         assert_eq!(plan(&forked, "/g", None).unwrap().0.name, "First", "the original of a fork comes first, as in effortsOf");
     }
 
     #[test]
     fn changing_an_effort_takes_the_sessions_under_it_that_share_it() {
-        let links: LinkMap = [("/r", "Goal", ""), ("/c", "Goal", "/r"), ("/g", "Goal", "/c"), ("/own", "Own", "/r"), ("/apart", "Goal", "")]
-            .iter()
-            .map(|(k, name, from)| {
-                let effort = Some(EffortInfo { name: name.to_string(), source: "agent".into() });
-                (k.to_string(), EffortLinks { effort, from: vec![from.to_string()] })
-            })
-            .collect();
-        assert_eq!(effort_followers("/r", &links), ["/c", "/g"]);
-        assert_eq!(effort_followers("/c", &links), ["/g"], "not the session that started it");
-        assert!(effort_followers("/gone", &links).is_empty());
+        let links: LinkMap = [
+            ("/r", Some("Goal"), ""),
+            ("/unset", None, "/r"),
+            ("/g", Some("Goal"), "/unset"),
+            ("/own", Some("Own"), "/r"),
+            ("/apart", Some("Goal"), ""),
+            ("/alone", None, ""),
+        ]
+        .iter()
+        .map(|(k, name, from)| {
+            let effort = name.map(|n| EffortInfo { name: n.to_string(), source: "agent".into() });
+            (k.to_string(), EffortLinks { effort, from: vec![from.to_string()] })
+        })
+        .collect();
+        assert_eq!(effort_followers("/r", &links), ["/unset", "/g"], "past one that only takes the effort from its link");
+        assert_eq!(effort_followers("/unset", &links), ["/g"], "not the session that started it");
+        assert!(effort_followers("/alone", &links).is_empty());
     }
 
     #[test]
