@@ -611,6 +611,8 @@ export function sinceLabel(iso: string, now = Date.now()): string {
  * started session takes the effort of the nearest session up its links that
  * has one. A group of linked sessions is named after its epic or ticket, else
  * after its top-most starter or original. A link needs two sessions.
+ * `effort_up` in `src-tauri/src/gui/hub.rs` walks the same links in the same
+ * order when a session starts another.
  */
 export function effortsOf(sessions: SessionView[]): Map<string, string> {
   const result = new Map<string, string>();

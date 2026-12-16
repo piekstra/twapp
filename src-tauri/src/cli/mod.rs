@@ -2461,12 +2461,10 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
             return 1;
         }
     };
-    // One taken from the session's links is not in its own record.
-    let name = match view["effort"]["name"].as_str() {
-        Some(name) => Some(name.to_string()),
-        None => hub_link::join_effort(&key, None).unwrap_or(None),
-    };
-    println!("{}", name.as_deref().unwrap_or("No effort set."));
+    match view["effort"]["name"].as_str() {
+        Some(name) => println!("{}", name),
+        None => println!("No effort set."),
+    }
     0
 }
 

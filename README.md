@@ -344,7 +344,7 @@ The window shows a note with **Try again** while a route is stopped. Other route
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |
-| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--effort` to name the larger effort a session started from another shares with it, `--separate` so it is not listed under it) |
+| `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--effort` to name the larger effort it shares with the session that started it, or its own with `--separate` or outside a session, `--separate` so it is not listed under it) |
 | `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
