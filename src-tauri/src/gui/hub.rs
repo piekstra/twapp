@@ -173,11 +173,11 @@ fn join_plan(key: &str, name: Option<String>, links: &LinkMap) -> Option<(Effort
 }
 
 /// The sessions down the links from `key` in the effort it is in, recorded or
-/// taken from its links, which follow it when that effort changes.
+/// taken from its links, or in none as it is: they follow it when that changes.
 fn effort_followers(key: &str, links: &LinkMap) -> Vec<String> {
-    let Some(name) = effort_up(key, links).map(|e| e.name) else { return Vec::new() };
+    let name = effort_up(key, links).map(|e| e.name);
     let mut found = reached(key, |k| {
-        under(k, links).filter(|(_, s)| s.effort.as_ref().is_none_or(|e| e.name == name)).map(|(k, _)| k.clone()).collect()
+        under(k, links).filter(|(_, s)| s.effort.as_ref().is_none_or(|e| Some(&e.name) == name.as_ref())).map(|(k, _)| k.clone()).collect()
     });
     found.split_off(1)
 }
@@ -4396,7 +4396,9 @@ mod tests {
             ("/g", Some("Goal"), "/unset"),
             ("/own", Some("Own"), "/r"),
             ("/apart", Some("Goal"), ""),
-            ("/alone", None, ""),
+            ("/unnamed", None, ""),
+            ("/started", None, "/unnamed"),
+            ("/named", Some("Own"), "/unnamed"),
         ]
         .iter()
         .map(|(k, name, from)| {
@@ -4406,7 +4408,7 @@ mod tests {
         .collect();
         assert_eq!(effort_followers("/r", &links), ["/unset", "/g"], "past one that only takes the effort from its link");
         assert_eq!(effort_followers("/unset", &links), ["/g"], "not the session that started it");
-        assert!(effort_followers("/alone", &links).is_empty());
+        assert_eq!(effort_followers("/unnamed", &links), ["/started"], "naming a group that has no effort yet");
     }
 
     #[test]
