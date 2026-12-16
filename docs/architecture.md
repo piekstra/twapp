@@ -1318,12 +1318,13 @@ it, and neither path runs twice on repeated Enter.
 
 A session's effort comes from, in order: the user (`hub.json`, source
 `user`); the agent that started another session for the same goal and named it
-(`twapp work --effort`, source `agent`), kept on the top-most starter in the
-window, which the sessions under it take it from, and used only when neither
-the new session nor its starters are in one; **Find related sessions**, which sends every hosted session's name,
-ticket, epic, main effort and headline to one metered small-model call and
-stores the groups it names (source `auto`, replaced on the next run, never
-over a `user` or `agent` effort); and links the frontend computes on every render, which
+(`twapp work --effort`, source `agent`), kept on the farthest session up the
+new one's links (`forked_from`, `started_by`) and used only when none of them
+is in an effort; **Find related sessions**, which sends every hosted session's
+name, ticket, epic, main effort and headline to one metered small-model call
+and stores the groups it names (source `auto`, replaced on the next run, never
+over a `user` or `agent` effort, the session's own or one it takes from its
+links); and links the frontend computes on every render, which
 join sessions sharing an epic or a ticket, a fork and its parent, or a session
 and the one that started it (`started_by`). A link needs two sessions to make
 a group. A forked or started session takes the effort of the nearest session

@@ -107,31 +107,62 @@ pub struct EffortInfo {
     pub source: String,
 }
 
-/// Where a started session's effort is, or goes when it has none.
+/// Where a session's effort is, or goes when it has none.
 #[derive(Debug, PartialEq, Eq)]
 enum EffortPlace {
-    /// The session, or the nearest one up its starters, is in this effort.
+    /// The session, or the nearest one up its links, is in this effort.
     In(String),
-    /// None of them is in one: naming this session, the top-most starter in
-    /// the window, names it for every session under it.
+    /// None of them is in one: naming this session, the farthest up the
+    /// links, names it for every session under it.
     On(String),
 }
 
-/// Follow a session's starters up to the nearest effort, or to the top.
-/// `lookup` gives a hosted session's effort and starter.
-fn effort_place(key: &str, lookup: impl Fn(&str) -> Option<(Option<String>, Option<String>)>) -> EffortPlace {
+/// A hosted session's effort, and the hosted sessions it comes from: the one
+/// it was forked from, then the one that started it.
+struct EffortLinks {
+    effort: Option<String>,
+    from: Vec<String>,
+}
+
+/// Follow a session's links to the nearest effort, or to the farthest
+/// session. `effortsOf` in `src/hub/api.ts` walks the same links in the same
+/// order for what the window shows; keep the two in step.
+fn effort_place(key: &str, links: &HashMap<String, EffortLinks>) -> EffortPlace {
     let mut seen = std::collections::HashSet::new();
     let mut top = key.to_string();
-    let mut cursor = Some(key.to_string());
-    while let Some(key) = cursor.take().filter(|k| seen.insert(k.clone())) {
-        let Some((effort, starter)) = lookup(&key) else { break };
-        if let Some(name) = effort {
-            return EffortPlace::In(name);
+    let mut queue = std::collections::VecDeque::from([key.to_string()]);
+    while let Some(key) = queue.pop_front() {
+        let Some(session) = links.get(&key) else { continue };
+        if !seen.insert(key.clone()) {
+            continue;
         }
+        if let Some(name) = &session.effort {
+            return EffortPlace::In(name.clone());
+        }
+        queue.extend(session.from.iter().cloned());
         top = key;
-        cursor = starter;
     }
     EffortPlace::On(top)
+}
+
+/// Every hosted session's links, with the efforts `keep` accepts.
+fn effort_links(sessions: &[HubSession], keep: impl Fn(&EffortInfo) -> bool) -> HashMap<String, EffortLinks> {
+    let data: Vec<_> = sessions.iter().map(|s| (s, read_session(Path::new(&s.key)).ok())).collect();
+    let by_id: HashMap<String, &str> = data
+        .iter()
+        .filter_map(|(s, d)| {
+            let d = d.as_ref()?;
+            Some((d.display_session_id(d.provider.unwrap_or(AgentProvider::Claude))?, s.key.as_str()))
+        })
+        .collect();
+    data.iter()
+        .map(|(s, d)| {
+            let forked = d.as_ref().and_then(|d| d.forked_from.as_ref()).and_then(|id| by_id.get(id)).map(|k| k.to_string());
+            let started = d.as_ref().and_then(|d| d.started_by.clone());
+            let effort = s.effort.as_ref().filter(|e| keep(e)).map(|e| e.name.clone());
+            (s.key.clone(), EffortLinks { effort, from: forked.into_iter().chain(started).collect() })
+        })
+        .collect()
 }
 
 /// How the user files a session: what they are focused on today, what they
@@ -1769,18 +1800,14 @@ impl Hub {
         self.emit_changed();
     }
 
-    /// The effort a just-started session is in: its own or its starters'.
-    /// When none has one and `name` is given, the top-most starter takes the
-    /// name, so every session under it is in that effort.
+    /// The effort a just-started session is in: its own or the nearest up its
+    /// links. When none has one and `name` is given, the farthest session up
+    /// the links takes the name, so every session under it is in that effort.
     pub fn join_effort(&self, key: &str, name: Option<&str>) -> Option<String> {
         let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
         {
             let mut inner = self.inner.lock();
-            let place = effort_place(key, |k| {
-                let session = inner.sessions.iter().find(|s| s.key == k)?;
-                let starter = read_session(Path::new(k)).ok().and_then(|d| d.started_by);
-                Some((session.effort.as_ref().map(|e| e.name.clone()), starter))
-            });
+            let place = effort_place(key, &effort_links(&inner.sessions, |_| true));
             let on = match place {
                 EffortPlace::In(existing) => return Some(existing),
                 EffortPlace::On(on) => on,
@@ -1798,6 +1825,7 @@ impl Hub {
     pub fn find_efforts(&self) -> Result<usize, String> {
         let inputs: Vec<crate::summary::efforts::EffortInput> = {
             let inner = self.inner.lock();
+            let chosen = effort_links(&inner.sessions, |e| e.source != "auto");
             inner
                 .sessions
                 .iter()
@@ -1814,7 +1842,10 @@ impl Hub {
                             .and_then(|x| x.main_effort.clone())
                             .or(view.yaks.main_effort),
                         headline: s.summary.as_ref().map(|x| x.headline.clone()).unwrap_or_default(),
-                        user_effort: s.effort.as_ref().filter(|e| e.source != "auto").map(|e| e.name.clone()),
+                        user_effort: match effort_place(&s.key, &chosen) {
+                            EffortPlace::In(name) => Some(name),
+                            EffortPlace::On(_) => None,
+                        },
                     }
                 })
                 .collect()
@@ -1828,8 +1859,13 @@ impl Hub {
                     session.effort = None;
                 }
             }
+            // A session under one whose effort was chosen is in that effort too.
+            let chosen = effort_links(&inner.sessions, |_| true);
             for (name, keys) in &groups {
                 for key in keys {
+                    if matches!(effort_place(key, &chosen), EffortPlace::In(_)) {
+                        continue;
+                    }
                     if let Some(session) = inner.session(key) {
                         if session.effort.is_none() {
                             session.effort = Some(EffortInfo { name: name.clone(), source: "auto".into() });
@@ -4273,24 +4309,35 @@ mod tests {
     }
 
     #[test]
-    fn a_started_session_takes_the_nearest_effort_up_its_starters_or_names_the_top() {
-        let place = |sessions: &[(&str, Option<&str>, Option<&str>)], key: &str| {
-            effort_place(key, |k| {
-                sessions
-                    .iter()
-                    .find(|(s, ..)| *s == k)
-                    .map(|(_, effort, starter)| (effort.map(str::to_string), starter.map(str::to_string)))
-            })
+    fn a_session_takes_the_nearest_effort_up_its_links_or_names_the_farthest() {
+        let place = |sessions: &[(&str, Option<&str>, &[&str])], key: &str| {
+            let links = sessions
+                .iter()
+                .map(|(k, effort, from)| {
+                    let from = from.iter().map(|f| f.to_string()).collect();
+                    (k.to_string(), EffortLinks { effort: effort.map(str::to_string), from })
+                })
+                .collect();
+            effort_place(key, &links)
         };
-        let none = [("/r", None, None), ("/c", None, Some("/r")), ("/g", None, Some("/c"))];
+        let none: [(&str, Option<&str>, &[&str]); 3] = [("/r", None, &[]), ("/c", None, &["/r"]), ("/g", None, &["/c"])];
         assert_eq!(place(&none, "/g"), EffortPlace::On("/r".into()));
         assert_eq!(place(&none, "/r"), EffortPlace::On("/r".into()), "started outside a session, or with --separate");
-        let set = [("/r", Some("Far"), None), ("/c", Some("Near"), Some("/r")), ("/g", None, Some("/c"))];
-        assert_eq!(place(&set, "/g"), EffortPlace::In("Near".into()));
-        let closed = [("/c", None, Some("/gone")), ("/g", None, Some("/c"))];
-        assert_eq!(place(&closed, "/g"), EffortPlace::On("/c".into()), "the starter's own starter left the window");
-        let looped = [("/a", None, Some("/b")), ("/b", None, Some("/a"))];
-        assert_eq!(place(&looped, "/a"), EffortPlace::On("/b".into()));
+        assert_eq!(
+            place(&[("/r", Some("Far"), &[]), ("/c", Some("Near"), &["/r"]), ("/g", None, &["/c"])], "/g"),
+            EffortPlace::In("Near".into())
+        );
+        assert_eq!(
+            place(&[("/c", None, &["/gone"]), ("/g", None, &["/c"])], "/g"),
+            EffortPlace::On("/c".into()),
+            "the starter's own starter left the window"
+        );
+        assert_eq!(place(&[("/a", None, &["/b"]), ("/b", None, &["/a"])], "/a"), EffortPlace::On("/b".into()));
+        assert_eq!(
+            place(&[("/forked", Some("First"), &[]), ("/starter", Some("Second"), &[]), ("/g", None, &["/forked", "/starter"])], "/g"),
+            EffortPlace::In("First".into()),
+            "the original of a fork comes before the starter, as in effortsOf"
+        );
     }
 
     #[test]

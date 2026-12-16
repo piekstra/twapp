@@ -967,6 +967,8 @@ pub fn run(cmd: Commands) -> i32 {
 
 pub struct SessionCreationResult {
     pub directory: String,
+    /// The session it is listed under.
+    pub started_by: Option<String>,
     pub name: String,
     pub color: String,
     pub app_args: Vec<String>,
@@ -1264,6 +1266,7 @@ pub fn create_session_core(
 
     Ok(SessionCreationResult {
         directory: work_dir.to_string_lossy().to_string(),
+        started_by: session_data.started_by,
         name: window_name,
         color,
         app_args,
@@ -1345,7 +1348,6 @@ fn cmd_work(
         return 1;
     }
 
-    let in_session = new.running_in.as_deref().is_some_and(|k| !k.is_empty()) && !new.separate;
     let result = match create_session_core(
         ticket_id,
         session_name,
@@ -1379,7 +1381,7 @@ fn cmd_work(
 
     // The session is open by now, so an effort that cannot be set is only said.
     let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
-    if effort.is_some() || in_session {
+    if effort.is_some() || result.started_by.is_some() {
         match hub_link::join_effort(&result.directory, effort) {
             Ok(Some(name)) => println!("Effort: {}", name),
             Ok(None) => println!("It is listed under this session, and their effort has no name. Name what both serve: twapp effort \"<name>\""),
@@ -2459,10 +2461,12 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
             return 1;
         }
     };
-    match view["effort"]["name"].as_str() {
-        Some(name) => println!("{}", name),
-        None => println!("No effort set."),
-    }
+    // One taken from the session's links is not in its own record.
+    let name = match view["effort"]["name"].as_str() {
+        Some(name) => Some(name.to_string()),
+        None => hub_link::join_effort(&key, None).unwrap_or(None),
+    };
+    println!("{}", name.as_deref().unwrap_or("No effort set."));
     0
 }
 
