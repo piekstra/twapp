@@ -4336,7 +4336,8 @@ kbd {
 }
 
 .panel-ticket {
-  flex: 0 1 auto;
+  /* Its own width up to half the line: the effort name gives way first. */
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -4357,6 +4358,7 @@ kbd {
 }
 
 .panel-ticket-key {
+  /* The status gives way first; a key longer than the button is cut. */
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -4364,7 +4366,7 @@ kbd {
 }
 
 .panel-ticket-status {
-  flex: 0 100 auto;
+  flex: 0 1000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
