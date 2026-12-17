@@ -435,8 +435,9 @@ impl RunsReader {
     }
 }
 
-/// The last line a run's output file holds, for the session on screen. Only
-/// a task output file (`tasks/<id>.output`) is read.
+/// The last line with a letter or digit that a run's output file holds, for
+/// the session on screen; none when no line has one. Only a task output file
+/// (`tasks/<id>.output`) is read.
 pub fn last_output_line(path: &Path) -> Option<String> {
     let is_task_output = path.extension().is_some_and(|e| e == "output")
         && path.parent().and_then(Path::file_name).is_some_and(|d| d == "tasks");
