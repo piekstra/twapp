@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { setRunsOpen, useRunsOpen } from "./runsOpen";
 import { type FeedDetail, type Run } from "./api";
 import CopyButton from "./CopyButton";
 import EyeIcon from "./EyeIcon";
@@ -213,11 +212,14 @@ export default function RunPill({
   runs,
   outputs,
   onLeave,
+  panelShowsRuns,
 }: {
   runs: Run[] | undefined;
   outputs?: Record<string, string>;
   /** Give the keyboard back to the terminal. */
   onLeave: () => void;
+  /** The details' Running section is open in a shown sidebar. */
+  panelShowsRuns: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -257,7 +259,10 @@ export default function RunPill({
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
-  const empty = shown.length === 0 && watching.length === 0;
+  // The open Running section lists the same runs while any runs, so the
+  // capsule steps aside; its status line stays, so ends are still said.
+  const inPanel = panelShowsRuns && workRuns(runs, now).some(isRunning);
+  const empty = (shown.length === 0 && watching.length === 0) || inPanel;
   useEffect(() => {
     if (!empty) return;
     setOpen(false);
@@ -378,12 +383,21 @@ function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<s
 /** The session panel's runs, each under what it is: Running holds only what
  * runs now; what only watches, and what ended in the last half hour, have a
  * line of their own below it. */
-export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
+/** The details' Running section: folded until opened, then kept as the user
+ * left it (Hub holds `open`, which the pill reads too). */
+export function RunsSection({
+  runs,
+  outputs,
+  open,
+  onToggle,
+}: {
+  runs: Run[] | undefined;
+  outputs?: Record<string, string>;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+}) {
   const now = Date.now();
-  // Folded until opened, and then kept as the user left it; while it is open
-  // in a shown panel, the pill over the terminal steps aside.
-  const open = useRunsOpen();
-  const toggle = () => setRunsOpen(!open);
+  const toggle = () => onToggle(!open);
   const work = workRuns(runs, now);
   const running = work.filter(isRunning);
   const ended = work.filter((r) => !isRunning(r));

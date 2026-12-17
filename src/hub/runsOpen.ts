@@ -1,12 +1,9 @@
-import { useSyncExternalStore } from "react";
-
-/** Whether the panel's Running section is open, kept across visits. The
- * terminal's status pill reads it too: with the section open in a shown
- * panel, the pill would repeat it. */
+/** Whether the panel's Running section is open, kept across visits. Hub
+ * holds it: the section opens and folds it, and the terminal's status pill
+ * hides its capsule while the open section shows the same runs. */
 const KEY = "twapp-runs-open";
-const listeners = new Set<() => void>();
 
-function read(): boolean {
+export function loadRunsOpen(): boolean {
   try {
     return localStorage.getItem(KEY) === "1";
   } catch {
@@ -14,24 +11,10 @@ function read(): boolean {
   }
 }
 
-let open = read();
-
-export function setRunsOpen(next: boolean) {
-  open = next;
+export function saveRunsOpen(open: boolean) {
   try {
-    localStorage.setItem(KEY, next ? "1" : "0");
+    localStorage.setItem(KEY, open ? "1" : "0");
   } catch {
     // Not kept past this visit.
   }
-  listeners.forEach((l) => l());
-}
-
-export function useRunsOpen(): boolean {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => open,
-  );
 }

@@ -24,7 +24,7 @@ import SlackNote, { stoppedRoutes } from "./SlackNote";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
-import { useRunsOpen } from "./runsOpen";
+import { loadRunsOpen, saveRunsOpen } from "./runsOpen";
 import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
 import { TerminalManager, type ImageHover as Hover } from "./terminals";
@@ -86,6 +86,11 @@ export default function Hub() {
   const [activeTabs, setActiveTabs] = useState<Record<string, string>>({});
   const [layout, setLayoutState] = useState<LayoutPrefs>(loadLayout);
   const [peek, setPeek] = useState<"rail" | "sidebar" | null>(null);
+  const [runsOpen, setRunsOpen] = useState(loadRunsOpen);
+  const openRuns = (open: boolean) => {
+    setRunsOpen(open);
+    saveRunsOpen(open);
+  };
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -809,8 +814,6 @@ export default function Hub() {
   const needingCount = sessions.filter((s) => s.attention).length;
   const slackStopped = stoppedRoutes(hub.sessions);
   const split = layout.mode === "split";
-  // The panel's open Running section shows what the pill would.
-  const runsOpen = useRunsOpen();
   const sidebarSide: "left" | "right" = layout.mode === "left" ? "left" : "right";
 
   const startResize = (which: "sidebar" | "rail" | "switcher", e: React.MouseEvent, grows: 1 | -1) => {
@@ -883,6 +886,8 @@ export default function Hub() {
       onSetLane={(lane) => setLane(current.key, lane)}
       showCollapse={split}
       runOutputs={runOutputs[current.key]}
+      runsOpen={runsOpen}
+      onRunsOpen={openRuns}
     />
   );
 
@@ -1097,8 +1102,14 @@ export default function Hub() {
                 manager.pasteImage();
               }}
             />
-            {current && activeTab === "main" && (layout.sidebarThin || !runsOpen) && (
-              <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} onLeave={() => manager.focus()} />
+            {current && activeTab === "main" && (
+              <RunPill
+                key={current.key}
+                runs={current.status.runs}
+                outputs={runOutputs[current.key]}
+                onLeave={() => manager.focus()}
+                panelShowsRuns={runsOpen && !layout.sidebarThin}
+              />
             )}
             {/* ptyd types the harness command into a login shell, so the
                 main tab's first bytes are the shell's; it counts as started
