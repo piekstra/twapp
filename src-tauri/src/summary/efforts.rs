@@ -32,7 +32,7 @@ pub struct EffortInput {
     pub epic: Option<String>,
     pub main_effort: Option<String>,
     pub headline: String,
-    /// The effort the user put the session in.
+    /// The effort the user put the session in, or an agent named.
     pub user_effort: Option<String>,
 }
 

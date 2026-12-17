@@ -270,8 +270,8 @@ export interface SessionView {
   ticket_history?: TicketHistoryEntry[];
   /** The linked ticket as last fetched. */
   ticket?: { title: string; status: string; url?: string | null } | null;
-  /** The effort the user put the session in, or one "Find related" found. */
-  effort?: { name: string; source: "user" | "auto" } | null;
+  /** The effort the user put the session in, one an agent named when it started a session for it, or one "Find related" found. */
+  effort?: { name: string; source: "user" | "agent" | "auto" } | null;
   /** The Slack route its decisions and actions go to; unset while config.yaml sets no slack_asks routes. */
   slack?: SlackRoute | null;
   epic?: string | null;
@@ -605,12 +605,14 @@ export function sinceLabel(iso: string, now = Date.now()): string {
 }
 
 /**
- * The effort each session belongs to: the one the user set, else one "Find
+ * The effort each session belongs to: the one the user set or an agent named, else one "Find
  * related sessions" found, else a group the sessions' own links make (the same
  * epic or ticket, one forked from or started by the other). A forked or
  * started session takes the effort of the nearest session up its links that
  * has one. A group of linked sessions is named after its epic or ticket, else
  * after its top-most starter or original. A link needs two sessions.
+ * `effort_up` in `src-tauri/src/gui/efforts.rs` walks the same links in the same
+ * order when a session starts another.
  */
 export function effortsOf(sessions: SessionView[]): Map<string, string> {
   const result = new Map<string, string>();
