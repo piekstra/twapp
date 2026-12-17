@@ -1,23 +1,26 @@
 import type { Pull } from "./api";
 
-/** Whether a pull request matches a search: every word of the query, ignoring
- * case, appears in its reference (`repo#number`, so `#268` finds one), title,
- * branch, author, state, review state or description. An empty query matches all. */
-export function pullMatches(pull: Pull, body: string | undefined, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
+/** The text a search looks in, lowercased: a pull request's reference
+ * (`repo#number`, so `#268` finds one), title, branch, author, state, review
+ * state and description. */
+export function pullSearchText(pull: Pull, body: string | undefined): string {
   const info = pull.info;
-  const text = [
-    `${pull.repo}#${pull.number}`,
-    info?.title,
-    info?.head,
-    info?.author,
-    info?.state,
-    info?.review?.replace("_", " "),
-    body,
-  ]
+  return [`${pull.repo}#${pull.number}`, info?.title, info?.head, info?.author, info?.state, info?.review?.replace("_", " "), body]
     .filter(Boolean)
     .join("\n")
     .toLowerCase();
-  return words.every((w) => text.includes(w));
+}
+
+/** Whether a pull request's search text holds every word of the query,
+ * ignoring case. An empty query matches all. */
+export function searchMatches(text: string, query: string): boolean {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => text.includes(w));
+}
+
+export function pullMatches(pull: Pull, body: string | undefined, query: string): boolean {
+  return searchMatches(pullSearchText(pull, body), query);
 }

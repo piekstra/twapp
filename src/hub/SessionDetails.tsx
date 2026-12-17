@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Markdown from "react-markdown";
@@ -11,7 +11,7 @@ import { hubApi, sinceLabel, type Pull, type SessionView, type TicketHistoryEntr
 import { ExternalLink } from "./Linkify";
 import AskList from "./AskList";
 import { forYou } from "./forYou";
-import { pullMatches } from "./pullSearch";
+import { pullSearchText, searchMatches } from "./pullSearch";
 import BlockerList from "./BlockerList";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
@@ -290,7 +290,10 @@ export function pullStates(pulls: Pull[]) {
     .join(" · ");
 }
 
-function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: string; session: SessionView; now: number; onPreview: (path: string) => void }) {
+const REMARK_PLUGINS = [remarkGfm];
+
+// Memoized: typing in the search re-renders the tab, and each card parses its description.
+const PullCard = memo(function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: string; session: SessionView; now: number; onPreview: (path: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const body = useRef<HTMLDivElement>(null);
@@ -299,7 +302,7 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
     const el = body.current;
     if (el && !expanded) setClipped(el.scrollHeight > el.clientHeight + 1);
   }, [text, expanded]);
-  const mdComponents = markdownComponents(onPreview);
+  const mdComponents = useMemo(() => markdownComponents(onPreview), [onPreview]);
   return (
     <div className={`pull-card pull-${info?.state ?? "unknown"}`}>
       <div className="pull-top">
@@ -324,7 +327,7 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
       )}
       {text && (
         <div ref={body} className={`pull-body${expanded ? " expanded" : clipped ? "" : " whole"}`}>
-          <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+          <Markdown remarkPlugins={REMARK_PLUGINS} components={mdComponents}>
             {text}
           </Markdown>
         </div>
@@ -347,14 +350,16 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
       </div>
     </div>
   );
-}
+});
 
 function PullsTab({ session, now, onPreview }: { session: SessionView; now: number; onPreview: (path: string) => void }) {
   const pulls = session.pulls ?? [];
   const [query, setQuery] = useState("");
   const [bodies, setBodies] = useState<Record<string, string>>({});
-  const searching = query.trim() !== "";
-  const matching = pulls.filter((p) => pullMatches(p, bodies[p.url], query));
+  const shownQuery = useDeferredValue(query);
+  const searching = shownQuery.trim() !== "";
+  const searchTexts = useMemo(() => new Map(pulls.map((p) => [p.url, pullSearchText(p, bodies[p.url])])), [pulls, bodies]);
+  const matching = searching ? pulls.filter((p) => searchMatches(searchTexts.get(p.url) ?? "", shownQuery)) : pulls;
   const workedOn = matching.filter((p) => p.worked_on);
   const mentioned = matching.filter((p) => !p.worked_on);
   const [mentionedOpen, setMentionedOpen] = useState(pulls.every((p) => !p.worked_on));
@@ -405,7 +410,10 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
               }
             }}
           />
-          {searching && <span className="pull-search-count" aria-live="polite">{matching.length} of {pulls.length}</span>}
+          <span className="pull-search-count" role="status">
+            {searching && (matching.length ? `${matching.length} of ${pulls.length}` : "")}
+            {searching && <span className="sr-only">{matching.length ? " pull requests match" : "No pull requests match"}</span>}
+          </span>
         </div>
       )}
       {pulls.length === 0 && <div className="section-empty">No pull requests found.</div>}
