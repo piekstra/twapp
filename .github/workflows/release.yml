@@ -8,6 +8,8 @@ on:
       - '.github/**'
       - 'docs/**'
       - '*.md'
+  # Runs a release on demand, such as after a change to this workflow.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -28,8 +30,8 @@ jobs:
   # GitHub cancels a job no runner picked up within 15 minutes, which happens to
   # arm64 Macs when it is short of them. Intel Macs are a separate pool, so the
   # fallback uses one: slower, but free when arm64 is not. Such a job's result
-  # reads "abandoned", which GitHub does not document, so the fallback runs on
-  # any result but these three. A build that ran and failed is not retried.
+  # reads "abandoned" (seen through this reusable workflow), which GitHub does
+  # not document, so the fallback runs on any result but these three. A build that ran and failed is not retried.
   build:
     needs: check
     uses: ./.github/workflows/build.yml

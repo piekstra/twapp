@@ -107,7 +107,7 @@ first available image. Preserve all smaller representations for macOS.
 
 ### Versioning
 
-CI derives the version from `version.txt` (major.minor) plus the run number, injects it into the build files without committing, builds, tags, and creates a GitHub release. A merge that changes only `.github/`, `docs/` or Markdown files at the root makes no release, and of several merges waiting on a running release only the newest is released, holding the others' changes. Both architectures build on one Mac (`.github/workflows/build.yml`): an arm64 one, or an Intel one when GitHub has no arm64 Mac free within 15 minutes. Bump minor or major by editing `version.txt`.
+CI derives the version from `version.txt` (major.minor) plus the run number, injects it into the build files without committing, builds, tags, and creates a GitHub release. A merge that changes only `.github/`, `docs/` or Markdown files at the root makes no release (run the workflow by hand to release after one, `gh workflow run release.yml`), and of several merges waiting on a running release only the newest is released, holding the others' changes. Both architectures build on one Mac (`.github/workflows/build.yml`): an arm64 one, or an Intel one when GitHub has no arm64 Mac free within 15 minutes. Bump minor or major by editing `version.txt`.
 
 ## Key Patterns
 
