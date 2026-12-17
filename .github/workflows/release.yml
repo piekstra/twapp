@@ -18,7 +18,7 @@ permissions:
 # release holds the older merges too, so a burst of merges does not take a Mac
 # for each.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
