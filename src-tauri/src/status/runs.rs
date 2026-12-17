@@ -451,7 +451,8 @@ pub fn last_output_line(path: &Path) -> Option<String> {
         // shows its last segment.
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .map(|l| strip_escapes(l.rsplit('\r').next().unwrap_or(l)))
-        .find(|l| !l.trim().is_empty())
+        // The end of a JSON value or a shell block says nothing on its own.
+        .find(|l| l.chars().any(char::is_alphanumeric))
         .map(|l| clip(l.trim(), EVENT_CHARS))
 }
 
@@ -851,6 +852,11 @@ mod tests {
         let crlf = dir.join("tasks/b2.output");
         std::fs::write(&crlf, "first\r\nsecond\r\n").unwrap();
         assert_eq!(last_output_line(&crlf).as_deref(), Some("second"));
+        let json = dir.join("tasks/b3.output");
+        std::fs::write(&json, "{\n  \"rows\": 12\n}\n").unwrap();
+        assert_eq!(last_output_line(&json).as_deref(), Some("\"rows\": 12"));
+        std::fs::write(&json, "{\n}\n").unwrap();
+        assert_eq!(last_output_line(&json), None);
         let other = dir.join("notes.txt");
         std::fs::write(&other, "secret\n").unwrap();
         assert_eq!(last_output_line(&other), None);
