@@ -4251,7 +4251,9 @@ kbd {
 .panel-effort {
   align-self: flex-start;
   max-width: 100%;
-  padding: 0;
+  /* 24px to click, most of it above the line, clear of the name's own. */
+  margin-top: -6px;
+  padding: 6px 0 2px;
   border: 0;
   background: none;
   color: var(--text-2);

@@ -104,6 +104,7 @@ export default function SessionPanel({
     setColorsOpen(false);
     setDetails(null);
     setEditingEffort(false);
+    setEffortError(null);
   }, [session.key]);
   useEffect(() => {
     if (!colorsOpen) return;
@@ -132,7 +133,9 @@ export default function SessionPanel({
   const [effortDraft, setEffortDraft] = useState("");
   // A group of links can be named after this very session; repeating its name says nothing.
   const effortName = session.effort?.name ?? (linkedEffort === session.name ? null : linkedEffort) ?? null;
+  const [effortError, setEffortError] = useState<string | null>(null);
   const editEffort = () => {
+    setEffortError(null);
     setEffortDraft(effortName ?? "");
     setEditingEffort(true);
   };
@@ -140,7 +143,11 @@ export default function SessionPanel({
     setEditingEffort(false);
     const name = effortDraft.trim();
     if (name === (effortName ?? "")) return;
-    hubApi.setEffort(session.key, name || null).catch(console.error);
+    if (!name && !session.effort) {
+      setEffortError("This effort comes from a linked session. Give it another name to replace it.");
+      return;
+    }
+    hubApi.setEffort(session.key, name || null).catch((e) => setEffortError(String(e)));
   };
 
 
@@ -341,10 +348,13 @@ export default function SessionPanel({
             effortName && (
               <button
                 className="panel-effort"
+                aria-label={`Effort: ${effortName}`}
                 onClick={editEffort}
                 title={`Effort: ${effortName}\n${
                   session.effort?.source === "auto"
                     ? "Found by Find related sessions. Click to change, or clear it to take the session out"
+                    : session.effort?.source === "agent"
+                      ? "Named by an agent when it started a session. Click to change, or clear it to take the session out"
                     : session.effort
                       ? "Click to change, or clear it to take the session out"
                       : "From the sessions this one is linked to. Click to set another"
@@ -353,6 +363,11 @@ export default function SessionPanel({
                 {effortName}
               </button>
             )
+          )}
+          {effortError && (
+            <div className="inline-error" role="alert">
+              {effortError}
+            </div>
           )}
           <datalist id="twapp-efforts">
             {knownEfforts.map((name) => (
