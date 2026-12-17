@@ -292,7 +292,9 @@ command or in the last 64 KiB of its output file, which `gh workflow run` and
 `gh run watch` print. The window reads the run and its jobs with `gh api` on a
 thread of its own, at most every 20 seconds while the command runs, and once
 the command ended until a read made after that succeeds; a run GitHub reports
-completed is not read again. A read that fails leaves what was last read. Each job is a record (working with the step it is on, waiting for a
+completed is not read again by a command that saw that (a re-run keeps the
+run's id, so a command started after it reads it again). A read that fails
+leaves what was last read, and is logged once per run until it changes. Each job is a record (working with the step it is on, waiting for a
 runner, waiting for a deployment review, done or failed), the command's
 progress is the share of steps done, and the run's page is its link.
 

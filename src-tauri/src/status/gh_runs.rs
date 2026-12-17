@@ -50,17 +50,23 @@ struct Entry {
     /// The commands that ended and have had a read made after that succeed:
     /// it holds how the run stood then.
     read_after_end: HashSet<String>,
+    /// The commands that have seen a read reporting the run completed.
+    /// GitHub keeps a run's id when it is re-run, so a command that starts
+    /// after that reads it again.
+    saw_completed: HashSet<String>,
     busy: bool,
     detail: Option<FeedDetail>,
     progress: Option<u8>,
+    /// The last failure logged, so one retried every 20 seconds is logged once.
+    last_error: Option<String>,
 }
 
 /// Whether to ask GitHub about the run now, for one command that waits on
 /// it: every `REFRESH` while the command runs, and once it ended, until a
-/// read made after that succeeds. A run GitHub reports completed is not
-/// asked about again.
+/// read made after that succeeds. A command that saw the run completed
+/// does not ask again.
 fn due(entry: &Entry, command: &str, running: bool, now: Instant) -> bool {
-    if entry.busy || entry.detail.as_ref().is_some_and(|d| d.condition == FeedCondition::Ended) {
+    if entry.busy || entry.saw_completed.contains(command) {
         return false;
     }
     let waited = entry.asked.is_none_or(|at| now.duration_since(at) >= REFRESH);
@@ -71,12 +77,12 @@ fn due(entry: &Entry, command: &str, running: bool, now: Instant) -> bool {
     !entry.read_after_end.contains(command) && (!asked_since_end || waited)
 }
 
-/// Reads a run and its jobs; `None` when it cannot be read now.
-pub type Fetch = fn(&RunRef) -> Option<(FeedDetail, Option<u8>)>;
+/// Reads a run and its jobs, or says why it could not.
+pub type Fetch = fn(&RunRef) -> Result<(FeedDetail, Option<u8>), String>;
 
 /// A `Fetch` that reads nothing, for polls that are not the window's.
-pub fn no_fetch(_: &RunRef) -> Option<(FeedDetail, Option<u8>)> {
-    None
+pub fn no_fetch(_: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
+    Err("not read outside the window".into())
 }
 
 /// The runs found so far and what GitHub last said about each.
@@ -119,14 +125,25 @@ impl GhRuns {
                 let read = move || {
                     let read = fetch(&key);
                     let mut entries = entries.lock();
-                    let entry = entries.entry(key).or_default();
+                    let entry = entries.entry(key.clone()).or_default();
                     entry.busy = false;
-                    if let Some((detail, progress)) = read {
-                        entry.detail = Some(detail);
-                        entry.progress = progress;
-                        if !running {
-                            entry.read_after_end.insert(command);
+                    match read {
+                        Ok((detail, progress)) => {
+                            if detail.condition == FeedCondition::Ended {
+                                entry.saw_completed.insert(command.clone());
+                            }
+                            entry.detail = Some(detail);
+                            entry.progress = progress;
+                            entry.last_error = None;
+                            if !running {
+                                entry.read_after_end.insert(command);
+                            }
                         }
+                        Err(e) if entry.last_error.as_ref() != Some(&e) => {
+                            log::warn!("could not read GitHub Actions run {}/{}#{}: {e}", key.owner, key.repo, key.id);
+                            entry.last_error = Some(e);
+                        }
+                        Err(_) => {}
                     }
                 };
                 if cfg!(test) {
@@ -243,11 +260,11 @@ mod tests {
     static READS: Mutex<Vec<bool>> = parking_lot::const_mutex(Vec::new());
     static COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    fn stand_in(r: &RunRef) -> Option<(FeedDetail, Option<u8>)> {
+    fn stand_in(r: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
         let done = COMPLETED.load(std::sync::atomic::Ordering::SeqCst);
         READS.lock().push(done);
         let summary = serde_json::json!({"name": "ci", "status": if done { "completed" } else { "in_progress" }});
-        Some(describe(r, &summary, &serde_json::json!({"jobs": []})))
+        Ok(describe(r, &summary, &serde_json::json!({"jobs": []})))
     }
 
     #[test]
@@ -278,7 +295,13 @@ mod tests {
         assert_eq!(out[1].feed.as_ref().unwrap().condition, FeedCondition::Ended);
         assert_eq!(out[1].progress, None);
         gh.attach(vec![shell("b", RunState::Done, cmd)], at(200), stand_in);
-        assert_eq!(reads(), 5, "a completed run is not read again");
+        assert_eq!(reads(), 5, "a command that saw it completed does not read it again");
+
+        // Re-run under the same id: a new watcher reads it again.
+        COMPLETED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let out = gh.attach(vec![shell("b", RunState::Done, cmd), shell("d", RunState::Running, cmd)], at(210), stand_in);
+        assert_eq!(reads(), 6);
+        assert_eq!(out[1].feed.as_ref().unwrap().condition, FeedCondition::Running);
 
         let mut own = shell("c", RunState::Running, cmd);
         own.feed = out[1].feed.clone();
