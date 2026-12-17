@@ -1323,7 +1323,9 @@ one's links (`forked_from`, `started_by`) is in an effort, and then recorded
 on every session those links join that is in no effort yet; a started session otherwise records the
 nearest effort up its links, and changing a session's effort changes it for
 the sessions under it that share it (a group made only by a shared epic or
-ticket is not recorded, so a name given replaces it); **Find related sessions**, which sends every hosted session's
+ticket is not recorded, so a name given replaces it); taking a session out of its group
+(**Show on its own**, `twapp ungroup`) leaves the effort it recorded, which
+`twapp effort` changes or clears; **Find related sessions**, which sends every hosted session's
 name, ticket, epic, main effort and headline to one metered small-model call
 and stores the groups it names (source `auto`, replaced on the next run, never
 over a `user` or `agent` effort); and links the frontend computes on every render, which

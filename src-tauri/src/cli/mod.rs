@@ -91,8 +91,9 @@ pub enum Commands {
         #[arg(long)]
         separate: bool,
         /// Name the larger effort the new session and the one running this
-        /// command both serve, in at most 40 characters. An effort that
-        /// session is already in is kept.
+        /// command both serve, in at most 40 characters; an effort that
+        /// session is already in is kept. With --separate, or outside a
+        /// session, it names the new session's own effort
         #[arg(long)]
         effort: Option<String>,
     },
