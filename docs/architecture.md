@@ -1165,7 +1165,7 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   open in the browser only when clicked, its warnings, and the runs it
   started; the window never runs an action's command or opens its URL by
   itself. What a run last said is a monitor's latest
-  event, or the last line of its output file: for the session on screen,
+  event, or the last line of its output file with a letter or digit: for the session on screen,
   `hub_run_outputs` reads the files of the runs the status engine listed
   (only `tasks/<id>.output` files, the last 16 KiB, escapes removed), every
   3 seconds while one of them runs.
