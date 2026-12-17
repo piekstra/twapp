@@ -14,7 +14,8 @@ describe("the panel's effort", () => {
 
   it("saves only a change, and does not clear one that comes from links", () => {
     expect(effortSave(" Own ", "Own", true)).toEqual({ kind: "none" });
-    expect(effortSave("Linked", "Linked", false)).toEqual({ kind: "none" }, "opening a linked one and leaving it records nothing");
+    // Opening a linked one and leaving it records nothing.
+    expect(effortSave("Linked", "Linked", false)).toEqual({ kind: "none" });
     expect(effortSave("New", "Own", true)).toEqual({ kind: "set", name: "New" });
     expect(effortSave("", "Own", true)).toEqual({ kind: "set", name: null });
     expect(effortSave("", "Linked", false)).toEqual({ kind: "linked" });
