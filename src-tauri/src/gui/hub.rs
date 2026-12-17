@@ -2412,7 +2412,7 @@ impl Hub {
             .filter(|i| i.alive)
             .map(|i| (i.id, (i.shell_pid, i.idle_ms)))
             .collect();
-        let ctx = PollContext::gather(roots);
+        let ctx = PollContext { gh_run: super::gh_runs::fetch, ..PollContext::gather(roots) };
         let focused = self.focused.load(std::sync::atomic::Ordering::SeqCst);
 
         // Every session's terminals count, not only the main tab's: a second
@@ -3970,6 +3970,7 @@ mod tests {
             alive: |_, _| false,
             stdout: |_| None,
             real_path: std::path::Path::to_path_buf,
+            gh_run: crate::status::gh_runs::no_fetch,
         };
 
         follow_conversation(&dir, &mut data, AgentProvider::Codex, Some(100), &ctx);

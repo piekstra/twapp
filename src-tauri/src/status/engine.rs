@@ -133,6 +133,8 @@ pub struct PollContext {
     pub stdout: fn(u32) -> Option<PathBuf>,
     /// A path as the kernel names it (`proctree::real_path`).
     pub real_path: fn(&Path) -> PathBuf,
+    /// Reads a GitHub Actions run a command waits on (`gui::gh_runs::fetch`).
+    pub gh_run: super::gh_runs::Fetch,
 }
 
 impl PollContext {
@@ -148,6 +150,7 @@ impl PollContext {
             alive: status_feed::alive,
             stdout: super::proctree::stdout_path,
             real_path: super::proctree::real_path,
+            gh_run: super::gh_runs::no_fetch,
         }
     }
 }
@@ -617,7 +620,7 @@ impl StatusTracker {
             },
         );
 
-        let shell_runs = self.gh_runs.attach(shell_runs, std::time::Instant::now());
+        let shell_runs = self.gh_runs.attach(shell_runs, std::time::Instant::now(), ctx.gh_run);
 
         let (state, detail) = decide(&s);
         if state == State::Working {
@@ -1009,6 +1012,7 @@ mod tests {
             alive: |_, _| false,
             stdout: |_| None,
             real_path: Path::to_path_buf,
+            gh_run: super::super::gh_runs::no_fetch,
         }
     }
 
@@ -1073,6 +1077,7 @@ mod tests {
             alive,
             stdout: |pid| (pid == 200).then(|| PathBuf::from("/private/tmp/claude-501/-work-feeds/feed-sess/tasks/brel.output")),
             real_path,
+            gh_run: super::super::gh_runs::no_fetch,
         };
         let probe = SessionProbe { key: key.clone(), cwd: "/work/feeds".into(), ..probe(Claude, "feed-sess") };
         let st = StatusTracker::new(Claude).poll(&probe, &ctx);

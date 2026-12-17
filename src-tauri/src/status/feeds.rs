@@ -703,7 +703,7 @@ fn level_name(l: Level) -> &'static str {
 
 /// A feed's text as the window shows it: clipped, without the invisible
 /// format characters the format lets through outside commands and URLs.
-fn text(s: &str) -> String {
+pub(super) fn text(s: &str) -> String {
     let s: String = s.chars().filter(|c| !format_char(*c)).collect();
     let s = s.trim();
     if s.chars().count() <= TEXT_CHARS {
