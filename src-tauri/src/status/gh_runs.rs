@@ -18,6 +18,9 @@ use super::runs::{Run, RunKind, RunState};
 const REFRESH: Duration = Duration::from_secs(20);
 /// How much of an output file's end is searched for a run URL.
 const OUTPUT_TAIL: u64 = 64 * 1024;
+/// A read still going after this is taken for stuck (`gh` hung), and the
+/// run may be asked about again.
+const STUCK: Duration = Duration::from_secs(120);
 
 /// A GitHub Actions run: owner, repository and run id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -66,7 +69,8 @@ struct Entry {
 /// read made after that succeeds. A command that saw the run completed
 /// does not ask again.
 fn due(entry: &Entry, command: &str, running: bool, now: Instant) -> bool {
-    if entry.busy || entry.saw_completed.contains(command) {
+    let busy = entry.busy && entry.asked.is_some_and(|at| now.duration_since(at) < STUCK);
+    if busy || entry.saw_completed.contains(command) {
         return false;
     }
     let waited = entry.asked.is_none_or(|at| now.duration_since(at) >= REFRESH);
@@ -89,9 +93,32 @@ pub fn no_fetch(_: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
 #[derive(Default, Clone)]
 pub struct GhRuns {
     entries: Arc<Mutex<HashMap<RunRef, Entry>>>,
+    /// The run each command's output names, by command id, with the output
+    /// file's length when it was searched, so a file is searched again only
+    /// once it grew.
+    found: Arc<Mutex<HashMap<String, (u64, Option<RunRef>)>>>,
 }
 
 impl GhRuns {
+    /// The run a command's output names, read only from a task output file.
+    fn in_output(&self, run: &Run) -> Option<RunRef> {
+        let path = std::path::Path::new(run.output_path.as_deref()?);
+        let is_task_output = path.extension().is_some_and(|e| e == "output")
+            && path.parent().and_then(std::path::Path::file_name).is_some_and(|d| d == "tasks");
+        if !is_task_output {
+            return None;
+        }
+        let len = std::fs::metadata(path).ok()?.len();
+        if let Some((seen, found)) = self.found.lock().get(&run.id) {
+            if *seen == len {
+                return found.clone();
+            }
+        }
+        let found = super::tail_lines(path, OUTPUT_TAIL).and_then(|(lines, _)| last_run_ref(&lines.join("\n")));
+        self.found.lock().insert(run.id.clone(), (len, found.clone()));
+        found
+    }
+
     /// Give each of the agent's commands that waits on a GitHub Actions run
     /// that run's jobs, asking GitHub with `fetch` when due (`due`). A
     /// command a program's own status feed already describes is left as it
@@ -102,11 +129,7 @@ impl GhRuns {
             if run.feed.is_some() || !matches!(run.kind, RunKind::Shell | RunKind::Monitor) {
                 continue;
             }
-            let found = last_run_ref(&run.command).or_else(|| {
-                let path = run.output_path.as_deref()?;
-                let (lines, _) = super::tail_lines(std::path::Path::new(path), OUTPUT_TAIL)?;
-                last_run_ref(&lines.join("\n"))
-            });
+            let found = last_run_ref(&run.command).or_else(|| self.in_output(run));
             let Some(found) = found else { continue };
             let running = run.state == RunState::Running;
             let ask = {
@@ -318,6 +341,9 @@ mod tests {
         assert!(due(&failed, "b", false, now), "another command that ended asks at once");
         let read = Entry { read_after_end: ["a".to_string()].into(), ..Default::default() };
         assert!(!due(&read, "a", false, now));
+        let stuck = Entry { busy: true, asked: Some(now), ..Default::default() };
+        assert!(!due(&stuck, "a", true, now + REFRESH));
+        assert!(due(&stuck, "a", true, now + STUCK), "a read that hung no longer holds the run");
     }
 
     #[test]
