@@ -145,8 +145,13 @@ export default function SessionPanel({
   const [refocus, setRefocus] = useState(false);
   useEffect(() => {
     if (!refocus || editingEffort) return;
-    setRefocus(false);
-    (effortButton.current ?? titleButton.current)?.focus();
+    // After the key's own handling, or the Enter that saved clicks the effort
+    // and opens the editor again.
+    const id = setTimeout(() => {
+      setRefocus(false);
+      (effortButton.current ?? titleButton.current)?.focus();
+    });
+    return () => clearTimeout(id);
   }, [refocus, editingEffort]);
   const editEffort = () => {
     setEffortError(null);
