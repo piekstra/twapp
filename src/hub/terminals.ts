@@ -468,6 +468,10 @@ export class TerminalManager {
     this.active = null;
   }
 
+  pasteImage() {
+    this.active?.term.input("\x16");
+  }
+
   focus() {
     this.active?.term.focus();
   }

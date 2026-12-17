@@ -94,6 +94,7 @@ export default function SessionPanel({
   runOutputs,
 }: Props) {
   const directory = session.key;
+  const shownPath = directory.replace(/^\/Users\/[^/]+/, "~");
 
   const [, setContextLater] = useState(0);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
@@ -249,7 +250,7 @@ export default function SessionPanel({
   };
 
   // The summary is for sessions the user steps away from; in the session
-  // they are working in it starts collapsed to its state line.
+  // they are working in it starts collapsed to its heading.
   const [summaryOpen, setSummaryOpen] = useState(() => localStorage.getItem("twapp-summary-open") === "1");
   const toggleSummary = () =>
     setSummaryOpen((open) => {
@@ -314,7 +315,7 @@ export default function SessionPanel({
         )}
         <div className="panel-head-text">
           {nameDraft === null ? (
-            <button className="panel-title" title="Click to rename" onClick={() => setNameDraft(session.name)}>
+            <button className="panel-title" title={`${shownPath}\nClick to rename`} onClick={() => setNameDraft(session.name)}>
               {session.name}
             </button>
           ) : (
@@ -333,7 +334,16 @@ export default function SessionPanel({
               }}
             />
           )}
-          <span className="panel-path">{directory.replace(/^\/Users\/[^/]+/, "~")}</span>
+          <div className="panel-state">
+            <span className={`state-dot state-${status.state}`} />
+            <span className="panel-state-label">{STATE_LABELS[status.state]}</span>
+            {status.state !== "suspended" && <span className="panel-state-since">{sinceLabel(status.since, now)}</span>}
+            {status.detail && (
+              <span className="panel-state-detail" title={status.detail}>
+                {status.detail}
+              </span>
+            )}
+          </div>
         </div>
         <button className="icon-button" onClick={() => setSettingsOpen(true)} title="Session settings">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
@@ -351,18 +361,18 @@ export default function SessionPanel({
       </header>
 
       {session.name_suggestion && (
-        <div className="name-suggestion">
-          <span className="name-suggestion-text">
+        <div className="suggestion-line">
+          <span className="suggestion-text" title={`Rename to ${session.name_suggestion}?`}>
             Rename to <strong>{session.name_suggestion}</strong>?
           </span>
           <button
-            className="button small"
+            className="suggestion-act"
             onClick={() => hubApi.rename(directory, session.name_suggestion!).catch(console.error)}
           >
             Rename
           </button>
           <button
-            className="button ghost small"
+            className="suggestion-act quiet"
             onClick={() => hubApi.dismissName(directory, session.name_suggestion!).catch(console.error)}
           >
             Dismiss
@@ -371,12 +381,12 @@ export default function SessionPanel({
       )}
 
       {session.ticket_suggestion && (
-        <div className="name-suggestion">
-          <span className="name-suggestion-text">
+        <div className="suggestion-line">
+          <span className="suggestion-text" title={`Working on ${session.ticket_suggestion} now. Link it?`}>
             Working on <strong>{session.ticket_suggestion}</strong> now. Link it?
           </span>
           <button
-            className="button small"
+            className="suggestion-act"
             onClick={() => {
               ticket.link(session.ticket_suggestion!).then((ok) => ok || openDetails("ticket"));
             }}
@@ -384,7 +394,7 @@ export default function SessionPanel({
             Link
           </button>
           <button
-            className="button ghost small"
+            className="suggestion-act quiet"
             onClick={() => hubApi.dismissTicket(directory, session.ticket_suggestion!).catch(console.error)}
           >
             Dismiss
@@ -393,8 +403,8 @@ export default function SessionPanel({
       )}
 
       {session.stale_context && !laterContext.has(session.key) && (
-        <div className="name-suggestion name-suggestion-stacked">
-          <span className="name-suggestion-text">
+        <div className="panel-notice">
+          <span className="panel-notice-text">
             This agent started before the latest twapp instructions, so its decisions and follow-ups may not show
             here. Restart resumes the conversation with them.
           </span>
@@ -520,10 +530,7 @@ export default function SessionPanel({
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">
           <Chevron open={summaryOpen} />
-          <span className={`state-dot state-${status.state}`} />
-          <span className="summary-state-label">{STATE_LABELS[status.state]}</span>
-          {status.state !== "suspended" && <span className="summary-since">{sinceLabel(status.since, now)}</span>}
-          {status.detail && <span className="summary-detail">{status.detail}</span>}
+          <span className="summary-state-label">Summary</span>
           {summaryOpen && (
             <button
               className="icon-button small"

@@ -11,6 +11,17 @@ export function imageName(image: TurnImage): string {
   return `${tool} image`;
 }
 
+// Gallery entries always use an image extension, even for unknown tool metadata.
+function imageExtension(type: string) {
+  switch (type) {
+    case "image/jpeg": return "jpeg";
+    case "image/webp": return "webp";
+    case "image/gif": return "gif";
+    case "image/bmp": return "bmp";
+    default: return "png";
+  }
+}
+
 function Tile({ image, session, onOpen }: { image: TurnImage; session: string; onOpen: () => void }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [near, setNear] = useState(false);
@@ -93,7 +104,7 @@ export default function ImageStrip({ latest, images, session, onOpen, onClose }:
     onOpen(
       images.map((image) => ({
         name: imageName(image),
-        path: image.path ?? `${imageName(image)}.${image.media_type.split("/")[1] ?? "png"}`,
+        path: image.path ?? `${imageName(image)}.${imageExtension(image.media_type)}`,
         load: () => loadPicture(image, session),
       })),
       index,

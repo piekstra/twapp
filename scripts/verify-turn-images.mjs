@@ -60,6 +60,8 @@ try {
       HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
         return String(type).startsWith('webgl') ? null : getContext.call(this, type, ...rest);
       };
+      snapshot.sessions.find(s => s.key === '/work/alpha').provider = 'codex';
+      window.__writes = [];
       const callbacks = {};
       let counter = 0;
       const listeners = {};
@@ -74,6 +76,7 @@ try {
         transformCallback: (cb) => { callbacks[++counter] = cb; return counter; },
         unregisterCallback: () => {},
         invoke: async (cmd, args) => {
+          if (cmd === 'hub_write') window.__writes.push(args.data);
           if (cmd === 'hub_snapshot') return structuredClone(snapshot);
           if (cmd === 'hub_session_disk') return { running: false, sessions: [] };
           if (cmd === 'hub_outside_agents') return [];
@@ -115,9 +118,27 @@ try {
     const strip = page.locator('.image-strip');
     await strip.waitFor();
 
+    // Send the webview paste event through React and the real xterm listeners.
+    const writes = await page.locator('.hub-terminal-host textarea').evaluate((input) => {
+      window.__writes.length = 0;
+      const paste = (image) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', 'plain text');
+        if (image) data.items.add(new File(['sample'], 'test.png', { type: 'image/png' }));
+        input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      };
+      paste(true);
+      paste(false);
+      return window.__writes;
+    });
+    assert.deepEqual(writes, ['\x16', 'plain text']);
+
     // The strip lists the turn's pictures: two files, one render with no file.
     assert.deepEqual(await strip.locator('.image-tile-name').allInnerTexts(), ['espresso/preview.png', 'matcha/preview.png', 'preview image']);
-    await page.waitForFunction(() => [...document.querySelectorAll('.image-tile img')].every(i => i.complete && i.naturalWidth === 16));
+    await page.waitForFunction(() => {
+      const tiles = document.querySelectorAll('.image-tile img.pixel');
+      return tiles.length === 3 && [...tiles].every(i => i.complete && i.naturalWidth === 16);
+    });
     assert.equal(await strip.locator('img.pixel').count(), 3, 'small pictures are drawn sharp');
     const overflow = await strip.evaluate(el => el.scrollWidth - el.clientWidth);
     assert.ok(overflow <= 0, `strip overflows by ${overflow}px`);
