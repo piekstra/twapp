@@ -301,6 +301,10 @@ export default function SessionPanel({
   const yaks = session.yaks?.yaks ?? [];
   const pulls = session.pulls ?? [];
   const earlierTickets = session.ticket_history?.length ?? 0;
+  // The key is known at once; the fetched ticket adds its title and status.
+  const ticketKey = ticket.ticket?.key ?? session.ticket_key ?? "";
+  const ticketBadge = ticketKey ? formatTicketBadge(ticketKey) : "";
+  const ticketStatus = ticket.ticket?.status ?? "";
   // The ones the session opened, when there are any; otherwise every one it named.
   const shownPulls = pulls.some((p) => p.worked_on) ? pulls.filter((p) => p.worked_on) : pulls;
   const shaving = [...yaks].reverse().find((y) => y.status === "shaving");
@@ -371,7 +375,7 @@ export default function SessionPanel({
               }}
             />
           ) : (
-            (effortName || ticket.ticket) && (
+            (effortName || ticketKey) && (
               <div className="panel-eyebrow">
                 {effortName && (
               <button
@@ -392,17 +396,19 @@ export default function SessionPanel({
                 {effortName}
               </button>
                 )}
-                {ticket.ticket && (
+                {ticketKey && (
                   <button
                     className="panel-ticket"
-                    aria-label={`Ticket ${ticket.ticket.key}: ${ticket.ticket.title}`}
+                    aria-label={`Ticket ${ticketBadge}${ticketStatus ? ` ${ticketStatus}` : ""}${ticket.ticket ? `: ${ticket.ticket.title}` : ""}${
+                      earlierTickets > 0 ? `, ${earlierTickets} earlier` : ""
+                    }`}
                     onClick={() => openDetails("ticket")}
-                    title={`${ticket.ticket.key}: ${ticket.ticket.title}${ticket.ticket.status ? `\n${ticket.ticket.status}` : ""}${
+                    title={`${ticketKey}${ticket.ticket ? `: ${ticket.ticket.title}` : ""}${ticketStatus ? `\n${ticketStatus}` : ""}${
                       earlierTickets > 0 ? `\n${earlierTickets} earlier` : ""
                     }\nClick for the ticket`}
                   >
-                    {formatTicketBadge(ticket.ticket.key)}
-                    {ticket.ticket.status && <span className="panel-ticket-status">{ticket.ticket.status}</span>}
+                    <span className="panel-ticket-key">{ticketBadge}</span>
+                    {ticketStatus && <span className="panel-ticket-status">{ticketStatus}</span>}
                   </button>
                 )}
               </div>
@@ -700,7 +706,7 @@ export default function SessionPanel({
       </section>
 
       <section className="panel-rows" aria-label="Session details">
-        {!ticket.ticket && (
+        {!ticketKey && (
           <button className="panel-row" onClick={() => openDetails("ticket")}>
             <span className="panel-row-label">Ticket</span>
             <span className="panel-row-value section-empty">None linked</span>

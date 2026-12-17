@@ -4284,10 +4284,11 @@ kbd {
   gap: 5px;
   min-width: 0;
   max-width: 50%;
+  overflow: hidden;
   padding: 6px 0 2px;
   border: 0;
   background: none;
-  color: var(--text-3);
+  color: var(--text-2);
   font: 500 11px/1.4 var(--font-mono);
   white-space: nowrap;
   cursor: pointer;
@@ -4297,7 +4298,15 @@ kbd {
   color: var(--text-1);
 }
 
+.panel-ticket-key {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .panel-ticket-status {
+  flex: 0 100 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
