@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { byLane, effortsOf, headlineOf, railGroup, sinceLabel, type SessionView } from "./api";
 import { blockedLabel } from "./SessionRail";
@@ -177,4 +178,18 @@ describe("effortsOf", () => {
     const efforts = effortsOf(list);
     expect(efforts.get("/w/a")).toBe(efforts.get("/w/b"));
   });
+});
+
+describe("the link cases effort_up in src-tauri/src/gui/efforts.rs also runs", () => {
+  type Case = { name: string; sessions: Partial<SessionView>[]; expect: Record<string, string | null> };
+  const cases: Case[] = JSON.parse(readFileSync(new URL("../../src-tauri/tests/fixtures/efforts/links.json", import.meta.url), "utf8"));
+  // The window also names groups that have no effort, after an epic, a ticket
+  // or a session, so only a case's efforts are compared.
+  for (const c of cases) {
+    it(c.name, () => {
+      const list = c.sessions.map((s) => session({ ...s, name: s.key, effort: s.effort ? { name: s.effort as unknown as string, source: "user" } : null }));
+      const efforts = effortsOf(list);
+      for (const [key, want] of Object.entries(c.expect)) if (want) expect(efforts.get(key)).toBe(want);
+    });
+  }
 });

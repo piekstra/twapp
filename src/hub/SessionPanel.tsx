@@ -129,12 +129,15 @@ export default function SessionPanel({
   const openDetails = (tab: DetailTab, composing = false) => setDetails({ tab, composing });
   const [editingEffort, setEditingEffort] = useState(false);
   const [effortDraft, setEffortDraft] = useState("");
+  const [effortError, setEffortError] = useState<string | null>(null);
+  const showEffortError = (e: unknown) => setEffortError(String(e).replace(/^Error:\s*/, ""));
+  useEffect(() => setEffortError(null), [session.key, session.effort?.name]);
   const effortName = session.effort?.name ?? linkedEffort ?? null;
   const saveEffort = () => {
     setEditingEffort(false);
     const name = effortDraft.trim();
     if (name === (session.effort?.name ?? "")) return;
-    hubApi.setEffort(session.key, name || null).catch(console.error);
+    hubApi.setEffort(session.key, name || null).catch(showEffortError);
   };
 
 
@@ -469,17 +472,29 @@ export default function SessionPanel({
               setEffortDraft(effortName ?? "");
               setEditingEffort(true);
             }}
-            title={session.effort?.source === "auto" ? "Found by Find related sessions; click to change" : "Click to set"}
+            title={
+              session.effort?.source === "auto"
+                ? "Found by Find related sessions; click to change"
+                : session.effort?.source === "agent"
+                  ? "Named by the agent that started a session for it; click to change"
+                  : "Click to set"
+            }
           >
             {effortName ?? "None"}
             {session.effort?.source === "auto" && <span className="panel-effort-source">found</span>}
+            {session.effort?.source === "agent" && <span className="panel-effort-source">named by agent</span>}
             {!session.effort && effortName && <span className="panel-effort-source">linked</span>}
           </button>
         )}
         {session.effort && !editingEffort && (
-          <button className="icon-button small" title="Take the session out of this effort" onClick={() => hubApi.setEffort(session.key, null).catch(console.error)}>
+          <button className="icon-button small" title="Take the session out of this effort" onClick={() => hubApi.setEffort(session.key, null).catch(showEffortError)}>
             &times;
           </button>
+        )}
+        {effortError && (
+          <div className="inline-error" role="alert">
+            {effortError}
+          </div>
         )}
         <datalist id="twapp-efforts">
           {knownEfforts.map((name) => (

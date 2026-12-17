@@ -1,0 +1,23 @@
+[
+  {"name": "a chain takes the nearest effort up it",
+   "sessions": [
+     {"key": "/w/r", "effort": "Far"},
+     {"key": "/w/c", "started_by": "/w/r", "effort": "Near"},
+     {"key": "/w/g", "started_by": "/w/c"}],
+   "expect": {"/w/g": "Near", "/w/c": "Near", "/w/r": "Far"}},
+  {"name": "a fork's original comes before its starter",
+   "sessions": [
+     {"key": "/w/starter", "effort": "Second"},
+     {"key": "/w/original", "session_id": "o-id", "effort": "First"},
+     {"key": "/w/g", "forked_from": "o-id", "started_by": "/w/starter"}],
+   "expect": {"/w/g": "First"}},
+  {"name": "a starter that left the window, and a loop, give nothing",
+   "sessions": [
+     {"key": "/w/orphan", "started_by": "/w/gone"},
+     {"key": "/w/a", "started_by": "/w/b"},
+     {"key": "/w/b", "started_by": "/w/a"}],
+   "expect": {"/w/orphan": null, "/w/a": null, "/w/b": null}},
+  {"name": "a link to itself is left out",
+   "sessions": [{"key": "/w/self", "session_id": "s-id", "forked_from": "s-id", "started_by": "/w/self"}],
+   "expect": {"/w/self": null}}
+]
