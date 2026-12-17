@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSCameraUsageDescription</key>
+    <string>Programs you run in twapp can use the camera to take photos or record video.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Programs you run in twapp can use the microphone to record audio.</string>
+</dict>
+</plist>
