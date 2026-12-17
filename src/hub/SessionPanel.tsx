@@ -301,6 +301,10 @@ export default function SessionPanel({
   const yaks = session.yaks?.yaks ?? [];
   const pulls = session.pulls ?? [];
   const earlierTickets = session.ticket_history?.length ?? 0;
+  // The key is known at once; the fetched ticket adds its title and status.
+  const ticketKey = ticket.ticket?.key ?? session.ticket_key ?? "";
+  const ticketBadge = ticketKey ? formatTicketBadge(ticketKey) : "";
+  const ticketStatus = ticket.ticket?.status ?? "";
   // The ones the session opened, when there are any; otherwise every one it named.
   const shownPulls = pulls.some((p) => p.worked_on) ? pulls.filter((p) => p.worked_on) : pulls;
   const shaving = [...yaks].reverse().find((y) => y.status === "shaving");
@@ -371,7 +375,9 @@ export default function SessionPanel({
               }}
             />
           ) : (
-            effortName && (
+            (effortName || ticketKey) && (
+              <div className="panel-eyebrow">
+                {effortName && (
               <button
                 ref={effortButton}
                 className="panel-effort"
@@ -389,6 +395,23 @@ export default function SessionPanel({
               >
                 {effortName}
               </button>
+                )}
+                {ticketKey && (
+                  <button
+                    className="panel-ticket"
+                    aria-label={`Ticket ${ticketBadge}${ticketStatus ? ` ${ticketStatus}` : ""}${ticket.ticket ? `: ${ticket.ticket.title}` : ""}${
+                      earlierTickets > 0 ? `, ${earlierTickets} earlier` : ""
+                    }`}
+                    onClick={() => openDetails("ticket")}
+                    title={`${ticketKey}${ticket.ticket ? `: ${ticket.ticket.title}` : ""}${ticketStatus ? `\n${ticketStatus}` : ""}${
+                      earlierTickets > 0 ? `\n${earlierTickets} earlier` : ""
+                    }\nClick for the ticket`}
+                  >
+                    <span className="panel-ticket-key">{ticketBadge}</span>
+                    {ticketStatus && <span className="panel-ticket-status">{ticketStatus}</span>}
+                  </button>
+                )}
+              </div>
             )
           )}
           {effortError && (
@@ -683,19 +706,13 @@ export default function SessionPanel({
       </section>
 
       <section className="panel-rows" aria-label="Session details">
-        <button className="panel-row" onClick={() => openDetails("ticket")}>
-          <span className="panel-row-label">Ticket</span>
-          {ticket.ticket ? (
-            <span className="panel-row-value">
-              <span className="chip chip-mono">{formatTicketBadge(ticket.ticket.key)}</span>
-              <span className="panel-row-text">{ticket.ticket.title}</span>
-              {earlierTickets > 0 && <span className="panel-row-more" title={`${earlierTickets} earlier`}>+{earlierTickets}</span>}
-            </span>
-          ) : (
+        {!ticketKey && (
+          <button className="panel-row" onClick={() => openDetails("ticket")}>
+            <span className="panel-row-label">Ticket</span>
             <span className="panel-row-value section-empty">None linked</span>
-          )}
-          <Chevron open={false} />
-        </button>
+            <Chevron open={false} />
+          </button>
+        )}
         {pulls.length > 0 && (
           <button className="panel-row" onClick={() => openDetails("pulls")} title="Pull requests found in the session's conversation">
             <span className="panel-row-label">PRs</span>

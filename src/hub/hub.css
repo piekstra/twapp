@@ -4272,11 +4272,19 @@ kbd {
 }
 
 /* The effort, over the session's name: what the session is part of. */
-.panel-effort {
-  align-self: flex-start;
+.panel-eyebrow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
   max-width: 100%;
   /* 24px to click, most of it above the line, clear of the name's own. */
   margin-top: -6px;
+}
+
+.panel-effort {
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 6px 0 2px;
   border: 0;
   background: none;
@@ -4291,6 +4299,49 @@ kbd {
 
 .panel-effort:hover {
   color: var(--text-1);
+}
+
+.panel-ticket {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  padding: 6px 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: 500 11px/1.4 var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.panel-ticket:hover {
+  color: var(--text-1);
+}
+
+.panel-ticket-key {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-ticket-status {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 500 10.5px/1.4 var(--font-ui);
+}
+
+.panel-effort + .panel-ticket::before {
+  content: "·";
+  margin-right: 3px;
+  color: var(--text-3);
+  font-family: var(--font-ui);
 }
 
 .panel-slack {
