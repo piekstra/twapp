@@ -94,6 +94,7 @@ export default function SessionPanel({
   runOutputs,
 }: Props) {
   const directory = session.key;
+  const shownPath = directory.replace(/^\/Users\/[^/]+/, "~");
 
   const [, setContextLater] = useState(0);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
@@ -249,7 +250,7 @@ export default function SessionPanel({
   };
 
   // The summary is for sessions the user steps away from; in the session
-  // they are working in it starts collapsed to its state line.
+  // they are working in it starts collapsed to its heading.
   const [summaryOpen, setSummaryOpen] = useState(() => localStorage.getItem("twapp-summary-open") === "1");
   const toggleSummary = () =>
     setSummaryOpen((open) => {
@@ -314,7 +315,7 @@ export default function SessionPanel({
         )}
         <div className="panel-head-text">
           {nameDraft === null ? (
-            <button className="panel-title" title="Click to rename" onClick={() => setNameDraft(session.name)}>
+            <button className="panel-title" title={`${shownPath}\nClick to rename`} onClick={() => setNameDraft(session.name)}>
               {session.name}
             </button>
           ) : (
@@ -333,7 +334,16 @@ export default function SessionPanel({
               }}
             />
           )}
-          <span className="panel-path">{directory.replace(/^\/Users\/[^/]+/, "~")}</span>
+          <div className="panel-state">
+            <span className={`state-dot state-${status.state}`} />
+            <span className="panel-state-label">{STATE_LABELS[status.state]}</span>
+            {status.state !== "suspended" && <span className="panel-state-since">{sinceLabel(status.since, now)}</span>}
+            {status.detail && (
+              <span className="panel-state-detail" title={status.detail}>
+                {status.detail}
+              </span>
+            )}
+          </div>
         </div>
         <button className="icon-button" onClick={() => setSettingsOpen(true)} title="Session settings">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
@@ -520,10 +530,7 @@ export default function SessionPanel({
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">
           <Chevron open={summaryOpen} />
-          <span className={`state-dot state-${status.state}`} />
-          <span className="summary-state-label">{STATE_LABELS[status.state]}</span>
-          {status.state !== "suspended" && <span className="summary-since">{sinceLabel(status.since, now)}</span>}
-          {status.detail && <span className="summary-detail">{status.detail}</span>}
+          <span className="summary-state-label">Summary</span>
           {summaryOpen && (
             <button
               className="icon-button small"
