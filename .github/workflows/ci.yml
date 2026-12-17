@@ -1,13 +1,16 @@
 name: PR Check
 
+# The release workflow calls this too, so both run the same checks.
 on:
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  # Branch protection on main requires a check with this name.
   check:
     runs-on: ubuntu-latest
     steps:
@@ -16,23 +19,27 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
-      - uses: Swatinem/rust-cache@v2
+      # WebKitGTK builds Tauri on Linux, a test runs zsh, and llvm has the
+      # archiver for the macOS type check below.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev llvm zsh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
-      - run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml
-      - if: always()
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      # Type-checks the macOS code without a Mac. One dependency compiles a
+      # small Objective-C file that includes no headers, so clang needs no
+      # Apple SDK; SDKROOT only stops the cc crate from looking for one.
+      - name: Check the macOS targets
         env:
           CC: clang
           AR: llvm-ar
           SDKROOT: /
-        run: |
-          which clang llvm-ar || ls /usr/bin | grep -E 'clang|llvm-ar'
-          cargo check --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
-          cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin

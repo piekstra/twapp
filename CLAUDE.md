@@ -93,6 +93,8 @@ npm test
 cd src-tauri && cargo test && cargo clippy --all-targets
 ```
 
+CI (`.github/workflows/ci.yml`) runs `tsc`, `npm test`, the Rust tests and a `cargo check` of both macOS targets on Linux, so a pull request waits for no Mac runner. Rust code and tests therefore have to build and pass on Linux too: put what only macOS has behind `#[cfg(target_os = "macos")]`. Tests behind it run in CI only in the release workflow, after the merge and before the build is packaged, so run `cargo test` on a Mac before opening a pull request.
+
 ### Build output
 
 A worktree's build output stays after its pull request merges: `src-tauri/target` takes a few gigabytes once both the test and release builds have run, and grows as the twapp crate is rebuilt, since each rebuild leaves the object files of the code it compiled again. Remove a worktree once its pull request merges (`git worktree remove <dir>`). In a worktree still in use, `cargo clean -p twapp` in `src-tauri` drops twapp's own test build output, left-behind object files included, and keeps the dependencies built. `node scripts/clean-builds.mjs` lists the build output in every worktree of the repository, and `--apply` removes it from worktrees whose work is finished; its header says what it removes and what it keeps.
