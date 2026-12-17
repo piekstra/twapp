@@ -34,7 +34,8 @@ impl RunRef {
 
 /// The last GitHub Actions run URL in `text`.
 pub fn last_run_ref(text: &str) -> Option<RunRef> {
-    let re = regex::Regex::new(r"https://github\.com/([\w.-]+)/([\w.-]+)/actions/runs/(\d+)").expect("a valid pattern");
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"https://github\.com/([\w.-]+)/([\w.-]+)/actions/runs/(\d+)").expect("a valid pattern"));
     re.captures_iter(text).last().and_then(|c| {
         Some(RunRef { owner: c[1].to_string(), repo: c[2].to_string(), id: c[3].parse().ok()? })
     })
@@ -43,21 +44,55 @@ pub fn last_run_ref(text: &str) -> Option<RunRef> {
 #[derive(Default)]
 struct Entry {
     asked: Option<Instant>,
+    /// Whether the command ran when the run was last asked for.
+    asked_while_running: bool,
+    /// A read that began after the command ended succeeded: it holds how the
+    /// run stood then.
+    read_after_end: bool,
     busy: bool,
     detail: Option<FeedDetail>,
     progress: Option<u8>,
 }
 
+/// Whether to ask GitHub about the run now: every `REFRESH` while the
+/// command runs, and once it ended, until a read made after that succeeds.
+/// A run GitHub reports completed is not asked about again.
+fn due(entry: &Entry, running: bool, now: Instant) -> bool {
+    if entry.busy || entry.detail.as_ref().is_some_and(|d| d.condition == FeedCondition::Ended) {
+        return false;
+    }
+    let waited = entry.asked.is_none_or(|at| now.duration_since(at) >= REFRESH);
+    if running {
+        waited
+    } else {
+        !entry.read_after_end && (entry.asked_while_running || waited)
+    }
+}
+
+/// Reads a run and its jobs; `None` when it cannot be read now.
+pub type Fetch = Arc<dyn Fn(&RunRef) -> Option<(FeedDetail, Option<u8>)> + Send + Sync>;
+
 /// The runs found so far and what GitHub last said about each.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct GhRuns {
     entries: Arc<Mutex<HashMap<RunRef, Entry>>>,
+    fetch: Fetch,
+    /// Read on the calling thread, for tests.
+    inline: bool,
+}
+
+impl Default for GhRuns {
+    fn default() -> Self {
+        Self { entries: Default::default(), fetch: Arc::new(fetch), inline: false }
+    }
 }
 
 impl GhRuns {
     /// Give each of the agent's commands that waits on a GitHub Actions run
-    /// that run's jobs, fetching them again when due. A command a program's
-    /// own status feed already describes is left as it is.
+    /// that run's jobs, asking GitHub again when due (`due`). A command a
+    /// program's own status feed already describes is left as it is. A read
+    /// that fails is tried again on the same terms, and the command shows
+    /// what was last read, or only itself.
     pub fn attach(&self, mut runs: Vec<Run>, now: Instant) -> Vec<Run> {
         for run in runs.iter_mut() {
             if run.feed.is_some() || !matches!(run.kind, RunKind::Shell | RunKind::Monitor) {
@@ -69,28 +104,22 @@ impl GhRuns {
                 last_run_ref(&lines.join("\n"))
             });
             let Some(found) = found else { continue };
-            let due = {
+            let running = run.state == RunState::Running;
+            let key = found.clone();
+            let ask = {
                 let mut entries = self.entries.lock();
                 let entry = entries.entry(found.clone()).or_default();
-                let ended = entry.detail.as_ref().is_some_and(|d| d.condition == FeedCondition::Ended);
-                // A command that already ended is read once, for how the run ended.
-                let wanted = !ended && (run.state == RunState::Running || entry.asked.is_none());
-                let due = wanted && !entry.busy && entry.asked.is_none_or(|at| now.duration_since(at) >= REFRESH);
-                if due {
+                let ask = due(entry, running, now);
+                if ask {
                     entry.busy = true;
                     entry.asked = Some(now);
+                    entry.asked_while_running = running;
                 }
-                if let Some(detail) = &entry.detail {
-                    run.feed = Some(detail.clone());
-                    if run.state == RunState::Running {
-                        run.progress = entry.progress;
-                    }
-                }
-                due
+                ask
             };
-            if due {
-                let entries = self.entries.clone();
-                std::thread::spawn(move || {
+            if ask {
+                let (entries, fetch) = (self.entries.clone(), self.fetch.clone());
+                let read = move || {
                     let read = fetch(&found);
                     let mut entries = entries.lock();
                     let entry = entries.entry(found).or_default();
@@ -98,8 +127,23 @@ impl GhRuns {
                     if let Some((detail, progress)) = read {
                         entry.detail = Some(detail);
                         entry.progress = progress;
+                        entry.read_after_end |= !running;
                     }
-                });
+                };
+                if self.inline {
+                    read();
+                } else {
+                    std::thread::spawn(read);
+                }
+            }
+            let entries = self.entries.lock();
+            if let Some(entry) = entries.get(&key) {
+                if let Some(detail) = &entry.detail {
+                    run.feed = Some(detail.clone());
+                    if running {
+                        run.progress = entry.progress;
+                    }
+                }
             }
         }
         runs
@@ -195,6 +239,76 @@ mod tests {
         assert_eq!(r, Some(RunRef { owner: "acme".into(), repo: "app.svc".into(), id: 345 }));
         assert_eq!(last_run_ref("gh run watch $R --exit-status"), None);
         assert_eq!(last_run_ref("https://github.com/acme/app/pull/3"), None);
+    }
+
+    fn shell(state: RunState, command: &str) -> Run {
+        Run {
+            id: "t".into(),
+            task_id: None,
+            kind: RunKind::Shell,
+            description: None,
+            command: command.into(),
+            background: true,
+            started_at: "2099-01-01T09:00:00Z".into(),
+            ended_at: None,
+            state,
+            exit_code: None,
+            output_path: None,
+            last_event: None,
+            progress: None,
+            waiting: None,
+            feed: None,
+        }
+    }
+
+    #[test]
+    fn a_run_is_read_while_the_command_runs_and_once_after_it_ends() {
+        let reads = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fetch: Fetch = {
+            let (reads, completed) = (reads.clone(), completed.clone());
+            Arc::new(move |r: &RunRef| {
+                let done = completed.load(std::sync::atomic::Ordering::SeqCst);
+                reads.lock().push(done);
+                let summary = serde_json::json!({"name": "ci", "status": if done { "completed" } else { "in_progress" }});
+                Some(describe(r, &summary, &serde_json::json!({"jobs": []})))
+            })
+        };
+        let gh = GhRuns { entries: Default::default(), fetch, inline: true };
+        let cmd = "gh run watch https://github.com/acme/app/actions/runs/9";
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        let out = gh.attach(vec![shell(RunState::Running, cmd)], at(0));
+        assert_eq!(out[0].feed.as_ref().unwrap().app, "GitHub Actions");
+        gh.attach(vec![shell(RunState::Running, cmd)], at(5));
+        assert_eq!(reads.lock().len(), 1, "not again within 20 s");
+        gh.attach(vec![shell(RunState::Running, cmd)], at(21));
+        assert_eq!(reads.lock().len(), 2);
+
+        // The command ends a moment later: read at once, for how the run ended.
+        completed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let out = gh.attach(vec![shell(RunState::Done, cmd)], at(22));
+        assert_eq!(reads.lock().len(), 3);
+        assert_eq!(out[0].feed.as_ref().unwrap().condition, FeedCondition::Ended);
+        assert_eq!(out[0].progress, None);
+        gh.attach(vec![shell(RunState::Done, cmd)], at(90));
+        assert_eq!(reads.lock().len(), 3, "a completed run is not read again");
+
+        let mut own = shell(RunState::Running, cmd);
+        own.feed = Some(out[0].feed.clone().unwrap());
+        own.feed.as_mut().unwrap().app = "mdep".into();
+        assert_eq!(gh.attach(vec![own], at(200))[0].feed.as_ref().unwrap().app, "mdep", "a program's own feed stays");
+    }
+
+    #[test]
+    fn a_failed_read_after_the_command_ended_is_tried_again() {
+        let ended = Entry { asked: Some(Instant::now()), ..Default::default() };
+        let now = Instant::now();
+        assert!(!due(&ended, false, now), "asked after the end and failed: waits");
+        assert!(due(&ended, false, now + REFRESH), "then tries again");
+        let read = Entry { read_after_end: true, ..Default::default() };
+        assert!(!due(&read, false, now));
     }
 
     #[test]

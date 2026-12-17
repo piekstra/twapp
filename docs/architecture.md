@@ -291,8 +291,8 @@ run is the last `https://github.com/<owner>/<repo>/actions/runs/<id>` in the
 command or in the last 64 KiB of its output file, which `gh workflow run` and
 `gh run watch` print. The window reads the run and its jobs with `gh api` on a
 thread of its own, at most every 20 seconds while the command runs, and once
-for a command that already ended; a run GitHub reports completed is not read
-again. Each job is a record (working with the step it is on, waiting for a
+the command ended until a read made after that succeeds; a run GitHub reports
+completed is not read again. A read that fails leaves what was last read. Each job is a record (working with the step it is on, waiting for a
 runner, waiting for a deployment review, done or failed), the command's
 progress is the share of steps done, and the run's page is its link.
 
