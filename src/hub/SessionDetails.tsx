@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Markdown from "react-markdown";
@@ -11,6 +11,7 @@ import { hubApi, sinceLabel, type Pull, type SessionView, type TicketHistoryEntr
 import { ExternalLink } from "./Linkify";
 import AskList from "./AskList";
 import { forYou } from "./forYou";
+import { pullSearchText, searchMatches } from "./pullSearch";
 import BlockerList from "./BlockerList";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
@@ -289,7 +290,10 @@ export function pullStates(pulls: Pull[]) {
     .join(" · ");
 }
 
-function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: string; session: SessionView; now: number; onPreview: (path: string) => void }) {
+const REMARK_PLUGINS = [remarkGfm];
+
+// Memoized: typing in the search re-renders the tab, and each card parses its description.
+const PullCard = memo(function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: string; session: SessionView; now: number; onPreview: (path: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const body = useRef<HTMLDivElement>(null);
@@ -298,7 +302,7 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
     const el = body.current;
     if (el && !expanded) setClipped(el.scrollHeight > el.clientHeight + 1);
   }, [text, expanded]);
-  const mdComponents = markdownComponents(onPreview);
+  const mdComponents = useMemo(() => markdownComponents(onPreview), [onPreview]);
   return (
     <div className={`pull-card pull-${info?.state ?? "unknown"}`}>
       <div className="pull-top">
@@ -323,7 +327,7 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
       )}
       {text && (
         <div ref={body} className={`pull-body${expanded ? " expanded" : clipped ? "" : " whole"}`}>
-          <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+          <Markdown remarkPlugins={REMARK_PLUGINS} components={mdComponents}>
             {text}
           </Markdown>
         </div>
@@ -346,14 +350,19 @@ function PullCard({ pull, text, session, now, onPreview }: { pull: Pull; text?: 
       </div>
     </div>
   );
-}
+});
 
 function PullsTab({ session, now, onPreview }: { session: SessionView; now: number; onPreview: (path: string) => void }) {
   const pulls = session.pulls ?? [];
-  const workedOn = pulls.filter((p) => p.worked_on);
-  const mentioned = pulls.filter((p) => !p.worked_on);
-  const [mentionedOpen, setMentionedOpen] = useState(workedOn.length === 0);
+  const [query, setQuery] = useState("");
   const [bodies, setBodies] = useState<Record<string, string>>({});
+  const shownQuery = useDeferredValue(query);
+  const searching = shownQuery.trim() !== "";
+  const searchTexts = useMemo(() => new Map(pulls.map((p) => [p.url, pullSearchText(p, bodies[p.url])])), [pulls, bodies]);
+  const matching = searching ? pulls.filter((p) => searchMatches(searchTexts.get(p.url) ?? "", shownQuery)) : pulls;
+  const workedOn = matching.filter((p) => p.worked_on);
+  const mentioned = matching.filter((p) => !p.worked_on);
+  const [mentionedOpen, setMentionedOpen] = useState(pulls.every((p) => !p.worked_on));
   // Read again when a pull request was fetched or found since.
   const fetched = pulls.reduce((latest, p) => (p.fetched_at && p.fetched_at > latest ? p.fetched_at : latest), "");
   useEffect(() => {
@@ -383,7 +392,32 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
           {refreshing ? "Refreshing" : "Refresh"}
         </button>
       </div>
+      {pulls.length > 0 && (
+        <div className="pull-search">
+          <input
+            className="input"
+            type="search"
+            {...PLAIN_INPUT}
+            value={query}
+            placeholder="Search by number, title, branch, author, state or description"
+            aria-label="Search pull requests"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.stopPropagation();
+                e.nativeEvent.stopImmediatePropagation();
+                setQuery("");
+              }
+            }}
+          />
+          <span className="pull-search-count" role="status">
+            {searching && (matching.length ? `${matching.length} of ${pulls.length}` : "")}
+            {searching && <span className="sr-only">{matching.length ? " pull requests match" : "No pull requests match"}</span>}
+          </span>
+        </div>
+      )}
       {pulls.length === 0 && <div className="section-empty">No pull requests found.</div>}
+      {searching && matching.length === 0 && <div className="section-empty">No pull requests match.</div>}
       {workedOn.length > 0 && (
         <div className="ask-group">
           <div className="ask-group-head static">Opened here<span className="count">{workedOn.length}</span></div>
@@ -392,11 +426,11 @@ function PullsTab({ session, now, onPreview }: { session: SessionView; now: numb
       )}
       {mentioned.length > 0 && (
         <div className="ask-group">
-          <button className="ask-group-head" aria-expanded={mentionedOpen} onClick={() => setMentionedOpen(!mentionedOpen)} title="Pull requests the conversation names that the session did not open">
-            <svg className={`section-chevron${mentionedOpen ? " open" : ""}`} width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
+          <button className="ask-group-head" aria-expanded={mentionedOpen || searching} disabled={searching} onClick={() => setMentionedOpen(!mentionedOpen)} title="Pull requests the conversation names that the session did not open">
+            <svg className={`section-chevron${mentionedOpen || searching ? " open" : ""}`} width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
             Mentioned<span className="count">{mentioned.length}</span>
           </button>
-          {mentionedOpen && mentioned.map((p) => <PullCard key={p.url} pull={p} text={bodies[p.url]} session={session} now={now} onPreview={onPreview} />)}
+          {(mentionedOpen || searching) && mentioned.map((p) => <PullCard key={p.url} pull={p} text={bodies[p.url]} session={session} now={now} onPreview={onPreview} />)}
         </div>
       )}
     </div>
