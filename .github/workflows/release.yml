@@ -3,76 +3,56 @@ name: Test & Release
 on:
   push:
     branches: [main]
+    # A merge that changes nothing in the app needs no release.
+    paths-ignore:
+      - '.github/**'
+      - 'docs/**'
+      - '*.md'
+  # Runs a release on demand, such as after a change to this workflow.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# One release at a time. Of the runs waiting, GitHub keeps only the newest, whose
+# release holds the older merges too, so a burst of merges does not take a Mac
+# for each.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check:
+    # A run started by hand on another branch must not release it. Every later
+    # job needs this one, so nothing else runs either.
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  release:
+  # GitHub cancels a job no runner picked up within 15 minutes, which happens to
+  # arm64 Macs when it is short of them. Intel Macs are a separate pool, so the
+  # fallback uses one: slower, but free when arm64 is not. Such a job's result
+  # reads "abandoned" (seen through this reusable workflow), which GitHub does
+  # not document, so the fallback runs on any result but success, failure and
+  # skipped. A build that ran and failed is not retried.
+  build:
     needs: check
-    strategy:
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
+    uses: ./.github/workflows/build.yml
+    with:
+      runner: macos-latest
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-
-      # The check job runs these on Linux; here they run on the system twapp
-      # ships for, with the tests only macOS can run.
-      - if: matrix.arch == 'aarch64'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-      - name: Determine version
-        id: bump
-        run: |
-          BASE_VERSION=$(cat version.txt | tr -d '\n')
-          VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
-          ./scripts/bump-version.sh "$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - run: npm ci
-      - run: npm run tauri build -- --target ${{ matrix.target }}
-
-      - name: Package release
-        run: |
-          cd src-tauri/target/${{ matrix.target }}/release/bundle/macos
-          tar -czf twapp-macos-${{ matrix.arch }}.tar.gz twapp.app
-          mv twapp-macos-${{ matrix.arch }}.tar.gz $GITHUB_WORKSPACE/
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: twapp-macos-${{ matrix.arch }}
-          path: twapp-macos-${{ matrix.arch }}.tar.gz
+  build-fallback:
+    needs: build
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.build.result) }}
+    uses: ./.github/workflows/build.yml
+    with:
+      runner: macos-15-intel
 
   publish:
-    needs: release
+    needs: [build, build-fallback]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build-fallback.result == 'success') }}
     runs-on: ubuntu-latest
-    # Runs on main can overlap, and an older one can finish last; publishing
-    # one at a time lets each see whether a newer release already went out.
-    concurrency:
-      group: publish
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
