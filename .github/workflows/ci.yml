@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,12 +18,21 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
-      - run: cargo check --manifest-path src-tauri/Cargo.toml
-      - run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
+      - run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml
+      - if: always()
+        env:
+          CC: clang
+          AR: llvm-ar
+          SDKROOT: /
+        run: |
+          which clang llvm-ar || ls /usr/bin | grep -E 'clang|llvm-ar'
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
