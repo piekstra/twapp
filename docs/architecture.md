@@ -1184,18 +1184,18 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   session's row shows a faint eye beside the count of its work, and their
   time reads as since when. One that ends well or is stopped clears without
   a word; one that fails shows as any failure does.
-- **Images from the latest turn.** Under the main tab, a strip shows the
-  pictures a Claude session's agent showed in its latest turn that showed
-  any (`status::images`): each `tool_result` image block in the session's
-  own records, so not subagents' images, images the user pasted, or the
-  copies of requests Claude Code writes to the transcript. The first reading
-  takes the transcript's last 8 MiB, and more (up to 512 MiB) when the turn
-  began before them; later ones take only the lines written since, unless
-  another file took the transcript's place. They run
+- **Images from the latest turn.** Under the main tab, the strip shows
+  images from the most recent turn with tool images in a Claude or Codex
+  session (`status::images`). Claude uses `tool_result` image blocks from the
+  session's own records. Codex uses inline image data URLs in tool outputs.
+  The reader skips user attachments and remote URLs. It starts with the
+  last 8 MiB and widens the scan up to 512 MiB until it finds the entire
+  turn. Later reads take only new lines unless the file changed. Reads run
   off the main thread as the transcript grows, for the session on screen
   only, one at a time and at most every three seconds (`hub/imageReads.ts`).
-  The reply lists the images without their bytes. A `Read` of an image file
-  shows that file, so a GIF animates (`hub/pictures.ts`); when it is gone or
+  The reply lists the images without their bytes. For Claude's `Read`
+  or a single Codex `view_image` result with an absolute path, the viewer
+  tries the file first so a GIF animates (`hub/pictures.ts`). If it is gone or
   too large to read, and for any other tool's image (an MCP tool's render, a
   screenshot), the window asks for the transcript's copy by its place in the
   transcript (`hub_turn_image`). A picture loads as its tile nears the
@@ -1317,10 +1317,18 @@ it, and neither path runs twice on repeated Enter.
 ## Efforts
 
 A session's effort comes from, in order: the user (`hub.json`, source
-`user`); **Find related sessions**, which sends every hosted session's name,
-ticket, epic, main effort and headline to one metered small-model call and
-stores the groups it names (source `auto`, replaced on the next run, never
-over a `user` effort); and links the frontend computes on every render, which
+`user`); the agent that started another session for the same goal and named it
+(`twapp work --effort`, source `agent`), used only when no session up the new
+one's links (`forked_from`, `started_by`) is in an effort, and then recorded
+on every session those links join that is in no effort yet; a started session otherwise records the
+nearest effort up its links, and changing a session's effort changes it for
+the sessions under it that share it (a group made only by a shared epic or
+ticket is not recorded, so a name given replaces it); taking a session out of its group
+(**Show on its own**, `twapp ungroup`) leaves the effort it recorded, which
+`twapp effort` changes or clears; **Find related sessions**, which sends every hosted session's
+name, ticket, epic, main effort and headline to one metered small-model call
+and stores the groups it names (source `auto`, replaced on the next run, never
+over a `user` or `agent` effort); and links the frontend computes on every render, which
 join sessions sharing an epic or a ticket, a fork and its parent, or a session
 and the one that started it (`started_by`). A link needs two sessions to make
 a group. A forked or started session takes the effort of the nearest session
@@ -1608,7 +1616,8 @@ long conversation) holds up no other:
 | `{"suspend": {"key": "<dir>", "force": false}}` | Stop a hosted session's main terminal and keep the session, as Stop in Resources does; refused while it starts, works on a turn or waits on a prompt unless `force` (`twapp suspend`). `changed` says whether it was running. |
 | `"wake_last_active"` | Wake the sessions the last restart stopped, failed ones again (`twapp wake --last-active`). `changed` is false when there is nothing to wake. |
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
-| `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). |
+| `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). The sessions under it that share its effort follow. Taking it out is refused while its links give it an effort. |
+| `{"join_effort": {"key": "<dir>", "name": "...", "alone": false}}` | The effort a just-started session is in, its starters' included (`effort` in the reply), naming it when there is none and a name is given (`twapp work`). `alone` leaves its links out (`--separate`). |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
 | `"ping"` | Liveness check. |
 
