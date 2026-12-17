@@ -3984,6 +3984,30 @@ kbd {
   color: var(--text-2);
 }
 
+.ask-group-head:disabled {
+  cursor: default;
+  color: var(--text-3);
+}
+
+.pull-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pull-search .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pull-search-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
 .overview-waiting-head {
   display: flex;
   align-items: center;
