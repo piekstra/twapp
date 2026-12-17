@@ -9,23 +9,9 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-      - run: npm ci
-      - run: npx tsc --noEmit
-      - run: cargo check --manifest-path src-tauri/Cargo.toml
-      - run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
 
   release:
     needs: check
@@ -50,6 +36,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
+
+      # The check job runs these on Linux; here they run on the system twapp
+      # ships for, with the tests only macOS can run.
+      - if: matrix.arch == 'aarch64'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Determine version
         id: bump
@@ -76,7 +67,7 @@ jobs:
 
   publish:
     needs: release
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     # Runs on main can overlap, and an older one can finish last; publishing
     # one at a time lets each see whether a newer release already went out.
     concurrency:
@@ -139,8 +130,8 @@ jobs:
           fi
 
           VERSION="${{ steps.bump.outputs.version }}"
-          SHA256_ARM=$(shasum -a 256 artifacts/twapp-macos-aarch64/twapp-macos-aarch64.tar.gz | awk '{print $1}')
-          SHA256_INTEL=$(shasum -a 256 artifacts/twapp-macos-x86_64/twapp-macos-x86_64.tar.gz | awk '{print $1}')
+          SHA256_ARM=$(sha256sum artifacts/twapp-macos-aarch64/twapp-macos-aarch64.tar.gz | awk '{print $1}')
+          SHA256_INTEL=$(sha256sum artifacts/twapp-macos-x86_64/twapp-macos-x86_64.tar.gz | awk '{print $1}')
 
           cat > /tmp/twapp.rb <<RUBY
           class Twapp < Formula
@@ -188,9 +179,6 @@ jobs:
             end
           end
           RUBY
-
-          # Strip leading whitespace from heredoc
-          sed -i '' 's/^          //' /tmp/twapp.rb
 
           # The tap's main takes changes only through a reviewed pull request.
           # One branch per release, cut from main, so the pull request never
