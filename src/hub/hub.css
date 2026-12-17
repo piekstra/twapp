@@ -4247,7 +4247,29 @@ kbd {
   color: var(--text-1);
 }
 
+/* The effort, over the session's name: what the session is part of. */
 .panel-effort {
+  align-self: flex-start;
+  max-width: 100%;
+  /* 24px to click, most of it above the line, clear of the name's own. */
+  margin-top: -6px;
+  padding: 6px 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: 500 11.5px/1.4 var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.panel-effort:hover {
+  color: var(--text-1);
+}
+
+.panel-slack {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4255,43 +4277,8 @@ kbd {
   min-height: 24px;
 }
 
-.panel-effort .eyebrow {
+.panel-slack .eyebrow {
   margin: 0;
-}
-
-.panel-effort-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: none;
-  padding: 2px 4px;
-  margin-left: -4px;
-  border-radius: var(--radius-s);
-  font: 500 12px var(--font-ui);
-  color: var(--text-1);
-  cursor: pointer;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.panel-effort-value:hover {
-  background: var(--surface-2);
-}
-
-.panel-effort-value.empty {
-  color: var(--text-3);
-}
-
-.panel-effort-source {
-  font-size: 10px;
-  color: var(--text-3);
-}
-
-.panel-slack {
-  margin-top: -6px;
 }
 
 .panel-slack-value {
@@ -4322,7 +4309,9 @@ kbd {
 }
 
 .panel-effort-input {
-  flex: 1;
+  width: 100%;
+  margin-bottom: 3px;
+  box-sizing: border-box;
   font: 12px var(--font-ui);
   padding: 3px 6px;
   border: 1px solid var(--line-strong);
