@@ -24,6 +24,7 @@ import SlackNote, { stoppedRoutes } from "./SlackNote";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
+import { useRunsOpen } from "./runsOpen";
 import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
 import { TerminalManager, type ImageHover as Hover } from "./terminals";
@@ -808,6 +809,8 @@ export default function Hub() {
   const needingCount = sessions.filter((s) => s.attention).length;
   const slackStopped = stoppedRoutes(hub.sessions);
   const split = layout.mode === "split";
+  // The panel's open Running section shows what the pill would.
+  const runsOpen = useRunsOpen();
   const sidebarSide: "left" | "right" = layout.mode === "left" ? "left" : "right";
 
   const startResize = (which: "sidebar" | "rail" | "switcher", e: React.MouseEvent, grows: 1 | -1) => {
@@ -1094,7 +1097,7 @@ export default function Hub() {
                 manager.pasteImage();
               }}
             />
-            {current && activeTab === "main" && (
+            {current && activeTab === "main" && (layout.sidebarThin || !runsOpen) && (
               <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} onLeave={() => manager.focus()} />
             )}
             {/* ptyd types the harness command into a login shell, so the

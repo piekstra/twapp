@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { setRunsOpen, useRunsOpen } from "./runsOpen";
 import { type FeedDetail, type Run } from "./api";
 import CopyButton from "./CopyButton";
 import EyeIcon from "./EyeIcon";
@@ -379,24 +380,10 @@ function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<s
  * line of their own below it. */
 export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
   const now = Date.now();
-  // Folded until opened, and then kept as the user left it: the pill names the
-  // command that matters most, and For you lists what waits on the user.
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem("twapp-runs-open") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    try {
-      localStorage.setItem("twapp-runs-open", next ? "1" : "0");
-    } catch {
-      // Not kept past this visit.
-    }
-  };
+  // Folded until opened, and then kept as the user left it; while it is open
+  // in a shown panel, the pill over the terminal steps aside.
+  const open = useRunsOpen();
+  const toggle = () => setRunsOpen(!open);
   const work = workRuns(runs, now);
   const running = work.filter(isRunning);
   const ended = work.filter((r) => !isRunning(r));
