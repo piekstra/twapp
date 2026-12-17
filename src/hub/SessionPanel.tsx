@@ -371,7 +371,9 @@ export default function SessionPanel({
               }}
             />
           ) : (
-            effortName && (
+            (effortName || ticket.ticket) && (
+              <div className="panel-eyebrow">
+                {effortName && (
               <button
                 ref={effortButton}
                 className="panel-effort"
@@ -389,6 +391,21 @@ export default function SessionPanel({
               >
                 {effortName}
               </button>
+                )}
+                {ticket.ticket && (
+                  <button
+                    className="panel-ticket"
+                    aria-label={`Ticket ${ticket.ticket.key}: ${ticket.ticket.title}`}
+                    onClick={() => openDetails("ticket")}
+                    title={`${ticket.ticket.key}: ${ticket.ticket.title}${ticket.ticket.status ? `\n${ticket.ticket.status}` : ""}${
+                      earlierTickets > 0 ? `\n${earlierTickets} earlier` : ""
+                    }\nClick for the ticket`}
+                  >
+                    {formatTicketBadge(ticket.ticket.key)}
+                    {ticket.ticket.status && <span className="panel-ticket-status">{ticket.ticket.status}</span>}
+                  </button>
+                )}
+              </div>
             )
           )}
           {effortError && (
@@ -683,19 +700,13 @@ export default function SessionPanel({
       </section>
 
       <section className="panel-rows" aria-label="Session details">
-        <button className="panel-row" onClick={() => openDetails("ticket")}>
-          <span className="panel-row-label">Ticket</span>
-          {ticket.ticket ? (
-            <span className="panel-row-value">
-              <span className="chip chip-mono">{formatTicketBadge(ticket.ticket.key)}</span>
-              <span className="panel-row-text">{ticket.ticket.title}</span>
-              {earlierTickets > 0 && <span className="panel-row-more" title={`${earlierTickets} earlier`}>+{earlierTickets}</span>}
-            </span>
-          ) : (
+        {!ticket.ticket && (
+          <button className="panel-row" onClick={() => openDetails("ticket")}>
+            <span className="panel-row-label">Ticket</span>
             <span className="panel-row-value section-empty">None linked</span>
-          )}
-          <Chevron open={false} />
-        </button>
+            <Chevron open={false} />
+          </button>
+        )}
         {pulls.length > 0 && (
           <button className="panel-row" onClick={() => openDetails("pulls")} title="Pull requests found in the session's conversation">
             <span className="panel-row-label">PRs</span>
