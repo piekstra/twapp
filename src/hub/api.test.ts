@@ -164,7 +164,7 @@ describe("effortsOf", () => {
     }
   });
 
-  it("takes the original's effort before the starter's, as effort_up in hub.rs does", () => {
+  it("takes the original's effort before the starter's, as effort_up in efforts.rs does", () => {
     const list = [
       session({ key: "/w/starter", effort: { name: "Second", source: "user" } }),
       session({ key: "/w/original", session_id: "o-id", effort: { name: "First", source: "user" } }),
@@ -189,7 +189,11 @@ describe("the link cases effort_up in src-tauri/src/gui/efforts.rs also runs", (
     it(c.name, () => {
       const list = c.sessions.map((s) => session({ ...s, name: s.key, effort: s.effort ? { name: s.effort as unknown as string, source: "user" } : null }));
       const efforts = effortsOf(list);
-      for (const [key, want] of Object.entries(c.expect)) if (want) expect(efforts.get(key)).toBe(want);
+      const recorded = c.sessions.map((s) => s.effort as unknown as string | undefined).filter(Boolean);
+      for (const [key, want] of Object.entries(c.expect)) {
+        if (want) expect(efforts.get(key)).toBe(want);
+        else expect(recorded).not.toContain(efforts.get(key));
+      }
     });
   }
 });

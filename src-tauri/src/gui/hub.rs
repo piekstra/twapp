@@ -97,6 +97,14 @@ struct PersistedHub {
 use crate::cli::quick::{recent_completed, CompletedTask, Done};
 use super::efforts::{effort_followers, effort_from_links, join_plan, links_of, EffortInfo, EffortSource, SessionLinks};
 
+/// The links with each hosted session's current effort, under the lock.
+fn with_efforts(links: &mut [SessionLinks], sessions: &[HubSession]) -> super::efforts::LinkMap {
+    for link in links.iter_mut() {
+        link.effort = sessions.iter().find(|s| s.key == link.key).and_then(|s| s.effort.clone());
+    }
+    links_of(links)
+}
+
 /// How the user files a session: what they are focused on today, what they
 /// get to when they have time, and what waits on someone else.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1722,9 +1730,10 @@ impl Hub {
     /// under it that share its effort follow. Refused when its links would
     /// give it the same effort again.
     pub fn set_effort(&self, key: &str, name: Option<&str>) -> Result<(), String> {
-        let links = self.effort_links();
+        let mut links = self.session_links();
         {
             let mut inner = self.inner.lock();
+            let links = with_efforts(&mut links, &inner.sessions);
             let followers = effort_followers(key, &links);
             let effort = name
                 .map(str::trim)
@@ -1749,33 +1758,34 @@ impl Hub {
         Ok(())
     }
 
-    /// Every hosted session's effort and links. The session files are read
-    /// outside the registry lock, as the poll reads them.
-    fn effort_links(&self) -> super::efforts::LinkMap {
-        let efforts: Vec<(String, Option<EffortInfo>)> = self.inner.lock().sessions.iter().map(|s| (s.key.clone(), s.effort.clone())).collect();
-        let sessions: Vec<SessionLinks> = efforts
-            .into_iter()
-            .map(|(key, effort)| {
+    /// Every hosted session's links, read from the session files outside the
+    /// registry lock, as the poll reads them. Their efforts are joined in
+    /// under the lock that applies the change (`with_efforts`), so the plan
+    /// and the write see the same efforts.
+    fn session_links(&self) -> Vec<SessionLinks> {
+        let keys: Vec<String> = self.inner.lock().sessions.iter().map(|s| s.key.clone()).collect();
+        keys.into_iter()
+            .map(|key| {
                 let data = read_session(Path::new(&key)).ok();
                 SessionLinks {
                     session_id: data.as_ref().and_then(|d| d.display_session_id(d.provider.unwrap_or(AgentProvider::Claude))),
                     forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
                     started_by: data.and_then(|d| d.started_by),
                     key,
-                    effort,
+                    effort: None,
                 }
             })
-            .collect();
-        links_of(&sessions)
+            .collect()
     }
 
     /// Record the effort of a just-started session (`join_plan`), and say
     /// which it is in. `alone` (`--separate`) names it without its links.
     pub fn join_effort(&self, key: &str, name: Option<&str>, alone: bool) -> Option<String> {
         let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
-        let links = self.effort_links();
+        let mut links = self.session_links();
         let effort = {
             let mut inner = self.inner.lock();
+            let links = with_efforts(&mut links, &inner.sessions);
             let (effort, keys) = join_plan(key, name, alone, &links)?;
             for key in keys {
                 if let Some(session) = inner.session(&key) {

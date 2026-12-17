@@ -15,9 +15,10 @@
    "sessions": [
      {"key": "/w/orphan", "started_by": "/w/gone"},
      {"key": "/w/a", "started_by": "/w/b"},
-     {"key": "/w/b", "started_by": "/w/a"}],
+     {"key": "/w/b", "started_by": "/w/a"},
+     {"key": "/w/elsewhere", "effort": "Elsewhere"}],
    "expect": {"/w/orphan": null, "/w/a": null, "/w/b": null}},
   {"name": "a link to itself is left out",
-   "sessions": [{"key": "/w/self", "session_id": "s-id", "forked_from": "s-id", "started_by": "/w/self"}],
+   "sessions": [{"key": "/w/self", "session_id": "s-id", "forked_from": "s-id", "started_by": "/w/self"}, {"key": "/w/other", "effort": "Other"}],
    "expect": {"/w/self": null}}
 ]

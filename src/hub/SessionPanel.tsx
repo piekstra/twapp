@@ -487,7 +487,7 @@ export default function SessionPanel({
           </button>
         )}
         {session.effort && !editingEffort && (
-          <button className="icon-button small" title="Take the session out of this effort" onClick={() => hubApi.setEffort(session.key, null).catch(showEffortError)}>
+          <button className="icon-button small" title="Take this session, and the sessions under it that share it, out of this effort" aria-label="Take this session, and the sessions under it that share it, out of this effort" onClick={() => hubApi.setEffort(session.key, null).catch(showEffortError)}>
             &times;
           </button>
         )}
