@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { hexToRgb, rgbToHex, adjustBrightness } from "./color";
+import { hexToRgb, hexToHsl, rgbToHex, adjustBrightness, panelTint } from "./color";
 
 describe("hexToRgb", () => {
   it("converts black", () => {
@@ -72,5 +72,20 @@ describe("adjustBrightness", () => {
 
   it("no change with zero amount", () => {
     expect(adjustBrightness("#abcdef", 0)).toBe("#abcdef");
+  });
+});
+
+describe("panelTint", () => {
+  it("keeps the same lightness for a pastel, a strong color and black", () => {
+    for (const color of ["#ffe0e0", "#0033ff", "#000000"]) {
+      expect(hexToHsl(panelTint(color, false))[2]).toBeCloseTo(97, 0);
+      expect(hexToHsl(panelTint(color, true))[2]).toBeCloseTo(10, 0);
+    }
+  });
+
+  it("leaves a gray gray", () => {
+    const [r, g, b] = hexToRgb(panelTint("#888888", false));
+    expect(r).toBe(g);
+    expect(g).toBe(b);
   });
 });

@@ -89,6 +89,15 @@ export function getDarkModeAccentColor(lightColor: string): string {
   return lightColor;
 }
 
+/**
+ * The panel's background for a session color: its hue at a fixed lightness,
+ * close to the plain surface, so text reads the same over any color picked.
+ */
+export function panelTint(color: string, isDark: boolean): string {
+  const [h, s] = hexToHsl(color);
+  return isDark ? hslToHex(h, s * 0.12, 10) : hslToHex(h, s * 0.35, 97);
+}
+
 export function adjustBrightness(hex: string, amount: number): string {
   const [r, g, b] = hexToRgb(hex);
   return rgbToHex(r + amount, g + amount, b + amount);

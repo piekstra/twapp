@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { AgentProvider, GlobalConfig, SessionHistoryEvent } from "../types";
 import { formatTicketBadge } from "../utils/format";
 import { buildSessionFieldsArgs } from "../utils/session";
-import { getDarkModeAccentColor } from "../color";
+import { getDarkModeAccentColor, panelTint } from "../color";
 import { copyText, LANES, STATE_LABELS, hubApi, sinceLabel, type Lane, type SessionView } from "./api";
 import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
@@ -99,28 +99,12 @@ export default function SessionPanel({
 
   const [, setContextLater] = useState(0);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
-  const [colorsOpen, setColorsOpen] = useState(false);
   useEffect(() => {
     setNameDraft(null);
-    setColorsOpen(false);
     setDetails(null);
     setEditingEffort(false);
     setEffortError(null);
   }, [session.key]);
-  useEffect(() => {
-    if (!colorsOpen) return;
-    const close = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !(e.target as Element).closest?.(".panel-colors, .panel-swatch")) {
-        setColorsOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", close);
-    };
-  }, [colorsOpen]);
   const saveName = () => {
     const name = nameDraft?.trim();
     setNameDraft(null);
@@ -296,6 +280,7 @@ export default function SessionPanel({
     });
 
   const isDark = document.documentElement.classList.contains("dark");
+  const customColor = !!session.color && !SESSION_COLORS.some(({ hex }) => hex === session.color);
   const blockers = session.blockers ?? [];
   const waiting = forYou([session]);
   const yaks = session.yaks?.yaks ?? [];
@@ -318,38 +303,8 @@ export default function SessionPanel({
   );
 
   return (
-    <div className="session-panel">
+    <div className="session-panel" style={session.color ? { background: panelTint(session.color, isDark) } : undefined}>
       <header className="panel-head">
-        <button
-          className="panel-swatch"
-          title="Change the session color"
-          aria-expanded={colorsOpen}
-          onClick={() => setColorsOpen((v) => !v)}
-          style={{ background: session.color ? (isDark ? getDarkModeAccentColor(session.color) : session.color) : undefined }}
-        />
-        {colorsOpen && (
-          <div className="panel-colors" role="dialog" aria-label="Session color">
-            <div className="session-color-grid">
-              {SESSION_COLORS.map(({ hex, name }) => (
-                <button
-                  key={hex}
-                  className={`session-color-dot${session.color === hex ? " selected" : ""}`}
-                  style={{ backgroundColor: isDark ? getDarkModeAccentColor(hex) : hex }}
-                  title={name}
-                  aria-label={name}
-                  onClick={() => {
-                    setColor(hex);
-                    setColorsOpen(false);
-                  }}
-                />
-              ))}
-            </div>
-            <div className="session-color-custom">
-              <label className="session-settings-label">Custom</label>
-              <input type="color" value={session.color || "#e0e8ff"} onInput={(e) => setColor((e.target as HTMLInputElement).value)} />
-            </div>
-          </div>
-        )}
         <div className="panel-head-text">
           {editingEffort ? (
             <input
@@ -806,34 +761,40 @@ export default function SessionPanel({
             </div>
             <div className="config-body">
               <div className="config-section">
-                <div className="session-settings-label">Session Color</div>
-                <div className="session-color-grid">
+                <div className="color-setting-head">
+                  <span className="session-settings-label">Color</span>
+                  <label className="color-setting-terminal">
+                    <input
+                      type="checkbox"
+                      checked={session.override_terminal_theme}
+                      onChange={(e) => setColor(session.color || "#e0e8ff", e.target.checked)}
+                    />
+                    Apply to terminal
+                  </label>
+                </div>
+                <div className="color-setting" role="group" aria-label="Session color">
                   {SESSION_COLORS.map(({ hex, name }) => (
-                    <div
+                    <button
                       key={hex}
                       className={`session-color-dot${session.color === hex ? " selected" : ""}`}
                       style={{ backgroundColor: isDark ? getDarkModeAccentColor(hex) : hex }}
                       title={name}
+                      aria-label={name}
+                      aria-pressed={session.color === hex}
                       onClick={() => setColor(hex)}
                     />
                   ))}
+                  <span className="spacer" />
+                  <label className="color-setting-custom">
+                    Custom
+                    <input
+                      type="color"
+                      className={customColor ? "selected" : ""}
+                      value={session.color || "#e0e8ff"}
+                      onInput={(e) => setColor((e.target as HTMLInputElement).value)}
+                    />
+                  </label>
                 </div>
-                <div className="session-color-custom">
-                  <label className="session-settings-label">Custom</label>
-                  <input
-                    type="color"
-                    value={session.color || "#e0e8ff"}
-                    onInput={(e) => setColor((e.target as HTMLInputElement).value)}
-                  />
-                </div>
-                <label className="session-settings-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={session.override_terminal_theme}
-                    onChange={(e) => setColor(session.color || "#e0e8ff", e.target.checked)}
-                  />
-                  Apply to terminal
-                </label>
               </div>
               {fields && (
                 <div className="config-section">
