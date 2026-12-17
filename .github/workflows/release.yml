@@ -34,7 +34,8 @@ jobs:
   # arm64 Macs when it is short of them. Intel Macs are a separate pool, so the
   # fallback uses one: slower, but free when arm64 is not. Such a job's result
   # reads "abandoned" (seen through this reusable workflow), which GitHub does
-  # not document, so the fallback runs on any result but these three. A build that ran and failed is not retried.
+  # not document, so the fallback runs on any result but success, failure and
+  # skipped. A build that ran and failed is not retried.
   build:
     needs: check
     uses: ./.github/workflows/build.yml
