@@ -89,6 +89,9 @@ pub fn no_fetch(_: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
     Err("not read outside the window".into())
 }
 
+/// An output file's length when it was searched, and the run it named.
+type Searched = (u64, Option<RunRef>);
+
 /// The runs found so far and what GitHub last said about each.
 #[derive(Default, Clone)]
 pub struct GhRuns {
@@ -96,7 +99,7 @@ pub struct GhRuns {
     /// The run each command's output names, by command id, with the output
     /// file's length when it was searched, so a file is searched again only
     /// once it grew.
-    found: Arc<Mutex<HashMap<String, (u64, Option<RunRef>)>>>,
+    found: Arc<Mutex<HashMap<String, Searched>>>,
 }
 
 impl GhRuns {
