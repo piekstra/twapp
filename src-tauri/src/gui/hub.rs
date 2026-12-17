@@ -95,14 +95,14 @@ struct PersistedHub {
 }
 
 use crate::cli::quick::{recent_completed, CompletedTask, Done};
+use super::efforts::{effort_followers, effort_from_links, join_plan, links_of, EffortInfo, EffortSource, SessionLinks};
 
-/// The larger effort a session serves, set by the user or found by
-/// "Find related sessions".
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct EffortInfo {
-    pub name: String,
-    /// `user` or `auto`. An effort the user set is never replaced by one found.
-    pub source: String,
+/// The links with each hosted session's current effort, under the lock.
+fn with_efforts(links: &mut [SessionLinks], sessions: &[HubSession]) -> super::efforts::LinkMap {
+    for link in links.iter_mut() {
+        link.effort = sessions.iter().find(|s| s.key == link.key).and_then(|s| s.effort.clone());
+    }
+    links_of(links)
 }
 
 /// How the user files a session: what they are focused on today, what they
@@ -1726,22 +1726,81 @@ impl Hub {
         ))
     }
 
-    /// Put a session in an effort, or take it out with `None`.
-    pub fn set_effort(&self, key: &str, name: Option<&str>) {
+    /// Put a session in an effort, or take it out with `None`. The sessions
+    /// under it that share its effort follow. Refused when its links would
+    /// give it the same effort again.
+    pub fn set_effort(&self, key: &str, name: Option<&str>) -> Result<(), String> {
+        let mut links = self.session_links();
         {
             let mut inner = self.inner.lock();
-            let Some(session) = inner.session(key) else { return };
-            session.effort = name
+            let links = with_efforts(&mut links, &inner.sessions);
+            let followers = effort_followers(key, &links);
+            let effort = name
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
-                .map(|n| EffortInfo { name: n.to_string(), source: "user".into() });
+                .map(|n| EffortInfo { name: n.to_string(), source: EffortSource::User });
+            if let (None, Some(linked)) = (&effort, effort_from_links(key, &links)) {
+                return Err(format!(
+                    "the session takes the effort \"{}\" from the one it was started or forked from; give it another name, or list it on its own (twapp ungroup)",
+                    linked.name
+                ));
+            }
+            let session = inner.session(key).ok_or("the session is not open in the window")?;
+            session.effort = effort.clone();
+            for follower in followers {
+                if let Some(session) = inner.session(&follower) {
+                    session.effort = effort.clone();
+                }
+            }
         }
         self.persist();
         self.emit_changed();
+        Ok(())
+    }
+
+    /// Every hosted session's links, read from the session files outside the
+    /// registry lock, as the poll reads them. Their efforts are joined in
+    /// under the lock that applies the change (`with_efforts`), so the plan
+    /// and the write see the same efforts.
+    fn session_links(&self) -> Vec<SessionLinks> {
+        let keys: Vec<String> = self.inner.lock().sessions.iter().map(|s| s.key.clone()).collect();
+        keys.into_iter()
+            .map(|key| {
+                let data = read_session(Path::new(&key)).ok();
+                SessionLinks {
+                    session_id: data.as_ref().and_then(|d| d.display_session_id(d.provider.unwrap_or(AgentProvider::Claude))),
+                    forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
+                    started_by: data.and_then(|d| d.started_by),
+                    key,
+                    effort: None,
+                }
+            })
+            .collect()
+    }
+
+    /// Record the effort of a just-started session (`join_plan`), and say
+    /// which it is in. `alone` (`--separate`) names it without its links.
+    pub fn join_effort(&self, key: &str, name: Option<&str>, alone: bool) -> Option<String> {
+        let name = name.map(|n| crate::summary::clean_text(n, crate::summary::efforts::EFFORT_MAX_CHARS)).filter(|n| !n.is_empty());
+        let mut links = self.session_links();
+        let effort = {
+            let mut inner = self.inner.lock();
+            let links = with_efforts(&mut links, &inner.sessions);
+            let (effort, keys) = join_plan(key, name, alone, &links)?;
+            for key in keys {
+                if let Some(session) = inner.session(&key) {
+                    session.effort = Some(effort.clone());
+                }
+            }
+            effort
+        };
+        self.persist();
+        self.emit_changed();
+        Some(effort.name)
     }
 
     /// Group the hosted sessions by effort with one model call. Efforts the
-    /// user set stay; earlier found ones are replaced.
+    /// user or an agent set stay; earlier found ones are replaced.
     pub fn find_efforts(&self) -> Result<usize, String> {
         let inputs: Vec<crate::summary::efforts::EffortInput> = {
             let inner = self.inner.lock();
@@ -1761,7 +1820,7 @@ impl Hub {
                             .and_then(|x| x.main_effort.clone())
                             .or(view.yaks.main_effort),
                         headline: s.summary.as_ref().map(|x| x.headline.clone()).unwrap_or_default(),
-                        user_effort: s.effort.as_ref().filter(|e| e.source == "user").map(|e| e.name.clone()),
+                        user_effort: s.effort.as_ref().filter(|e| e.source != EffortSource::Auto).map(|e| e.name.clone()),
                     }
                 })
                 .collect()
@@ -1771,7 +1830,7 @@ impl Hub {
         {
             let mut inner = self.inner.lock();
             for session in &mut inner.sessions {
-                if session.effort.as_ref().is_some_and(|e| e.source == "auto") {
+                if session.effort.as_ref().is_some_and(|e| e.source == EffortSource::Auto) {
                     session.effort = None;
                 }
             }
@@ -1779,7 +1838,7 @@ impl Hub {
                 for key in keys {
                     if let Some(session) = inner.session(key) {
                         if session.effort.is_none() {
-                            session.effort = Some(EffortInfo { name: name.clone(), source: "auto".into() });
+                            session.effort = Some(EffortInfo { name: name.clone(), source: EffortSource::Auto });
                         }
                     }
                 }
@@ -2829,9 +2888,15 @@ impl Hub {
             }
             Ok(HubRequest::SetEffort { key, name }) => {
                 let key = session_key(&key);
+                match self.set_effort(&key, name.as_deref()) {
+                    Ok(()) => HubReply::ok(Some(key)),
+                    Err(e) => HubReply::err(e),
+                }
+            }
+            Ok(HubRequest::JoinEffort { key, name, alone }) => {
+                let key = session_key(&key);
                 if self.is_hosted(&key) {
-                    self.set_effort(&key, name.as_deref());
-                    HubReply::ok(Some(key))
+                    HubReply { effort: self.join_effort(&key, name.as_deref(), alone), ..HubReply::ok(Some(key)) }
                 } else {
                     HubReply::err("the session is not open in the window".to_string())
                 }
@@ -3089,6 +3154,10 @@ pub enum HubRequest {
     Prompting(String),
     /// Put a hosted session in an effort; `None` takes it out.
     SetEffort { key: String, name: Option<String> },
+    /// The effort a just-started session is in, its starters' included,
+    /// naming it when there is none (`twapp work --effort`). `alone` leaves
+    /// its links out.
+    JoinEffort { key: String, name: Option<String>, alone: bool },
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -3106,6 +3175,9 @@ pub struct HubReply {
     /// agent, rather than finding it already so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
+    /// For `join_effort`: the effort the session is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl HubReply {
@@ -3812,8 +3884,7 @@ pub async fn hub_journal_period(id: String, mode: String) -> Result<JournalPerio
 
 #[tauri::command]
 pub fn hub_set_effort(key: String, name: Option<String>) -> Result<(), String> {
-    require_hub()?.set_effort(&key, name.as_deref());
-    Ok(())
+    require_hub()?.set_effort(&key, name.as_deref())
 }
 
 #[tauri::command]

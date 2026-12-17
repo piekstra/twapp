@@ -92,6 +92,23 @@ pub fn set_effort(directory: &str, name: Option<String>) -> Result<(), String> {
     expect_ok(&HubRequest::SetEffort { key: directory.to_string(), name })
 }
 
+/// The effort a just-started session is in, its starters' included; with
+/// `name`, naming it when there is none. `alone` leaves its links out.
+pub fn join_effort(directory: &str, name: Option<String>, alone: bool) -> Result<Option<String>, String> {
+    joined(request(&HubRequest::JoinEffort { key: directory.to_string(), name, alone })?)
+}
+
+fn joined(reply: HubReply) -> Result<Option<String>, String> {
+    if reply.ok {
+        return Ok(reply.effort);
+    }
+    let error = refused(reply.error);
+    if predates(&error) {
+        return Err("the open twapp window predates this command; quit and reopen twapp, then set it with twapp effort \"<name>\"".to_string());
+    }
+    Err(error)
+}
+
 pub fn close(directory: &str) -> Result<(), String> {
     expect_ok(&HubRequest::Close(directory.to_string()))
 }
@@ -139,14 +156,19 @@ pub fn wake(directory: &str, select: bool) -> Result<Woke, String> {
 pub const WAKE_WAIT: Duration = Duration::from_secs(60);
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(30);
 
+/// Whether the window refused a request it does not know. The CLI lives in
+/// the app bundle, so an update replaces it while the window that is open
+/// still runs the version before.
+fn predates(error: &str) -> bool {
+    error.starts_with("unknown variant")
+}
+
 fn changed(reply: HubReply) -> Result<bool, String> {
     if reply.ok {
         return Ok(reply.changed.unwrap_or(false));
     }
     let error = reply.error.unwrap_or_else(|| "the window refused the request".to_string());
-    // The CLI lives in the app bundle, so an update replaces it while the
-    // window that is open still runs the version before.
-    if error.starts_with("unknown variant") {
+    if predates(&error) {
         return Err("the open twapp window predates this command; quit and reopen twapp, then try again".to_string());
     }
     Err(error)
@@ -291,5 +313,8 @@ mod tests {
             changed(reply(&answer)),
             Err("the open twapp window predates this command; quit and reopen twapp, then try again".to_string())
         );
+        // The session is open by then, so running the command again is wrong.
+        let refusal = joined(reply(&answer)).unwrap_err();
+        assert!(refusal.contains("twapp effort") && !refusal.contains("try again"), "{refusal}");
     }
 }
