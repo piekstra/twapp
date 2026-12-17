@@ -11,6 +11,7 @@ import Linkify from "./Linkify";
 import { PLAIN_INPUT } from "../utils/plainInput";
 import { forYou, forYouCount, forYouParts } from "./forYou";
 import { keptOpenBy } from "./quickTask";
+import { effortSave, shownEffort } from "./effort";
 import { RunsSection } from "./RunPill";
 
 export const SESSION_COLORS = [
@@ -131,9 +132,10 @@ export default function SessionPanel({
   const openDetails = (tab: DetailTab, composing = false) => setDetails({ tab, composing });
   const [editingEffort, setEditingEffort] = useState(false);
   const [effortDraft, setEffortDraft] = useState("");
-  // A group of links can be named after this very session; repeating its name says nothing.
-  const effortName = session.effort?.name ?? (linkedEffort === session.name ? null : linkedEffort) ?? null;
+  const effortName = shownEffort(session, linkedEffort);
   const [effortError, setEffortError] = useState<string | null>(null);
+  // A note about an earlier try is out of date once the effort changes.
+  useEffect(() => setEffortError(null), [effortName]);
   const editEffort = () => {
     setEffortError(null);
     setEffortDraft(effortName ?? "");
@@ -141,13 +143,10 @@ export default function SessionPanel({
   };
   const saveEffort = () => {
     setEditingEffort(false);
-    const name = effortDraft.trim();
-    if (name === (effortName ?? "")) return;
-    if (!name && !session.effort) {
-      setEffortError("This effort comes from a linked session. Give it another name to replace it.");
-      return;
-    }
-    hubApi.setEffort(session.key, name || null).catch((e) => setEffortError(String(e)));
+    const save = effortSave(effortDraft, effortName, !!session.effort);
+    if (save.kind === "linked") setEffortError("This effort comes from a linked session. Give it another name to replace it.");
+    if (save.kind === "set")
+      hubApi.setEffort(session.key, save.name).catch((e) => setEffortError(String(e).replace(/^Error:\s*/, "")));
   };
 
 
