@@ -351,18 +351,18 @@ export default function SessionPanel({
       </header>
 
       {session.name_suggestion && (
-        <div className="name-suggestion">
-          <span className="name-suggestion-text">
+        <div className="suggestion-line">
+          <span className="suggestion-text" title={`Rename to ${session.name_suggestion}?`}>
             Rename to <strong>{session.name_suggestion}</strong>?
           </span>
           <button
-            className="button small"
+            className="suggestion-act"
             onClick={() => hubApi.rename(directory, session.name_suggestion!).catch(console.error)}
           >
             Rename
           </button>
           <button
-            className="button ghost small"
+            className="suggestion-act quiet"
             onClick={() => hubApi.dismissName(directory, session.name_suggestion!).catch(console.error)}
           >
             Dismiss
@@ -371,12 +371,12 @@ export default function SessionPanel({
       )}
 
       {session.ticket_suggestion && (
-        <div className="name-suggestion">
-          <span className="name-suggestion-text">
+        <div className="suggestion-line">
+          <span className="suggestion-text" title={`Working on ${session.ticket_suggestion} now. Link it?`}>
             Working on <strong>{session.ticket_suggestion}</strong> now. Link it?
           </span>
           <button
-            className="button small"
+            className="suggestion-act"
             onClick={() => {
               ticket.link(session.ticket_suggestion!).then((ok) => ok || openDetails("ticket"));
             }}
@@ -384,7 +384,7 @@ export default function SessionPanel({
             Link
           </button>
           <button
-            className="button ghost small"
+            className="suggestion-act quiet"
             onClick={() => hubApi.dismissTicket(directory, session.ticket_suggestion!).catch(console.error)}
           >
             Dismiss
@@ -393,8 +393,8 @@ export default function SessionPanel({
       )}
 
       {session.stale_context && !laterContext.has(session.key) && (
-        <div className="name-suggestion name-suggestion-stacked">
-          <span className="name-suggestion-text">
+        <div className="panel-notice">
+          <span className="panel-notice-text">
             This agent started before the latest twapp instructions, so its decisions and follow-ups may not show
             here. Restart resumes the conversation with them.
           </span>
