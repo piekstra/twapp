@@ -143,13 +143,15 @@ export default function SessionPanel({
   // After Enter or Escape, focus goes back to the effort, or to the name
   // when there is no effort to show; a click elsewhere keeps its own.
   const [refocus, setRefocus] = useState(false);
+  const refocusName = useRef(false);
   useEffect(() => {
     if (!refocus || editingEffort) return;
     // After the key's own handling, or the Enter that saved clicks the effort
     // and opens the editor again.
     const id = setTimeout(() => {
       setRefocus(false);
-      (effortButton.current ?? titleButton.current)?.focus();
+      // A cleared effort is about to go, so the name takes focus.
+      (refocusName.current ? titleButton.current : effortButton.current ?? titleButton.current)?.focus();
     });
     return () => clearTimeout(id);
   }, [refocus, editingEffort]);
@@ -163,6 +165,7 @@ export default function SessionPanel({
     const save = effortSave(effortDraft, effortName, !!session.effort);
     if (save.kind === "linked") setEffortError("This effort comes from a linked session. Give it another name to replace it.");
     const key = session.key;
+    refocusName.current = save.kind === "set" && !save.name;
     if (save.kind === "set")
       hubApi.setEffort(key, save.name).catch((e) => currentKey.current === key && setEffortError(String(e).replace(/^Error:\s*/, "")));
   };
