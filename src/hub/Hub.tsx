@@ -1108,7 +1108,8 @@ export default function Hub() {
                 runs={current.status.runs}
                 outputs={runOutputs[current.key]}
                 onLeave={() => manager.focus()}
-                panelShowsRuns={runsOpen && !layout.sidebarThin}
+                sectionOpen={runsOpen}
+                sidebarShown={!layout.sidebarThin}
               />
             )}
             {/* ptyd types the harness command into a login shell, so the

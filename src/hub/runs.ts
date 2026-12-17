@@ -247,3 +247,15 @@ export function childStage(feed: FeedDetail): Stage {
     msg: feed.root?.msg ?? feed.end?.msg ?? null,
   });
 }
+
+/** The runs the details' Running section lists: work going now. */
+export function runningWork(runs: Run[] | undefined, now: number): Run[] {
+  return workRuns(runs, now).filter(isRunning);
+}
+
+/** Whether the details' Running section shows the runs open: it is open, the
+ * sidebar is shown, and something runs (with nothing running it is not drawn).
+ * The status pill hides its capsule then, since the section lists the same. */
+export function panelListsRuns(runs: Run[] | undefined, now: number, sectionOpen: boolean, sidebarShown: boolean): boolean {
+  return sectionOpen && sidebarShown && runningWork(runs, now).length > 0;
+}

@@ -21,6 +21,8 @@ import {
   watchedLabel,
   watchers,
   workRuns,
+  runningWork,
+  panelListsRuns,
   type Stage,
 } from "./runs";
 import { commandLabel } from "./commandLabel";
@@ -212,14 +214,17 @@ export default function RunPill({
   runs,
   outputs,
   onLeave,
-  panelShowsRuns,
+  sectionOpen,
+  sidebarShown,
 }: {
   runs: Run[] | undefined;
   outputs?: Record<string, string>;
   /** Give the keyboard back to the terminal. */
   onLeave: () => void;
-  /** The details' Running section is open in a shown sidebar. */
-  panelShowsRuns: boolean;
+  /** The details' Running section is open. */
+  sectionOpen: boolean;
+  /** The sidebar, with the details, is shown rather than thin. */
+  sidebarShown: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -261,7 +266,7 @@ export default function RunPill({
   }, [open]);
   // The open Running section lists the same runs while any runs, so the
   // capsule steps aside; its status line stays, so ends are still said.
-  const inPanel = panelShowsRuns && workRuns(runs, now).some(isRunning);
+  const inPanel = panelListsRuns(runs, now, sectionOpen, sidebarShown);
   const empty = (shown.length === 0 && watching.length === 0) || inPanel;
   useEffect(() => {
     if (!empty) return;
@@ -381,10 +386,10 @@ function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<s
 }
 
 /** The session panel's runs, each under what it is: Running holds only what
- * runs now; what only watches, and what ended in the last half hour, have a
- * line of their own below it. */
-/** The details' Running section: folded until opened, then kept as the user
- * left it (Hub holds `open`, which the pill reads too). */
+ * runs now (`runningWork`); what only watches, and what ended in the last half
+ * hour, have a line of their own below it. Running is folded until opened, then
+ * kept as the user left it: Hub holds `open`, which the pill reads too
+ * (`panelListsRuns`). */
 export function RunsSection({
   runs,
   outputs,
@@ -399,7 +404,7 @@ export function RunsSection({
   const now = Date.now();
   const toggle = () => onToggle(!open);
   const work = workRuns(runs, now);
-  const running = work.filter(isRunning);
+  const running = runningWork(runs, now);
   const ended = work.filter((r) => !isRunning(r));
   const watching = watchers(runs, now);
   useTick(running.length > 0 && open, 1000);
