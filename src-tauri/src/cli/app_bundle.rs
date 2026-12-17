@@ -120,7 +120,9 @@ pub fn resign_app_bundle(app_path: &Path) -> Result<(), String> {
     let mut errors: Vec<String> = Vec::new();
     for identity in sign_identities(&found, chosen.as_deref()) {
         let result = std::process::Command::new("codesign")
-            .args(["--force", "--deep", "-s", &identity.id])
+            // Keep the bundled camera and audio input permissions across updates.
+            .args(["--force", "--deep", "--preserve-metadata=entitlements"])
+            .args(["--options", "runtime", "-s", &identity.id])
             .arg(app_path)
             .output()
             .map_err(|e| format!("codesign failed: {}", e))?;
