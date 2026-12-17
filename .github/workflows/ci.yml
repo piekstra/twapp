@@ -43,14 +43,3 @@ jobs:
           AR: llvm-ar
           SDKROOT: /
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin
-
-  # Temporary: shows the release workflow's test step passing on a hosted Mac.
-  macos-trial:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
