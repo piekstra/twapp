@@ -136,6 +136,18 @@ export default function SessionPanel({
   const [effortError, setEffortError] = useState<string | null>(null);
   // A note about an earlier try is out of date once the effort changes.
   useEffect(() => setEffortError(null), [effortName]);
+  const currentKey = useRef(session.key);
+  currentKey.current = session.key;
+  const effortButton = useRef<HTMLButtonElement>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  // After Enter or Escape, focus goes back to the effort, or to the name
+  // when there is no effort to show; a click elsewhere keeps its own.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (!refocus || editingEffort) return;
+    setRefocus(false);
+    (effortButton.current ?? titleButton.current)?.focus();
+  }, [refocus, editingEffort]);
   const editEffort = () => {
     setEffortError(null);
     setEffortDraft(effortName ?? "");
@@ -145,8 +157,9 @@ export default function SessionPanel({
     setEditingEffort(false);
     const save = effortSave(effortDraft, effortName, !!session.effort);
     if (save.kind === "linked") setEffortError("This effort comes from a linked session. Give it another name to replace it.");
+    const key = session.key;
     if (save.kind === "set")
-      hubApi.setEffort(session.key, save.name).catch((e) => setEffortError(String(e).replace(/^Error:\s*/, "")));
+      hubApi.setEffort(key, save.name).catch((e) => currentKey.current === key && setEffortError(String(e).replace(/^Error:\s*/, "")));
   };
 
 
@@ -338,14 +351,21 @@ export default function SessionPanel({
               onFocus={(e) => e.target.select()}
               onBlur={saveEffort}
               onKeyDown={(e) => {
-                if (e.key === "Enter") saveEffort();
-                if (e.key === "Escape") setEditingEffort(false);
+                if (e.key === "Enter") {
+                  saveEffort();
+                  setRefocus(true);
+                }
+                if (e.key === "Escape") {
+                  setEditingEffort(false);
+                  setRefocus(true);
+                }
                 e.stopPropagation();
               }}
             />
           ) : (
             effortName && (
               <button
+                ref={effortButton}
                 className="panel-effort"
                 aria-label={`Effort: ${effortName}`}
                 onClick={editEffort}
@@ -374,7 +394,7 @@ export default function SessionPanel({
             ))}
           </datalist>
           {nameDraft === null ? (
-            <button className="panel-title" title={`${shownPath}\nClick to rename`} onClick={() => setNameDraft(session.name)}>
+            <button ref={titleButton} className="panel-title" title={`${shownPath}\nClick to rename`} onClick={() => setNameDraft(session.name)}>
               {session.name}
             </button>
           ) : (
