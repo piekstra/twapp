@@ -133,6 +133,8 @@ pub struct PollContext {
     pub stdout: fn(u32) -> Option<PathBuf>,
     /// A path as the kernel names it (`proctree::real_path`).
     pub real_path: fn(&Path) -> PathBuf,
+    /// Reads a GitHub Actions run a command waits on (`gui::gh_runs::fetch`).
+    pub gh_run: super::gh_runs::Fetch,
 }
 
 impl PollContext {
@@ -148,6 +150,7 @@ impl PollContext {
             alive: status_feed::alive,
             stdout: super::proctree::stdout_path,
             real_path: super::proctree::real_path,
+            gh_run: super::gh_runs::no_fetch,
         }
     }
 }
@@ -418,6 +421,8 @@ pub struct StatusTracker {
     thread_title_read: Option<Instant>,
     runs: RunsReader,
     feeds: FeedsReader,
+    /// GitHub Actions runs the agent's commands wait on.
+    gh_runs: super::gh_runs::GhRuns,
     /// The harness's own OSC 7501 records, and when its queries were last
     /// answered.
     program: ProgramStatus,
@@ -453,6 +458,7 @@ impl StatusTracker {
             thread_title_read: None,
             runs: RunsReader::default(),
             feeds: FeedsReader::default(),
+            gh_runs: Default::default(),
             program: ProgramStatus::default(),
         }
     }
@@ -613,6 +619,8 @@ impl StatusTracker {
                 now: ctx.now,
             },
         );
+
+        let shell_runs = self.gh_runs.attach(shell_runs, std::time::Instant::now(), ctx.gh_run);
 
         let (state, detail) = decide(&s);
         if state == State::Working {
@@ -1004,6 +1012,7 @@ mod tests {
             alive: |_, _| false,
             stdout: |_| None,
             real_path: Path::to_path_buf,
+            gh_run: super::super::gh_runs::no_fetch,
         }
     }
 
@@ -1068,6 +1077,7 @@ mod tests {
             alive,
             stdout: |pid| (pid == 200).then(|| PathBuf::from("/private/tmp/claude-501/-work-feeds/feed-sess/tasks/brel.output")),
             real_path,
+            gh_run: super::super::gh_runs::no_fetch,
         };
         let probe = SessionProbe { key: key.clone(), cwd: "/work/feeds".into(), ..probe(Claude, "feed-sess") };
         let st = StatusTracker::new(Claude).poll(&probe, &ctx);

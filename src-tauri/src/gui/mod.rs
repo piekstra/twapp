@@ -4,6 +4,7 @@ pub mod config;
 pub mod disk;
 pub mod files;
 pub mod efforts;
+pub mod gh_runs;
 pub mod hub;
 pub mod import;
 pub mod last_active;
