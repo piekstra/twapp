@@ -12,6 +12,7 @@ import "./hub.css";
 import { getDarkModeAccentColor } from "../color";
 import type { AgentProvider, GlobalConfig, ThemeMode } from "../types";
 import { getDarkTheme, getLightTheme } from "../types";
+import { isCodexImagePaste } from "./imagePaste";
 import { isNewerVersion } from "../utils/version";
 import FilePreviewOverlay, { type FilePreviewHandle } from "../components/FilePreview/FilePreviewOverlay";
 import { markdownComponents } from "../components/markdown";
@@ -1083,7 +1084,16 @@ export default function Hub() {
             </div>
           )}
           <div className="hub-terminal-stack">
-            <div className="hub-terminal-host" ref={hostRef} />
+            <div
+              className="hub-terminal-host"
+              ref={hostRef}
+              onPasteCapture={(event) => {
+                if (!isCodexImagePaste(current?.provider, activeTab, event.clipboardData)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                manager.pasteImage();
+              }}
+            />
             {current && activeTab === "main" && (
               <RunPill key={current.key} runs={current.status.runs} outputs={runOutputs[current.key]} onLeave={() => manager.focus()} />
             )}

@@ -1,7 +1,8 @@
-//! The images a Claude session's agent showed in its latest turn that showed
+//! The images a session's agent showed in its latest turn that showed
 //! any: what the window's image strip under the terminal displays.
 //!
-//! An image the agent viewed is a `tool_result` whose content holds an image
+//! Codex stores inline data URLs in response item tool outputs.
+//! In Claude, an image the agent viewed is a `tool_result` whose content holds an image
 //! block. When the tool was `Read` on a file, the strip loads that file, so a
 //! GIF keeps its animation. The transcript keeps a copy of every image, which
 //! stands in for a file that is gone and is all there is for any other tool's
@@ -86,12 +87,18 @@ impl Turns {
     /// Read one line, which starts at byte `at`.
     fn read(&mut self, at: u64, line: &[u8]) {
         let Ok(record) = serde_json::from_slice::<Value>(line) else { return };
-        // Other records (Claude Code's copies of the requests it sent, say)
-        // hold the same blocks again.
-        if record["isSidechain"] == true || (record["type"] != "user" && record["type"] != "assistant") {
+        let payload = &record["payload"];
+        if record["type"] == "response_item" {
+            self.read_codex(at, payload);
             return;
         }
-        if is_prompt(&record) {
+        let codex_prompt = record["type"] == "event_msg" && payload["type"] == "task_started";
+        // Other records (Claude Code's copies of the requests it sent, say)
+        // hold the same blocks again.
+        if !codex_prompt && (record["isSidechain"] == true || (record["type"] != "user" && record["type"] != "assistant")) {
+            return;
+        }
+        if codex_prompt || is_prompt(&record) {
             if !self.current.is_empty() {
                 self.found = std::mem::take(&mut self.current);
                 self.found_whole = self.prompted;
@@ -118,12 +125,7 @@ impl Turns {
                         if image["source"]["data"].as_str().is_none() && file.is_none() {
                             continue;
                         }
-                        // A file read again, drawn anew say, is one picture
-                        // and the newest.
-                        if file.is_some() {
-                            self.current.retain(|i| i.path != file);
-                        }
-                        self.current.push(TurnImage {
+                        self.show(TurnImage {
                             path: file.clone(),
                             media_type: image["source"]["media_type"].as_str().unwrap_or("image/png").to_string(),
                             tool: tool.clone(),
@@ -138,6 +140,45 @@ impl Turns {
         }
     }
 
+    fn show(&mut self, image: TurnImage) {
+        // A file read again is one picture and the newest.
+        if image.path.is_some() {
+            self.current.retain(|i| i.path != image.path);
+        }
+        self.current.push(image);
+    }
+
+    fn read_codex(&mut self, at: u64, payload: &Value) {
+        let Some(call) = payload["call_id"].as_str() else { return };
+        match payload["type"].as_str() {
+            Some("function_call" | "custom_tool_call") => {
+                let tool = payload["name"].as_str().unwrap_or("Codex");
+                let path = if tool == "view_image" {
+                    payload["arguments"].as_str()
+                        .and_then(|args| serde_json::from_str::<Value>(args).ok())
+                        .and_then(|args| args["path"].as_str().filter(|p| is_image_path(p)).map(str::to_owned))
+                } else {
+                    None
+                };
+                self.calls.insert(call.to_owned(), (tool.to_owned(), path));
+            }
+            Some("function_call_output" | "custom_tool_call_output") => {
+                let (tool, path) = self.calls.remove(call).unwrap_or_else(|| ("Codex".into(), None));
+                for (index, (media_type, _)) in codex_images(payload).enumerate() {
+                    self.show(TurnImage {
+                        path: path.clone(),
+                        media_type: media_type.to_owned(),
+                        tool: tool.clone(),
+                        call: call.to_owned(),
+                        index,
+                        at,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn latest(&self) -> Option<TurnImages> {
         let images = if self.current.is_empty() { &self.found } else { &self.current };
         Some(TurnImages { latest: images.last()?.call.clone(), images: images.clone() })
@@ -147,6 +188,18 @@ impl Turns {
     fn whole(&self) -> bool {
         if self.current.is_empty() { self.found_whole || self.found.is_empty() } else { self.prompted }
     }
+}
+
+// Only inline tool images, never user attachments or remote URLs.
+fn codex_images(payload: &Value) -> impl Iterator<Item = (&str, &str)> {
+    payload["output"].as_array().into_iter().flatten().filter_map(|item| {
+        if item["type"] != "input_image" {
+            return None;
+        }
+        let url = item["image_url"].as_str()?;
+        let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+        (mime.starts_with("image/") && !data.is_empty()).then_some((mime, url))
+    })
 }
 
 /// The image blocks of a tool result.
@@ -244,6 +297,13 @@ pub fn kept_image(path: &Path, at: u64, call: &str, index: usize) -> Option<Stri
     let mut line = Vec::new();
     BufReader::new(file.take(MAX_LINE)).read_until(b'\n', &mut line).ok()?;
     let record: Value = serde_json::from_slice(&line).ok()?;
+    if record["type"] == "response_item" {
+        let payload = &record["payload"];
+        if payload["call_id"] != call || !matches!(payload["type"].as_str(), Some("function_call_output" | "custom_tool_call_output")) {
+            return None;
+        }
+        return codex_images(payload).nth(index).map(|(_, url)| url.to_owned());
+    }
     let blocks = record["message"]["content"].as_array()?;
     let result = blocks.iter().find(|b| b["type"] == "tool_result" && b["tool_use_id"] == call)?;
     let source = &result_images(result).nth(index)?["source"];
@@ -291,6 +351,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn codex_tool_images_are_kept_by_call_and_index_across_turns() {
+        let t = Transcript::new(r#"{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","name":"exec"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":[{"type":"input_image","image_url":"data:image/png;base64,YQ=="},{"type":"input_text","text":"other"},{"type":"input_image","image_url":"data:image/jpeg;base64,Yg=="}]}}
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,Yw=="}]}}
+"#);
+        let found = turn_images(&t.0).unwrap();
+        assert_eq!(found.images.len(), 2);
+        let second = &found.images[1];
+        assert_eq!(second.tool, "exec");
+        assert_eq!(second.media_type, "image/jpeg");
+        assert_eq!(kept_image(&t.0, second.at, "a", second.index).unwrap(), "data:image/jpeg;base64,Yg==");
+        assert_eq!(kept_image(&t.0, second.at, "b", 1), None);
+        t.append(r#"{"type":"response_item","payload":{"type":"function_call","call_id":"b","name":"view_image","arguments":"{\"path\":\"/sample.png\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"b","output":[{"type":"input_image","image_url":"https://example.com/example.png"},{"type":"input_image","image_url":"data:image/png;base64,Yw=="}]}}
+"#);
+        let next = turn_images(&t.0).unwrap();
+        assert_eq!(next.latest, "b");
+        assert_eq!(paths(&next), vec![Some("/sample.png")]);
+        assert_eq!(kept_image(&t.0, next.images[0].at, "b", 0).unwrap(), "data:image/png;base64,Yw==");
     }
 
     #[test]
