@@ -284,6 +284,18 @@ time or inode changed. The file of a run that is not running
 (ended, lost or unknown), and a file that is not a feed, is removed 24 hours
 after its last write.
 
+A command that waits on a GitHub Actions run (`gh run watch`, or a script that
+starts a workflow and waits) gets the run's jobs as its feed
+(`status/gh_runs.rs`), unless a program's own feed already describes it. The
+run is the last `https://github.com/<owner>/<repo>/actions/runs/<id>` in the
+command or in the last 64 KiB of its output file, which `gh workflow run` and
+`gh run watch` print. The window reads the run and its jobs with `gh api` on a
+thread of its own, at most every 20 seconds while the command runs, and once
+for a command that already ended; a run GitHub reports completed is not read
+again. Each job is a record (working with the step it is on, waiting for a
+runner, waiting for a deployment review, done or failed), the command's
+progress is the share of steps done, and the run's page is its link.
+
 Each feed run is tied once to the agent's run it came from: while its
 process runs, to the background shell whose output file the process, or an
 ancestor of it below the harness, has as standard output

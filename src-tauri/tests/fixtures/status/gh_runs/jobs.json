@@ -1,0 +1,15 @@
+{"total_count": 5, "jobs": [
+  {"id": 1, "name": "test", "status": "completed", "conclusion": "success", "steps": [
+    {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
+    {"name": "Run tests", "status": "completed", "conclusion": "success", "number": 2}]},
+  {"id": 2, "name": "build", "status": "in_progress", "conclusion": null, "steps": [
+    {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
+    {"name": "Build", "status": "completed", "conclusion": "success", "number": 2},
+    {"name": "Publish the image", "status": "in_progress", "conclusion": null, "number": 3},
+    {"name": "Complete job", "status": "queued", "conclusion": null, "number": 4}]},
+  {"id": 3, "name": "deploy", "status": "queued", "conclusion": null, "steps": []},
+  {"id": 4, "name": "approve", "status": "waiting", "conclusion": null, "steps": []},
+  {"id": 5, "name": "lint", "status": "completed", "conclusion": "timed_out", "steps": [
+    {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
+    {"name": "Lint", "status": "queued", "conclusion": null, "number": 2}]}
+]}
