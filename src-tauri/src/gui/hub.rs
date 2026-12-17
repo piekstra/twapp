@@ -158,10 +158,13 @@ fn under<'a>(key: &'a str, links: &'a LinkMap) -> impl Iterator<Item = &'a Strin
 
 /// What to record so a just-started session is in an effort: the nearest one
 /// up its links, on it alone; else `name`, on every session without an effort
-/// that links join to it. Nothing when there is neither. `alone` gives it
-/// `name` whatever its links.
+/// that links join to it. Nothing when there is neither. `alone`
+/// leaves its links out.
 fn join_plan(key: &str, name: Option<String>, alone: bool, links: &LinkMap) -> Option<(EffortInfo, Vec<String>)> {
     if alone {
+        if let Some(effort) = links.get(key).and_then(|s| s.effort.clone()) {
+            return Some((effort, vec![key.to_string()]));
+        }
         return Some((EffortInfo { name: name?, source: "agent".into() }, vec![key.to_string()]));
     }
     if let Some(effort) = effort_up(key, links) {
@@ -174,6 +177,12 @@ fn join_plan(key: &str, name: Option<String>, alone: bool, links: &LinkMap) -> O
         up.chain(under(k, links)).filter(|k| unset(k)).cloned().collect()
     });
     Some((effort, group))
+}
+
+/// The effort a session's links give it, with its own left out: the one it
+/// would show again if its own were cleared.
+fn effort_from_links(key: &str, links: &LinkMap) -> Option<EffortInfo> {
+    links.get(key)?.from.iter().filter(|f| *f != key).find_map(|f| effort_up(f, links))
 }
 
 /// The sessions down the links from `key` in the effort it is in, recorded or
@@ -1826,16 +1835,24 @@ impl Hub {
     }
 
     /// Put a session in an effort, or take it out with `None`. The sessions
-    /// under it that share its effort follow.
-    pub fn set_effort(&self, key: &str, name: Option<&str>) {
+    /// under it that share its effort follow. Refused when its links would
+    /// give it the same effort again.
+    pub fn set_effort(&self, key: &str, name: Option<&str>) -> Result<(), String> {
         {
             let mut inner = self.inner.lock();
-            let followers = effort_followers(key, &effort_links(&inner.sessions));
+            let links = effort_links(&inner.sessions);
+            let followers = effort_followers(key, &links);
             let effort = name
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| EffortInfo { name: n.to_string(), source: "user".into() });
-            let Some(session) = inner.session(key) else { return };
+            if let (None, Some(linked)) = (&effort, effort_from_links(key, &links)) {
+                return Err(format!(
+                    "the session takes the effort \"{}\" from the one it was started or forked from; give it another name, or list it on its own (twapp ungroup)",
+                    linked.name
+                ));
+            }
+            let session = inner.session(key).ok_or("the session is not open in the window")?;
             session.effort = effort.clone();
             for follower in followers {
                 if let Some(session) = inner.session(&follower) {
@@ -1845,6 +1862,7 @@ impl Hub {
         }
         self.persist();
         self.emit_changed();
+        Ok(())
     }
 
     /// Record the effort of a just-started session (`join_plan`), and say
@@ -2955,11 +2973,9 @@ impl Hub {
             }
             Ok(HubRequest::SetEffort { key, name }) => {
                 let key = session_key(&key);
-                if self.is_hosted(&key) {
-                    self.set_effort(&key, name.as_deref());
-                    HubReply::ok(Some(key))
-                } else {
-                    HubReply::err("the session is not open in the window".to_string())
+                match self.set_effort(&key, name.as_deref()) {
+                    Ok(()) => HubReply::ok(Some(key)),
+                    Err(e) => HubReply::err(e),
                 }
             }
             Ok(HubRequest::JoinEffort { key, name, alone }) => {
@@ -3953,8 +3969,7 @@ pub async fn hub_journal_period(id: String, mode: String) -> Result<JournalPerio
 
 #[tauri::command]
 pub fn hub_set_effort(key: String, name: Option<String>) -> Result<(), String> {
-    require_hub()?.set_effort(&key, name.as_deref());
-    Ok(())
+    require_hub()?.set_effort(&key, name.as_deref())
 }
 
 #[tauri::command]
@@ -4388,6 +4403,9 @@ mod tests {
         assert_eq!(plan(&forked, "/g", None).unwrap().0.name, "First", "the original of a fork comes first, as in effortsOf");
         assert_eq!(join_plan("/g", Some("Goal".into()), true, &forked), Some((effort("Goal", "agent"), keys(&["/g"]))), "--separate");
         assert_eq!(effort_followers("/starter", &forked), keys(&[]), "/g takes its effort from the original");
+        assert_eq!(join_plan("/c", Some("Goal".into()), true, &set).unwrap().0.name, "Near", "--separate keeps its own");
+        assert_eq!(effort_from_links("/c", &set).unwrap().name, "Far", "cleared, it would be in its starter's again");
+        assert_eq!(effort_from_links("/r", &set), None);
     }
 
     #[test]

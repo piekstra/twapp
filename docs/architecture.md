@@ -1320,7 +1320,7 @@ A session's effort comes from, in order: the user (`hub.json`, source
 `user`); the agent that started another session for the same goal and named it
 (`twapp work --effort`, source `agent`), used only when no session up the new
 one's links (`forked_from`, `started_by`) is in an effort, and then recorded
-on every session those links join; a started session otherwise records the
+on every session those links join that is in no effort yet; a started session otherwise records the
 nearest effort up its links, and changing a session's effort changes it for
 the sessions under it that share it (a group made only by a shared epic or
 ticket is not recorded, so a name given replaces it); **Find related sessions**, which sends every hosted session's
@@ -1614,7 +1614,7 @@ long conversation) holds up no other:
 | `{"suspend": {"key": "<dir>", "force": false}}` | Stop a hosted session's main terminal and keep the session, as Stop in Resources does; refused while it starts, works on a turn or waits on a prompt unless `force` (`twapp suspend`). `changed` says whether it was running. |
 | `"wake_last_active"` | Wake the sessions the last restart stopped, failed ones again (`twapp wake --last-active`). `changed` is false when there is nothing to wake. |
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
-| `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). The sessions under it that share its effort follow. |
+| `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). The sessions under it that share its effort follow. Taking it out is refused while its links give it an effort. |
 | `{"join_effort": {"key": "<dir>", "name": "...", "alone": false}}` | The effort a just-started session is in, its starters' included (`effort` in the reply), naming it when there is none and a name is given (`twapp work`). `alone` leaves its links out (`--separate`). |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
 | `"ping"` | Liveness check. |
