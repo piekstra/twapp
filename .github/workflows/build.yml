@@ -1,0 +1,56 @@
+name: Build for macOS
+
+# Tests on macOS and builds both architectures on one Mac. The release
+# workflow calls this with the runner to use.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+
+      # The check job runs these on Linux; here they run on the system twapp
+      # ships for, with the tests only macOS can run.
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Set the version
+        run: ./scripts/bump-version.sh "$(tr -d '\n' < version.txt).${GITHUB_RUN_NUMBER}"
+
+      - run: npm ci
+      - run: npm run tauri build -- --target aarch64-apple-darwin
+      - run: npm run tauri build -- --target x86_64-apple-darwin
+
+      - name: Package release
+        run: |
+          for arch in aarch64 x86_64; do
+            tar -czf "twapp-macos-$arch.tar.gz" \
+              -C "src-tauri/target/$arch-apple-darwin/release/bundle/macos" twapp.app
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twapp-macos-aarch64
+          path: twapp-macos-aarch64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twapp-macos-x86_64
+          path: twapp-macos-x86_64.tar.gz
