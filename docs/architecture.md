@@ -1184,18 +1184,18 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   session's row shows a faint eye beside the count of its work, and their
   time reads as since when. One that ends well or is stopped clears without
   a word; one that fails shows as any failure does.
-- **Images from the latest turn.** Under the main tab, a strip shows the
-  pictures a Claude session's agent showed in its latest turn that showed
-  any (`status::images`): each `tool_result` image block in the session's
-  own records, so not subagents' images, images the user pasted, or the
-  copies of requests Claude Code writes to the transcript. The first reading
-  takes the transcript's last 8 MiB, and more (up to 512 MiB) when the turn
-  began before them; later ones take only the lines written since, unless
-  another file took the transcript's place. They run
+- **Images from the latest turn.** Under the main tab, the strip shows
+  images from the most recent turn with tool images in a Claude or Codex
+  session (`status::images`). Claude uses `tool_result` image blocks from the
+  session's own records. Codex uses inline image data URLs in tool outputs.
+  The reader skips user attachments and remote URLs. It starts with the
+  last 8 MiB and widens the scan up to 512 MiB until it finds the entire
+  turn. Later reads take only new lines unless the file changed. Reads run
   off the main thread as the transcript grows, for the session on screen
   only, one at a time and at most every three seconds (`hub/imageReads.ts`).
-  The reply lists the images without their bytes. A `Read` of an image file
-  shows that file, so a GIF animates (`hub/pictures.ts`); when it is gone or
+  The reply lists the images without their bytes. For Claude's `Read`
+  or a single Codex `view_image` result with an absolute path, the viewer
+  tries the file first so a GIF animates (`hub/pictures.ts`). If it is gone or
   too large to read, and for any other tool's image (an MCP tool's render, a
   screenshot), the window asks for the transcript's copy by its place in the
   transcript (`hub_turn_image`). A picture loads as its tile nears the
