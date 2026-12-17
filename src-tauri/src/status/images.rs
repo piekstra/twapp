@@ -156,7 +156,7 @@ impl Turns {
                 let path = if tool == "view_image" {
                     payload["arguments"].as_str()
                         .and_then(|args| serde_json::from_str::<Value>(args).ok())
-                        .and_then(|args| args["path"].as_str().filter(|p| is_image_path(p)).map(str::to_owned))
+                        .and_then(|args| args["path"].as_str().filter(|p| Path::new(p).is_absolute() && is_image_path(p)).map(str::to_owned))
                 } else {
                     None
                 };
@@ -164,7 +164,10 @@ impl Turns {
             }
             Some("function_call_output" | "custom_tool_call_output") => {
                 let (tool, path) = self.calls.remove(call).unwrap_or_else(|| ("Codex".into(), None));
-                for (index, (media_type, _)) in codex_images(payload).enumerate() {
+                // A path cannot identify an individual image in a batch.
+                let images = codex_images(payload).collect::<Vec<_>>();
+                let path = path.filter(|_| images.len() == 1);
+                for (index, (media_type, _)) in images.into_iter().enumerate() {
                     self.show(TurnImage {
                         path: path.clone(),
                         media_type: media_type.to_owned(),
@@ -186,7 +189,7 @@ impl Turns {
 
     /// Whether the latest turn with images was read from its prompt on.
     fn whole(&self) -> bool {
-        if self.current.is_empty() { self.found_whole || self.found.is_empty() } else { self.prompted }
+        if self.current.is_empty() { self.found_whole } else { self.prompted }
     }
 }
 
@@ -198,7 +201,8 @@ fn codex_images(payload: &Value) -> impl Iterator<Item = (&str, &str)> {
         }
         let url = item["image_url"].as_str()?;
         let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-        (mime.starts_with("image/") && !data.is_empty()).then_some((mime, url))
+        let supported = matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp");
+        (supported && !data.is_empty()).then_some((mime, url))
     })
 }
 
@@ -351,6 +355,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn codex_uses_inline_copies_for_relative_paths_and_batches() {
+        let t = Transcript::new(r#"{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"a","name":"view_image","arguments":"{\"path\":\"preview.png\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":[{"type":"input_image","image_url":"data:image/png;base64,YQ=="}]}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"b","name":"view_image","arguments":"{\"path\":\"/preview.png\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"b","output":[{"type":"input_image","image_url":"data:image/png;base64,Yg=="},{"type":"input_image","image_url":"data:image/png;base64,Yw=="}]}}
+"#);
+        let found = turn_images(&t.0).unwrap();
+        assert_eq!(paths(&found), vec![None, None, None]);
+        for (image, expected) in found.images.iter().zip(["YQ==", "Yg==", "Yw=="]) {
+            assert_eq!(kept_image(&t.0, image.at, &image.call, image.index).unwrap(), format!("data:image/png;base64,{expected}"));
+        }
+    }
+
+    #[test]
+    fn codex_rejects_unknown_or_parameterized_image_types() {
+        let t = Transcript::new(r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"a","output":[{"type":"input_image","image_url":"data:image/unknown;base64,YQ=="},{"type":"input_image","image_url":"data:image/png;name=file.html;base64,YQ=="}]}}
+"#);
+        assert!(turn_images(&t.0).is_none());
+        assert!(kept_image(&t.0, 0, "a", 0).is_none());
+    }
+
+    #[test]
+    fn cold_read_finds_codex_images_before_an_empty_tail() {
+        let t = Transcript::new(r#"{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"old","output":[{"type":"input_image","image_url":"data:image/png;base64,YQ=="}]}}
+{"type":"event_msg","payload":{"type":"task_started"}}
+"#);
+        t.append(&format!("{}\n", " ".repeat(FIRST_BYTES as usize)));
+        assert_eq!(turn_images(&t.0).unwrap().latest, "old");
     }
 
     #[test]

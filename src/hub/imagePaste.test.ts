@@ -5,7 +5,7 @@ const text = { kind: "string", type: "text/plain" };
 const image = { kind: "file", type: "image/png" };
 const clipboard = (...items: typeof text[]) => ({ items, files: [] } as unknown as DataTransfer);
 
-it("routes an image once even when the clipboard offers text too", () => {
+it("recognizes a clipboard image even when text is available", () => {
   expect(isCodexImagePaste("codex", "main", clipboard(text, image))).toBe(true);
   expect(isCodexImagePaste("codex", "main", { files: [image], items: [] } as unknown as DataTransfer)).toBe(true);
 });

@@ -135,7 +135,10 @@ try {
 
     // The strip lists the turn's pictures: two files, one render with no file.
     assert.deepEqual(await strip.locator('.image-tile-name').allInnerTexts(), ['espresso/preview.png', 'matcha/preview.png', 'preview image']);
-    await page.waitForFunction(() => [...document.querySelectorAll('.image-tile img')].every(i => i.complete && i.naturalWidth === 16));
+    await page.waitForFunction(() => {
+      const tiles = document.querySelectorAll('.image-tile img.pixel');
+      return tiles.length === 3 && [...tiles].every(i => i.complete && i.naturalWidth === 16);
+    });
     assert.equal(await strip.locator('img.pixel').count(), 3, 'small pictures are drawn sharp');
     const overflow = await strip.evaluate(el => el.scrollWidth - el.clientWidth);
     assert.ok(overflow <= 0, `strip overflows by ${overflow}px`);
