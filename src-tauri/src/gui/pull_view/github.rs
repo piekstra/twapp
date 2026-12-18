@@ -69,12 +69,53 @@ pub fn fetch(owner: &str, repo: &str, number: u64, automated: &[String]) -> Resu
     let data = graphql(QUERY, owner, repo, Some(number))?;
     let url = format!("https://github.com/{owner}/{repo}/pull/{number}");
     let mut view = parse(&url, &format!("{owner}/{repo}"), number, &data, automated)?;
+    let jobs = job_environments(&environment_candidates(&data), |id| recorded_for_a_job(owner, repo, id));
+    view.deploys.retain(|d| !jobs.contains(&d.environment));
     // Deployments add to the view; a failure to read them leaves the rest.
-    match environment_deploys(owner, repo, &data) {
+    match environment_deploys(owner, repo, &data, &jobs) {
         Ok(deploys) => view.deploys.extend(deploys),
         Err(e) => view.truncated.push(format!("no environments, since GitHub did not answer ({e})")),
     }
     Ok(view)
+}
+
+/// Each environment the view could show, with its latest deployment's id and
+/// whether that deployment names a URL: the repository's recent deployments
+/// and the pull request's own.
+fn environment_candidates(data: &Value) -> Vec<(String, u64, bool)> {
+    let recent = nodes(data, "/data/repository/recentDeployments/nodes").iter().rev();
+    let own = nodes(data, "/data/repository/pullRequest/lastCommit/nodes/0/commit/deployments/nodes").iter().rev();
+    let mut out: Vec<(String, u64, bool)> = Vec::new();
+    for d in recent.chain(own) {
+        let name = s(d, "/environment");
+        if !name.is_empty() && !out.iter().any(|(n, ..)| *n == name) {
+            out.push((name, n(d, "/databaseId"), !s(d, "/latestStatus/environmentUrl").is_empty()));
+        }
+    }
+    out
+}
+
+/// The environments that are an Actions job's, not a place a change runs.
+/// GitHub records a deployment for every job that names an environment, and
+/// workflows name one just to reach its secrets or a cloud role (a build's
+/// registry login, a publish step); such a deployment names no URL. A deploy
+/// tool, or a job that deploys somewhere, records its own or gives a URL.
+/// One call per environment, side by side.
+fn job_environments(candidates: &[(String, u64, bool)], recorded_for_a_job: impl Fn(u64) -> bool + Sync) -> std::collections::HashSet<String> {
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = candidates
+            .iter()
+            .filter(|(_, id, has_url)| *id > 0 && !has_url)
+            .map(|(name, id, _)| (name, scope.spawn(|| recorded_for_a_job(*id))))
+            .collect();
+        calls.into_iter().filter_map(|(name, call)| matches!(call.join(), Ok(true)).then(|| name.clone())).collect()
+    })
+}
+
+/// Whether GitHub Actions recorded deployment `id` for a job's `environment`.
+fn recorded_for_a_job(owner: &str, repo: &str, id: u64) -> bool {
+    run_tool_sync(&TOOL_GH, &["api", &format!("repos/{owner}/{repo}/deployments/{id}"), "--jq", ".performed_via_github_app.slug // \"\""])
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "github-actions")
 }
 
 /// The environments a merged change moves through, most recently deployed
@@ -102,10 +143,10 @@ const ENVIRONMENTS: usize = 8;
 
 /// Each lasting environment's latest deployments, once the pull request is
 /// merged, with whether the latest good one includes the merge commit.
-fn environment_deploys(owner: &str, repo: &str, data: &Value) -> Result<Vec<Deploy>, String> {
+fn environment_deploys(owner: &str, repo: &str, data: &Value, jobs: &std::collections::HashSet<String>) -> Result<Vec<Deploy>, String> {
     let pr = data.pointer("/data/repository/pullRequest").cloned().unwrap_or_default();
     let merge = s(&pr, "/mergeCommit/oid");
-    let environments: Vec<String> = lasting_environments(data).into_iter().take(ENVIRONMENTS).collect();
+    let environments: Vec<String> = lasting_environments(data).into_iter().filter(|e| !jobs.contains(e)).take(ENVIRONMENTS).collect();
     if merge.is_empty() || environments.is_empty() {
         return Ok(Vec::new());
     }
@@ -200,17 +241,26 @@ fn lasting(pr: &Value, lists: &[Vec<Value>], mut contains: impl FnMut(&str) -> O
         if stale {
             continue;
         }
-        let good = list.iter().rev().find(|d| went_out(d));
+        // What runs there: the active deployment (GitHub keeps one per
+        // environment, not always the newest, since a deploy tool can record
+        // its run after the deployment it made), else the last that went out.
+        let good = list.iter().rev().find(|d| s(d, "/state") == "ACTIVE").or_else(|| list.iter().rev().find(|d| went_out(d)));
+        // Shown: an attempt after it that is still going or failed, else it.
+        let shown = match good {
+            Some(g) if went_out(latest) || s(latest, "/createdAt") <= s(g, "/createdAt") => g,
+            _ => latest,
+        };
+        let at = s(shown, "/createdAt");
         let includes = good.and_then(|g| if s(g, "/createdAt") < merged { Some(false) } else { contains(&s(g, "/commitOid")) });
         out.push(Deploy {
             environment: s(latest, "/environment"),
-            state: deployment_state(latest),
+            state: deployment_state(shown),
             includes,
             deployed_at: good.map(|g| s(g, "/createdAt")).filter(|g| *g != at),
             at,
             preview: false,
             url: good.and_then(|g| link(g, "environmentUrl")).or_else(|| link(latest, "environmentUrl")),
-            log_url: link(latest, "logUrl"),
+            log_url: link(shown, "logUrl"),
         });
     }
     // Newest first.
@@ -523,21 +573,54 @@ mod tests {
             vec![d("qa", "ACTIVE", "2030-03-02T06:00:00Z", "unknown")],
             // Unused since long before the pull request.
             vec![d("legacy", "ACTIVE", "2029-06-01T00:00:00Z", "ancient")],
+            // The active deployment is older than a later record of the same run.
+            vec![d("prd", "ACTIVE", "2030-03-03T01:00:00Z", "has"), d("prd", "INACTIVE", "2030-03-03T02:00:00Z", "has")],
         ];
         let mut asked = Vec::new();
         let deploys = lasting(&pr, &lists, |sha| {
             asked.push(sha.to_string());
             (sha == "has").then_some(true)
         });
-        assert_eq!(asked, vec!["has", "unknown"], "a deployment from before the merge is not compared");
+        assert_eq!(asked, vec!["has", "unknown", "has"], "a deployment from before the merge is not compared");
         assert_eq!(
             deploys.iter().map(|d| (d.environment.as_str(), d.state, d.includes, d.deployed_at.as_deref(), d.url.as_deref())).collect::<Vec<_>>(),
             vec![
                 ("staging", Outcome::Failure, Some(false), Some("2030-03-01T18:00:00Z"), Some("https://before.example.com")),
+                ("prd", Outcome::Success, Some(true), None, Some("https://has.example.com")),
                 ("production", Outcome::Success, Some(true), None, Some("https://has.example.com")),
                 ("qa", Outcome::Success, None, None, Some("https://unknown.example.com")),
             ]
         );
+    }
+
+    #[test]
+    fn leaves_out_environments_a_job_names_for_its_secrets() {
+        let data = serde_json::json!({"data": {"repository": {
+            "recentDeployments": {"nodes": [
+                {"environment": "base-pull", "databaseId": 1, "latestStatus": {"environmentUrl": ""}},
+                {"environment": "dev", "databaseId": 2, "latestStatus": {"environmentUrl": ""}},
+                {"environment": "staging", "databaseId": 3, "latestStatus": {"environmentUrl": "https://staging.example.com"}},
+                {"environment": "base-pull", "databaseId": 4, "latestStatus": {"environmentUrl": ""}},
+            ]},
+            "pullRequest": {"lastCommit": {"nodes": [{"commit": {"deployments": {"nodes": [
+                {"environment": "publish", "databaseId": 5, "latestStatus": {"environmentUrl": ""}},
+            ]}}}]}},
+        }}});
+        let candidates = environment_candidates(&data);
+        assert_eq!(candidates.iter().map(|(n, id, _)| (n.as_str(), *id)).collect::<Vec<_>>(), vec![("base-pull", 4), ("staging", 3), ("dev", 2), ("publish", 5)]);
+        // Jobs recorded 4, 5 and 3; a deploy tool recorded 2. One with a URL is
+        // a place even when a job recorded it, and is not asked about.
+        let asked = std::sync::Mutex::new(Vec::new());
+        let jobs = job_environments(&candidates, |id| {
+            asked.lock().unwrap().push(id);
+            id != 2
+        });
+        let mut asked = asked.into_inner().unwrap();
+        asked.sort();
+        assert_eq!(asked, vec![2, 4, 5]);
+        let mut jobs: Vec<_> = jobs.into_iter().collect();
+        jobs.sort();
+        assert_eq!(jobs, vec!["base-pull", "publish"]);
     }
 
     /// `cargo test --lib live_github -- --ignored --nocapture` reads a real
