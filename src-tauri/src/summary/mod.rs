@@ -145,6 +145,25 @@ fn first_sentence(text: &str) -> String {
     }
 }
 
+/// Whether `summary` describes an earlier stretch of work than the one the
+/// session is in: it was written before the session entered its current
+/// working, waiting or errored state. Summaries are written when a turn ends,
+/// so the one from the last turn would otherwise stand for the whole of the
+/// next, saying the session waits on an answer the user already gave.
+pub fn is_stale(summary: &Summary, status: &crate::status::engine::SessionStatus) -> bool {
+    use crate::status::engine::State;
+    if !matches!(status.state, State::Working | State::NeedsApproval | State::YourTurn | State::Errored) {
+        return false;
+    }
+    match (
+        chrono::DateTime::parse_from_rfc3339(&summary.generated_at),
+        chrono::DateTime::parse_from_rfc3339(&status.since),
+    ) {
+        (Ok(written), Ok(since)) => written < since,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +209,38 @@ mod tests {
         assert!(cut.chars().count() <= 20);
         assert!(cut.ends_with("..."));
         assert!(!cut.contains("wo..."));
+    }
+
+    fn status_at(state: crate::status::engine::State, since: &str) -> crate::status::engine::SessionStatus {
+        let mut status = crate::status::engine::SessionStatus::in_state_now(state);
+        status.since = since.to_string();
+        status
+    }
+
+    fn written_at(at: &str) -> Summary {
+        Summary { generated_at: at.to_string(), ..free_summary(&condensed()) }
+    }
+
+    #[test]
+    fn a_summary_from_before_the_current_turn_is_stale() {
+        use crate::status::engine::State;
+        let summary = written_at("2026-12-17T23:45:00Z");
+        assert!(is_stale(&summary, &status_at(State::Working, "2026-12-18T13:06:55Z")));
+        assert!(is_stale(&summary, &status_at(State::YourTurn, "2026-12-18T13:40:00Z")));
+        assert!(!is_stale(&summary, &status_at(State::YourTurn, "2026-12-17T23:44:50Z")));
+    }
+
+    #[test]
+    fn a_stopped_session_keeps_its_last_summary() {
+        use crate::status::engine::State;
+        let summary = written_at("2026-12-17T23:45:00Z");
+        assert!(!is_stale(&summary, &status_at(State::Suspended, "2026-12-18T13:06:55Z")));
+        assert!(!is_stale(&summary, &status_at(State::Exited, "2026-12-18T13:06:55Z")));
+    }
+
+    #[test]
+    fn an_unreadable_time_is_not_stale() {
+        use crate::status::engine::State;
+        assert!(!is_stale(&written_at("soon"), &status_at(State::Working, "2026-12-18T13:06:55Z")));
     }
 }

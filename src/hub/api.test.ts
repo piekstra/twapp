@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { byLane, effortsOf, headlineOf, railGroup, sinceLabel, type SessionView } from "./api";
+import { byLane, currentSummary, effortsOf, headlineOf, railGroup, sinceLabel, type SessionView } from "./api";
 import { blockedLabel } from "./SessionRail";
 import { fuzzyScore } from "./CommandPalette";
 
@@ -46,6 +46,15 @@ describe("headlineOf", () => {
         summary: { headline: "Summary", doing: "", needs_user: null, generated_at: "", transcript_len: 0, source: "model" },
       }),
     ).toBe("Summary");
+  });
+
+  it("passes over a summary written for an earlier turn", () => {
+    const base = session();
+    const old = { headline: "Awaiting go-ahead to merge", doing: "", needs_user: "Confirm the merge", generated_at: "", transcript_len: 0, source: "model" as const };
+    const working = { ...base, summary: old, status: { ...base.status, last_message: "Merging now." } };
+    expect(headlineOf({ ...working, summary_stale: true })).toBe("Merging now.");
+    expect(currentSummary({ ...working, summary_stale: true })).toBeNull();
+    expect(headlineOf(working)).toBe("Awaiting go-ahead to merge");
   });
 
   it("ignores the shell's own title when no harness is running", () => {

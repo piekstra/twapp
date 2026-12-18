@@ -207,6 +207,10 @@ pub struct SessionView {
     /// The running agent was started without the current session context,
     /// so it does not know the twapp commands added since.
     pub stale_context: bool,
+    /// The summary was written before the session's current working,
+    /// waiting or errored state began (`summary::is_stale`), so its headline,
+    /// what it was doing and what it needed describe an earlier turn.
+    pub summary_stale: bool,
     /// The note of an archived session, `Some("")` when archived without one.
     pub archive_note: Option<String>,
     /// Set for a quick task, with its done mark once the agent set one.
@@ -650,6 +654,7 @@ impl HubSession {
             slack: self.slack.clone(),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
+            summary_stale: self.summary.as_ref().is_some_and(|x| crate::summary::is_stale(x, &self.status)),
             archive_note: crate::cli::archive::load(Path::new(&self.key)).map(|a| a.note.unwrap_or_default()),
             name,
             color: data.as_ref().map(|d| d.color.clone()).unwrap_or_default(),
@@ -2311,6 +2316,7 @@ impl Hub {
                 .filter(|s| s.main_running() && s.lane.lane != Lane::Parked)
                 .map(|s| {
                     let view = s.view();
+                    let summary = s.summary.as_ref().filter(|_| !view.summary_stale);
                     let waiting_secs = chrono::DateTime::parse_from_rfc3339(&s.status.since)
                         .ok()
                         .and_then(|since| now.duration_since(SystemTime::from(since)).ok())
@@ -2322,19 +2328,15 @@ impl Hub {
                         state: s.status.state.as_str().to_string(),
                         waiting_secs,
                         ticket: view.ticket_key,
-                        headline: s
-                            .summary
-                            .as_ref()
+                        headline: summary
                             .map(|x| x.headline.clone())
                             .or_else(|| s.status.title.clone())
                             .unwrap_or_default(),
-                        doing: s
-                            .summary
-                            .as_ref()
+                        doing: summary
                             .map(|x| x.doing.clone())
                             .or_else(|| s.status.last_message.clone())
                             .unwrap_or_default(),
-                        needs_user: s.summary.as_ref().and_then(|x| x.needs_user.clone()),
+                        needs_user: summary.and_then(|x| x.needs_user.clone()),
                     }
                 })
                 .collect()

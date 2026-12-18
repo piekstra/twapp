@@ -419,6 +419,14 @@ itself.
     environment with the `CLAUDE*` variables removed.
 - **Cache.** Summaries are cached in `~/.local/state/twapp/summaries/`, keyed by
   session key, with the transcript size they were built from.
+- **Staleness.** A summary is written when a turn ends, so through the next
+  turn it would still say what the session needed then. `summary::is_stale`
+  marks it stale while the session is working, waiting or errored in a state
+  that began after the summary was written; the session view carries this as
+  `summary_stale`. The rail, the panel, the collapsed status line, the
+  overview cards, `twapp status` and triage then use the harness's title or
+  last message instead of its headline, doing and needs. A stopped or
+  suspended session keeps its last summary.
 - **Settings.** `summaries.provider` (`auto`, `claude`, `codex`, `off`),
   `summaries.model` and `summaries.daily_limit` in `config.yaml`. `off` keeps
   the free text.

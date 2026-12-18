@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getDarkModeAccentColor } from "../color";
-import { STATE_LABELS, compactNumber, effortsOf, headlineOf, hubApi, sinceLabel, usageShare, type Lane, type SessionResources, type SessionView, type Triage, type UsageReport } from "./api";
+import { STATE_LABELS, compactNumber, currentSummary, effortsOf, headlineOf, hubApi, sinceLabel, usageShare, type Lane, type SessionResources, type SessionView, type Triage, type UsageReport } from "./api";
 import { StateDot, blockedLabel } from "./SessionRail";
 import BlockerList, { blockersOf } from "./BlockerList";
 import AskList from "./AskList";
@@ -197,11 +197,11 @@ export default function Overview({
         </div>
         {blockedLabel(s, now) && <div className="overview-card-blocked">{blockedLabel(s, now)}</div>}
         {headlineOf(s) && <div className="overview-card-headline"><Linkify text={headlineOf(s)} /></div>}
-        {s.summary?.doing && <div className="overview-card-doing"><Linkify text={s.summary.doing} /></div>}
-        {s.summary?.needs_user && (
+        {currentSummary(s)?.doing && <div className="overview-card-doing"><Linkify text={currentSummary(s)!.doing} /></div>}
+        {currentSummary(s)?.needs_user && (
           <div className="overview-card-needs">
             <span className="summary-needs-label">Needs from you</span>
-            <Linkify text={s.summary.needs_user} />
+            <Linkify text={currentSummary(s)!.needs_user!} />
           </div>
         )}
       </button>

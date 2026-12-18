@@ -283,6 +283,8 @@ export interface SessionView {
   launch_kind?: "resume" | "new" | null;
   /** The running agent lacks the current twapp session instructions. */
   stale_context?: boolean;
+  /** The summary was written before the current working, waiting or errored state began. */
+  summary_stale?: boolean;
 }
 
 /** Something the session waits on outside itself (`twapp blocker`). */
@@ -577,10 +579,17 @@ export function railGroup(s: SessionView): "needs" | "working" | "quiet" {
 }
 
 /** The best one-line description available for a session. */
+/** The summary, unless it was written for an earlier turn than the one the
+ * session is in: its headline and its needs would then describe a question
+ * the user already answered. */
+export function currentSummary(s: SessionView): Summary | null {
+  return s.summary_stale ? null : (s.summary ?? null);
+}
+
 export function headlineOf(s: SessionView): string {
   const harnessRunning = !["starting", "shell", "exited", "suspended"].includes(s.status.state);
   return (
-    s.summary?.headline ||
+    currentSummary(s)?.headline ||
     (harnessRunning ? s.status.title : null) ||
     firstLine(s.status.last_message)
   );
