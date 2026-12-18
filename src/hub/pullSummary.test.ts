@@ -30,7 +30,8 @@ describe("standing", () => {
     expect(standing(view).map((s) => [s.tone, s.text])).toEqual([
       ["bad", "1 failing: test"],
       ["bad", "Changes requested"],
-      ["wait", "2 open threads"],
+      ["wait", "1 open thread"],
+      ["quiet", "1 open from automation"],
       ["wait", "1 check running"],
     ]);
   });

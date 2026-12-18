@@ -1,4 +1,9 @@
-import type { PullView } from "./api";
+import type { PullThread, PullView } from "./api";
+
+/** A thread automation started, or the forge hides, is read only on request. */
+export function quietThread(t: PullThread): boolean {
+  return (t.comments[0]?.from ?? "person") !== "person";
+}
 
 /**
  * A description or comment as text to read: its pictures taken out (the view
@@ -37,7 +42,8 @@ export function standing(view: PullView): Standing[] {
   const live = view.state === "open" || view.state === "draft";
   const failing = view.checks.filter((c) => c.state === "failure");
   const pending = view.checks.filter((c) => c.state === "pending");
-  const open = view.threads.filter((t) => !t.resolved).length;
+  const open = view.threads.filter((t) => !t.resolved && !quietThread(t)).length;
+  const automated = view.threads.filter((t) => !t.resolved && quietThread(t)).length;
   if (live && view.conflicts) out.push({ tone: "bad", text: `Conflicts with ${view.base}` });
   if (failing.length > 0) {
     const names = failing.slice(0, 3).map((c) => c.name).join(", ");
@@ -45,6 +51,7 @@ export function standing(view: PullView): Standing[] {
   }
   if (live && view.review === "changes_requested") out.push({ tone: "bad", text: "Changes requested", tab: "conversation" });
   if (open > 0) out.push({ tone: live ? "wait" : "quiet", text: `${open} open thread${open === 1 ? "" : "s"}`, tab: "conversation" });
+  if (automated > 0) out.push({ tone: "quiet", text: `${automated} open from automation`, tab: "conversation" });
   if (pending.length > 0) out.push({ tone: "wait", text: `${pending.length} check${pending.length === 1 ? "" : "s"} running`, tab: "checks" });
   if (live && view.review === "review_required") out.push({ tone: "wait", text: "Waiting on review", tab: "conversation" });
   if (view.review === "approved") out.push({ tone: "good", text: "Approved", tab: "conversation" });

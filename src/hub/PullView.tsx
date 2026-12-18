@@ -6,9 +6,9 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { markdownComponents } from "../components/markdown";
 import type { GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
-import { pullViewApi, sinceLabel, type Outcome, type PullDeploy, type PullPicture, type PullThread, type PullView as View } from "./api";
+import { pullViewApi, sinceLabel, type Outcome, type PullEvent, type PullDeploy, type PullPicture, type PullThread, type PullView as View } from "./api";
 import { hunkTail, type DiffLine } from "./pullDiff";
-import { standing, withoutPictures } from "./pullSummary";
+import { quietThread, standing, withoutPictures } from "./pullSummary";
 import { PULL_STATE } from "./SessionDetails";
 
 type Tab = "overview" | "conversation" | "checks" | "commits";
@@ -130,10 +130,11 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
   );
 
   const failing = view?.checks.filter((c) => c.state === "failure").length ?? 0;
-  const open = view?.threads.filter((t) => !t.resolved).length ?? 0;
+  const open = view?.threads.filter((t) => !t.resolved && !quietThread(t)).length ?? 0;
   const counts: Record<Tab, { count?: number; note?: string; bad?: boolean }> = {
     overview: {},
-    conversation: { count: view ? view.timeline.length + view.threads.length : undefined, note: open ? `${open} open` : undefined },
+    // People's comments, reviews and threads; automation's fold.
+    conversation: { count: view ? view.timeline.filter((e) => e.from === "person").length + view.threads.filter((t) => !quietThread(t)).length : undefined, note: open ? `${open} open` : undefined },
     checks: { count: view?.checks.length, note: failing ? `${failing} failing` : undefined, bad: true },
     commits: { count: view?.commit_count },
   };
@@ -301,7 +302,7 @@ function Overview({ view, now, md, onTab, onGallery }: { view: View; now: number
     const el = body.current;
     if (el) setTall(el.scrollHeight > FOLDED_HEIGHT + 40);
   }, [view.body]);
-  const latest = view.timeline.slice(-LATEST_EVENTS).reverse();
+  const latest = view.timeline.filter((e) => e.from === "person").slice(-LATEST_EVENTS).reverse();
   return (
     <div className="pull-view-overview">
       {items.length > 0 && (
@@ -414,22 +415,40 @@ function deployLabel(d: PullDeploy, merged: boolean): string {
 
 function Conversation({ view, now, md, onGallery }: { view: View; now: number; md: Md; onGallery: (p: PullPicture[], i: number) => void }) {
   // Threads sit in the conversation where their first comment was written.
-  const items = useMemo(() => {
+  // What automation wrote and what the forge hides fold, each unbroken run
+  // of them into one line, so people's comments read in order.
+  const runs = useMemo(() => {
+    type Item = { at: string; quiet: boolean; node: React.ReactNode; who: string; from: string };
     const of = (url: string) => view.pictures.filter((p) => p.url === url);
-    const list: { at: string; node: React.ReactNode }[] = view.timeline.map((e, i) => ({
+    const list: Item[] = view.timeline.map((e, i) => ({
       at: e.at,
-      node: (
-        <div key={`e${i}`} className={`pull-view-card${e.kind === "review" ? ` pull-view-review review-${e.state}` : ""}`}>
-          <Who author={e.author} at={e.at} now={now}>
-            {e.kind === "review" && <span className={`chip pull-review-${e.state}`}>{REVIEW_STATE[e.state]}</span>}
-          </Who>
-          <Body text={e.body} md={md} />
-          <Pictures pictures={of(e.url)} all={view.pictures} onGallery={onGallery} now={now} small />
-        </div>
-      ),
+      quiet: e.from !== "person",
+      who: e.author,
+      from: e.from,
+      node:
+        e.from === "person" ? (
+          <div key={`e${i}`} className={`pull-view-card${e.kind === "review" ? ` pull-view-review review-${e.state}` : ""}`}>
+            <Who author={e.author} at={e.at} now={now}>
+              {e.kind === "review" && <span className={`chip pull-review-${e.state}`}>{REVIEW_STATE[e.state]}</span>}
+            </Who>
+            <Body text={e.body} md={md} />
+            <Pictures pictures={of(e.url)} all={view.pictures} onGallery={onGallery} now={now} small />
+          </div>
+        ) : (
+          <QuietCard key={`e${i}`} event={e} now={now} md={md} />
+        ),
     }));
-    view.threads.forEach((t, i) => list.push({ at: t.comments[0]?.at ?? "", node: <ThreadCard key={`t${i}`} thread={t} now={now} md={md} /> }));
-    return list.sort((a, b) => a.at.localeCompare(b.at)).map((x) => x.node);
+    view.threads.forEach((t, i) =>
+      list.push({ at: t.comments[0]?.at ?? "", quiet: quietThread(t), who: t.comments[0]?.author ?? "", from: t.comments[0]?.from ?? "person", node: <ThreadCard key={`t${i}`} thread={t} now={now} md={md} /> }),
+    );
+    list.sort((a, b) => a.at.localeCompare(b.at));
+    const out: (Item | Item[])[] = [];
+    for (const item of list) {
+      const last = out[out.length - 1];
+      if (item.quiet && Array.isArray(last)) last.push(item);
+      else out.push(item.quiet ? [item] : item);
+    }
+    return out;
   }, [view, now, md, onGallery]);
   return (
     <div className="pull-view-conversation">
@@ -440,13 +459,61 @@ function Conversation({ view, now, md, onGallery }: { view: View; now: number; m
         {withoutPictures(view.body) ? <Body text={view.body} md={md} /> : <div className="pull-view-empty">No description.</div>}
         <Pictures pictures={view.pictures.filter((p) => p.url === null)} all={view.pictures} onGallery={onGallery} now={now} small />
       </div>
-      {items}
+      {runs.map((r, i) =>
+        Array.isArray(r) ? (
+          <QuietRun key={`q${i}`} count={r.length} authors={[...new Set(r.filter((x) => x.from === "automation").map((x) => x.who))]} hidden={r.filter((x) => x.from === "hidden").length}>
+            {r.map((x) => x.node)}
+          </QuietRun>
+        ) : (
+          r.node
+        ),
+      )}
+    </div>
+  );
+}
+
+/** A run of automation's comments and hidden ones, as one line until opened. */
+function QuietRun({ count, authors, hidden, children }: { count: number; authors: string[]; hidden: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const automated = count - hidden;
+  const parts = [automated > 0 && `${automated} from ${authors.join(", ")}`, hidden > 0 && `${hidden} hidden on the forge`].filter(Boolean);
+  return (
+    <div className="pull-view-quiet">
+      <button className="pull-view-quiet-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="pull-view-caret" aria-hidden>
+          {open ? "▾" : "▸"}
+        </span>
+        {parts.join(", ")}
+      </button>
+      {open && <div className="pull-view-quiet-body">{children}</div>}
+    </div>
+  );
+}
+
+/** One comment or review by automation, or hidden: its first line until opened. */
+function QuietCard({ event: e, now, md }: { event: PullEvent; now: number; md: Md }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="pull-view-card pull-view-quiet-card">
+      <button className="pull-view-thread-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="pull-view-caret" aria-hidden>
+          {open ? "▾" : "▸"}
+        </span>
+        <b>{e.author}</b>
+        <span className="pull-view-dim pull-view-quiet-line">
+          {e.kind === "review" ? REVIEW_STATE[e.state] : e.from === "hidden" ? "hidden comment" : "commented"}
+          {firstLine(e.body) && `: ${firstLine(e.body)}`}
+        </span>
+        <span className="spacer" />
+        <span className="pull-age">{sinceLabel(e.at, now)} ago</span>
+      </button>
+      {open && <Body text={e.body} md={md} />}
     </div>
   );
 }
 
 const ThreadCard = memo(function ThreadCard({ thread, now, md }: { thread: PullThread; now: number; md: Md }) {
-  const [open, setOpen] = useState(!thread.resolved);
+  const [open, setOpen] = useState(!thread.resolved && !quietThread(thread));
   const line = thread.line ?? thread.original_line;
   return (
     <div className={`pull-view-card pull-view-thread${thread.resolved ? " resolved" : ""}`}>
@@ -460,6 +527,7 @@ const ThreadCard = memo(function ThreadCard({ thread, now, md }: { thread: PullT
         </code>
         {thread.resolved && <span className="chip">Resolved</span>}
         {thread.outdated && <span className="chip">Outdated</span>}
+        {quietThread(thread) && <span className="pull-view-dim">{thread.comments[0]?.author}</span>}
         <span className="spacer" />
         <span className="pull-view-dim">
           {thread.comments.length} comment{thread.comments.length === 1 ? "" : "s"}

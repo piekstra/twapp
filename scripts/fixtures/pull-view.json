@@ -59,10 +59,36 @@
   "timeline": [
     {
       "kind": "comment",
+      "author": "deploy-preview",
+      "at": "2030-01-02T09:10:00Z",
+      "body": "Preview deployed to https://preview.example.com",
+      "url": "https://github.com/acme/web/pull/7#issuecomment-901",
+      "from": "automation"
+    },
+    {
+      "kind": "comment",
+      "author": "riley-example",
+      "at": "2030-01-02T09:20:00Z",
+      "body": "Ignore this, wrong pull request.",
+      "url": "https://github.com/acme/web/pull/7#issuecomment-902",
+      "from": "hidden"
+    },
+    {
+      "kind": "comment",
       "author": "riley-example",
       "at": "2030-01-02T09:30:00Z",
       "body": "Does this need a size limit?",
-      "url": "https://github.com/acme/web/pull/7#issuecomment-1"
+      "url": "https://github.com/acme/web/pull/7#issuecomment-1",
+      "from": "person"
+    },
+    {
+      "kind": "review",
+      "author": "review-robot",
+      "at": "2030-01-02T10:00:00Z",
+      "state": "commented",
+      "body": "## Review\n\nThree findings, one blocking.",
+      "url": "https://github.com/acme/web/pull/7#pullrequestreview-903",
+      "from": "automation"
     },
     {
       "kind": "review",
@@ -70,7 +96,8 @@
       "at": "2030-01-02T11:00:00Z",
       "state": "changes_requested",
       "body": "The expiry needs a test.",
-      "url": "https://github.com/acme/web/pull/7#pullrequestreview-1"
+      "url": "https://github.com/acme/web/pull/7#pullrequestreview-1",
+      "from": "person"
     }
   ],
   "threads": [
@@ -84,6 +111,7 @@
       "comments": [
         {
           "author": "riley-example",
+          "from": "person",
           "at": "2030-01-02T10:58:00Z",
           "body": "Use a constant here.",
           "url": "https://github.com/acme/web/pull/7#discussion_r1"
@@ -100,12 +128,14 @@
       "comments": [
         {
           "author": "riley-example",
+          "from": "person",
           "at": "2030-01-02T10:59:00Z",
           "body": "What evicts an entry nobody reads again?",
           "url": "https://github.com/acme/web/pull/7#discussion_r2"
         },
         {
           "author": "ghost",
+          "from": "person",
           "at": "2030-01-03T09:55:00Z",
           "body": "A sweep every minute, added in the last commit.",
           "url": "https://github.com/acme/web/pull/7#discussion_r3"
@@ -121,7 +151,8 @@
       "diff_hunk": "@@ -10,3 +10,2 @@\n fn unchanged() {}\n-fn removed() {}",
       "comments": [
         {
-          "author": "riley-example",
+          "author": "review-robot",
+          "from": "automation",
           "at": "2030-01-02T11:01:00Z",
           "body": "Why remove this?",
           "url": "https://github.com/acme/web/pull/7#discussion_r4"

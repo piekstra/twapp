@@ -1527,6 +1527,13 @@ query (`github.graphql`) through `gh api`. Lists past the query's page
 out of the timeline, since its thread comments are in the threads, and so is
 the viewer's own review still being written.
 
+Comments, reviews and threads that automation wrote fold in the conversation,
+each unbroken run of them into one line, and the overview's latest activity
+and open-thread count leave them out. Automation is an app's account (GitHub's
+`Bot`) or a login `pull_view.automated_authors` in `config.yaml` names, for
+reviewer bots that sign in as a user. What the forge hides (minimized
+comments) folds the same way.
+
 Pictures come from the forge's rendered HTML (`bodyHTML`), whose image URLs
 GitHub signs for a few minutes, so a private repository's uploads load
 without a GitHub session. `pictures_in` takes every `<img>` less decoration

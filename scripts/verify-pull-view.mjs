@@ -89,6 +89,18 @@ try {
     await page.screenshot({ path: path.join(dir, `overview-${tag}.png`) });
     for (const tab of ['Conversation', 'Checks', 'Commits']) {
       await dialog.getByRole('tab', { name: new RegExp(`^${tab}`) }).click();
+      if (tab === 'Conversation') {
+        // What automation wrote, and what the forge hides, fold into one line per run.
+        const quiet = view.timeline.filter((e) => e.from !== 'person').length;
+        if (quiet > 0) {
+          const run = dialog.locator('.pull-view-quiet').first();
+          assert.equal(await run.locator('.pull-view-quiet-body').count(), 0, 'automation starts folded');
+          await run.locator('.pull-view-quiet-head').click();
+          await run.locator('.pull-view-quiet-body').waitFor();
+          await page.screenshot({ path: path.join(dir, `conversation-automation-${tag}.png`) });
+          await run.locator('.pull-view-quiet-head').click();
+        }
+      }
       await page.screenshot({ path: path.join(dir, `${tab.toLowerCase()}-${tag}.png`) });
     }
     // Arrow keys move between tabs.

@@ -114,8 +114,8 @@ pub struct Commit {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Comment { author: String, at: String, body: String, url: String },
-    Review { author: String, at: String, state: ReviewState, body: String, url: String },
+    Comment { author: String, at: String, body: String, url: String, from: Origin },
+    Review { author: String, at: String, state: ReviewState, body: String, url: String, from: Origin },
 }
 
 impl Event {
@@ -124,6 +124,19 @@ impl Event {
             Event::Comment { at, .. } | Event::Review { at, .. } => at,
         }
     }
+}
+
+/// Who wrote a comment or review, as far as it matters for reading it: the
+/// view folds what automation wrote and what the forge hides.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Person,
+    /// An app account on the forge, or a login `pull_view.automated_authors`
+    /// in `config.yaml` names (a reviewer bot that signs in as a user).
+    Automation,
+    /// Hidden on the forge (marked outdated, resolved, off-topic or spam).
+    Hidden,
 }
 
 /// A conversation on a line of the change.
@@ -145,6 +158,7 @@ pub struct Thread {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ThreadComment {
     pub author: String,
+    pub from: Origin,
     pub at: String,
     pub body: String,
     pub url: String,
@@ -233,8 +247,9 @@ pub fn target(url: &str) -> Option<Target> {
 
 /// Read the pull request `url` names.
 pub fn fetch(url: &str) -> Result<PullView, String> {
+    let automated = crate::cli::config::get_automated_authors();
     match target(url).ok_or_else(|| format!("{} is not a pull request the window can show", url))? {
-        Target::GitHub { owner, repo, number } => github::fetch(&owner, &repo, number),
+        Target::GitHub { owner, repo, number } => github::fetch(&owner, &repo, number, &automated),
     }
 }
 

@@ -850,9 +850,12 @@ export interface PullView {
 /** How a check or a deployment went (`pull_view::Outcome`). */
 export type Outcome = "success" | "failure" | "pending" | "inactive";
 
+/** Who wrote a comment (`pull_view::Origin`): automation's and what the forge hides are folded. */
+export type PullOrigin = "person" | "automation" | "hidden";
+
 export type PullEvent =
-  | { kind: "comment"; author: string; at: string; body: string; url: string }
-  | { kind: "review"; author: string; at: string; state: "approved" | "changes_requested" | "commented" | "dismissed"; body: string; url: string };
+  | { kind: "comment"; author: string; at: string; body: string; url: string; from: PullOrigin }
+  | { kind: "review"; author: string; at: string; state: "approved" | "changes_requested" | "commented" | "dismissed"; body: string; url: string; from: PullOrigin };
 
 export interface PullThread {
   path: string;
@@ -861,7 +864,7 @@ export interface PullThread {
   resolved: boolean;
   outdated: boolean;
   diff_hunk: string;
-  comments: { author: string; at: string; body: string; url: string }[];
+  comments: { author: string; from: PullOrigin; at: string; body: string; url: string }[];
 }
 
 export interface PullPicture {

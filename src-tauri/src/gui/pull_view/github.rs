@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::{pictures_in, Check, Commit, Deploy, Event, Outcome, Picture, PullState, PullView, ReviewDecision, ReviewState, Thread, ThreadComment};
+use super::{pictures_in, Check, Commit, Deploy, Event, Origin, Outcome, Picture, PullState, PullView, ReviewDecision, ReviewState, Thread, ThreadComment};
 use crate::gui::shell_env::{run_tool_sync, TOOL_GH};
 
 const QUERY: &str = include_str!("github.graphql");
@@ -60,10 +60,10 @@ fn graphql(query: &str, owner: &str, repo: &str, number: Option<u64>) -> Result<
     gh(&args)
 }
 
-pub fn fetch(owner: &str, repo: &str, number: u64) -> Result<PullView, String> {
+pub fn fetch(owner: &str, repo: &str, number: u64, automated: &[String]) -> Result<PullView, String> {
     let data = graphql(QUERY, owner, repo, Some(number))?;
     let url = format!("https://github.com/{owner}/{repo}/pull/{number}");
-    let mut view = parse(&url, &format!("{owner}/{repo}"), number, &data)?;
+    let mut view = parse(&url, &format!("{owner}/{repo}"), number, &data, automated)?;
     // Deployments add to the view; a failure to read them leaves the rest.
     match environment_deploys(owner, repo, &data) {
         Ok(deploys) => view.deploys.extend(deploys),
@@ -230,6 +230,19 @@ fn login(v: &Value) -> String {
     Some(s(v, "/author/login")).filter(|l| !l.is_empty()).unwrap_or_else(|| "ghost".into())
 }
 
+/// Whether a person, automation or nobody visible wrote a comment or review.
+/// GitHub marks an app's account as a `Bot`; a reviewer that signs in as a
+/// user is only known by its login.
+fn origin(v: &Value, automated: &[String]) -> Origin {
+    if v.get("isMinimized").and_then(Value::as_bool) == Some(true) {
+        Origin::Hidden
+    } else if s(v, "/author/__typename") == "Bot" || automated.iter().any(|a| a.eq_ignore_ascii_case(&login(v))) {
+        Origin::Automation
+    } else {
+        Origin::Person
+    }
+}
+
 /// Pictures GitHub hosts: uploads and its image proxy. Anything else would
 /// load from its author's server.
 fn hosted(src: &str) -> bool {
@@ -237,7 +250,7 @@ fn hosted(src: &str) -> bool {
 }
 
 /// Build the view from the GraphQL answer.
-pub fn parse(url: &str, repo: &str, number: u64, data: &Value) -> Result<PullView, String> {
+pub fn parse(url: &str, repo: &str, number: u64, data: &Value, automated: &[String]) -> Result<PullView, String> {
     let pr = data.pointer("/data/repository/pullRequest").filter(|v| !v.is_null()).ok_or_else(|| {
         let msg = s(data, "/errors/0/message");
         if msg.is_empty() { "GitHub returned no pull request".to_string() } else { msg }
@@ -282,7 +295,7 @@ pub fn parse(url: &str, repo: &str, number: u64, data: &Value) -> Result<PullVie
 
     let mut timeline: Vec<Event> = nodes(pr, "/comments/nodes")
         .iter()
-        .map(|c| Event::Comment { author: login(c), at: s(c, "/createdAt"), body: s(c, "/body"), url: s(c, "/url") })
+        .map(|c| Event::Comment { author: login(c), at: s(c, "/createdAt"), body: s(c, "/body"), url: s(c, "/url"), from: origin(c, automated) })
         .collect();
     // A review with no text only carries its threads' comments, which the
     // threads show; an approval or a request for changes says something alone.
@@ -299,7 +312,7 @@ pub fn parse(url: &str, repo: &str, number: u64, data: &Value) -> Result<PullVie
         if body.trim().is_empty() && state == ReviewState::Commented {
             return None;
         }
-        Some(Event::Review { author: login(r), at: s(r, "/submittedAt"), state, body, url: s(r, "/url") })
+        Some(Event::Review { author: login(r), at: s(r, "/submittedAt"), state, body, url: s(r, "/url"), from: origin(r, automated) })
     }));
     timeline.sort_by(|a, b| a.at().cmp(b.at()));
 
@@ -335,7 +348,7 @@ pub fn parse(url: &str, repo: &str, number: u64, data: &Value) -> Result<PullVie
                 resolved: t.get("isResolved").and_then(Value::as_bool).unwrap_or(false),
                 outdated: t.get("isOutdated").and_then(Value::as_bool).unwrap_or(false),
                 diff_hunk: comments.first().map(|c| s(c, "/diffHunk")).unwrap_or_default(),
-                comments: comments.iter().map(|c| ThreadComment { author: login(c), at: s(c, "/createdAt"), body: s(c, "/body"), url: s(c, "/url") }).collect(),
+                comments: comments.iter().map(|c| ThreadComment { author: login(c), from: origin(c, automated), at: s(c, "/createdAt"), body: s(c, "/body"), url: s(c, "/url") }).collect(),
             }
         })
         .collect();
@@ -410,7 +423,7 @@ mod tests {
     }
 
     fn fixture_view() -> PullView {
-        parse("https://github.com/acme/web/pull/7", "acme/web", 7, &fixture("github-graphql.json")).unwrap()
+        parse("https://github.com/acme/web/pull/7", "acme/web", 7, &fixture("github-graphql.json"), &["Review-Robot".to_string()]).unwrap()
     }
 
     #[test]
@@ -442,8 +455,19 @@ mod tests {
         assert_eq!(view.commits[1].author, "Sam Example");
         // Oldest first; the review with no text is left to its thread, and the
         // viewer's pending review is left out.
-        let kinds: Vec<String> = view.timeline.iter().map(|e| match e { Event::Comment { .. } => "comment".into(), Event::Review { state, .. } => format!("{state:?}") }).collect();
-        assert_eq!(kinds, vec!["comment", "ChangesRequested"]);
+        let kinds: Vec<String> = view
+            .timeline
+            .iter()
+            .map(|e| match e {
+                Event::Comment { from, .. } => format!("comment {from:?}"),
+                Event::Review { state, from, .. } => format!("{state:?} {from:?}"),
+            })
+            .collect();
+        // An app's account, a login named as automated (in any case) and a
+        // comment the forge hides are told apart from people.
+        assert_eq!(kinds, vec!["comment Automation", "comment Hidden", "comment Person", "Commented Automation", "ChangesRequested Person"]);
+        assert_eq!(view.threads[2].comments[0].from, Origin::Automation);
+        assert_eq!(view.threads[1].comments[1].from, Origin::Person);
         assert_eq!(view.threads.len(), 3);
         assert!(view.threads[0].resolved && view.threads[0].outdated && view.threads[0].line.is_none());
         assert_eq!(view.threads[1].line, Some(14));
@@ -536,7 +560,7 @@ mod tests {
     #[test]
     fn says_why_there_is_no_pull_request() {
         let data = serde_json::json!({"data": {"repository": {"pullRequest": null}}, "errors": [{"message": "Could not resolve to a PullRequest with the number of 9."}]});
-        let err = parse("u", "acme/web", 9, &data).unwrap_err();
+        let err = parse("u", "acme/web", 9, &data, &[]).unwrap_err();
         assert!(err.contains("Could not resolve"), "{err}");
     }
 }
