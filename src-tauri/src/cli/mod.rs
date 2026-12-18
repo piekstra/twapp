@@ -2023,8 +2023,10 @@ fn print_status_row(s: &serde_json::Value) {
         };
         let attention = s.get("attention").and_then(|v| v.as_bool()).unwrap_or(false);
         let state = get(&["status", "state"]).replace('_', " ");
+        // A summary from an earlier turn would show what the session needed then.
+        let stale = s.get("summary_stale").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let headline = {
-            let h = get(&["summary", "headline"]);
+            let h = if stale { String::new() } else { get(&["summary", "headline"]) };
             if h.is_empty() { get(&["status", "title"]) } else { h }
         };
         let memory = s
@@ -2041,7 +2043,7 @@ fn print_status_row(s: &serde_json::Value) {
             headline
         );
         let needs = get(&["summary", "needs_user"]);
-        if !needs.is_empty() {
+        if !stale && !needs.is_empty() {
             println!("  {:<40} needs you: {}", "", needs);
         }
         if let Some(detail) = lane_detail(s) {

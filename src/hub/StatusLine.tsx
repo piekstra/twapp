@@ -1,5 +1,5 @@
 import Linkify from "./Linkify";
-import { STATE_LABELS, headlineOf, sinceLabel, type SessionView } from "./api";
+import { STATE_LABELS, currentSummary, headlineOf, sinceLabel, type SessionView } from "./api";
 import { StateDot } from "./SessionRail";
 
 interface Props {
@@ -29,9 +29,9 @@ export default function StatusLine({ session, needing, now, onNext, onExpand, up
       </span>
       {session.ticket_key && <span className="chip chip-mono">{session.ticket_key}</span>}
       <span className="statusline-headline">
-        {session.summary?.needs_user ? (
+        {currentSummary(session)?.needs_user ? (
           <>
-            <span className="statusline-needs">Needs you:</span> <Linkify text={session.summary.needs_user} />
+            <span className="statusline-needs">Needs you:</span> <Linkify text={currentSummary(session)!.needs_user!} />
           </>
         ) : (
           headlineOf(session)

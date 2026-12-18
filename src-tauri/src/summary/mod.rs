@@ -145,6 +145,22 @@ fn first_sentence(text: &str) -> String {
     }
 }
 
+/// Whether `summary` describes an earlier point of the conversation than the
+/// one the session is at: the session is working or waiting on an approval and
+/// its transcript is no longer the one the summary was built from. Summaries
+/// are written when a turn ends, so the last turn's would otherwise stand for
+/// the next, saying the session waits on an answer the user already gave.
+/// A summary of the current point (one the cache kept, or one written for the
+/// approval the session waits on) matches the transcript and stays current.
+/// `currentSummary` in `hub/api.ts` applies the same rule; both test suites
+/// run the cases in `tests/fixtures/summary/stale.json`.
+pub fn is_stale(summary: &Summary, status: &crate::status::engine::SessionStatus) -> bool {
+    use crate::status::engine::State;
+    matches!(status.state, State::Working | State::NeedsApproval)
+        && status.transcript_len > 0
+        && summary.transcript_len != status.transcript_len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +206,25 @@ mod tests {
         assert!(cut.chars().count() <= 20);
         assert!(cut.ends_with("..."));
         assert!(!cut.contains("wo..."));
+    }
+
+    #[test]
+    fn the_shared_staleness_cases_hold() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            state: crate::status::engine::State,
+            summary_len: u64,
+            status_len: u64,
+            stale: bool,
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summary/stale.json");
+        let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in cases {
+            let mut status = crate::status::engine::SessionStatus::in_state_now(case.state);
+            status.transcript_len = case.status_len;
+            let summary = Summary { transcript_len: case.summary_len, ..free_summary(&condensed()) };
+            assert_eq!(is_stale(&summary, &status), case.stale, "{}", case.name);
+        }
     }
 }

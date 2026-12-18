@@ -207,6 +207,10 @@ pub struct SessionView {
     /// The running agent was started without the current session context,
     /// so it does not know the twapp commands added since.
     pub stale_context: bool,
+    /// The summary describes an earlier point of the conversation than the
+    /// one the working session is at (`summary::is_stale`): its headline,
+    /// doing and needs are an earlier turn's. Its main effort still holds.
+    pub summary_stale: bool,
     /// The note of an archived session, `Some("")` when archived without one.
     pub archive_note: Option<String>,
     /// Set for a quick task, with its done mark once the agent set one.
@@ -521,6 +525,11 @@ fn takes_messages(status: &crate::status::SessionStatus) -> bool {
 }
 
 impl HubSession {
+    /// The summary, unless it describes an earlier point than the session is at.
+    fn current_summary(&self) -> Option<&Summary> {
+        self.summary.as_ref().filter(|x| !crate::summary::is_stale(x, &self.status))
+    }
+
     fn new(key: String, provider: AgentProvider) -> Self {
         let key_for_blockers = key.clone();
         Self {
@@ -650,6 +659,7 @@ impl HubSession {
             slack: self.slack.clone(),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
+            summary_stale: self.summary.is_some() && self.current_summary().is_none(),
             archive_note: crate::cli::archive::load(Path::new(&self.key)).map(|a| a.note.unwrap_or_default()),
             name,
             color: data.as_ref().map(|d| d.color.clone()).unwrap_or_default(),
@@ -2311,6 +2321,7 @@ impl Hub {
                 .filter(|s| s.main_running() && s.lane.lane != Lane::Parked)
                 .map(|s| {
                     let view = s.view();
+                    let summary = s.current_summary();
                     let waiting_secs = chrono::DateTime::parse_from_rfc3339(&s.status.since)
                         .ok()
                         .and_then(|since| now.duration_since(SystemTime::from(since)).ok())
@@ -2322,19 +2333,15 @@ impl Hub {
                         state: s.status.state.as_str().to_string(),
                         waiting_secs,
                         ticket: view.ticket_key,
-                        headline: s
-                            .summary
-                            .as_ref()
+                        headline: summary
                             .map(|x| x.headline.clone())
                             .or_else(|| s.status.title.clone())
                             .unwrap_or_default(),
-                        doing: s
-                            .summary
-                            .as_ref()
+                        doing: summary
                             .map(|x| x.doing.clone())
                             .or_else(|| s.status.last_message.clone())
                             .unwrap_or_default(),
-                        needs_user: s.summary.as_ref().and_then(|x| x.needs_user.clone()),
+                        needs_user: summary.and_then(|x| x.needs_user.clone()),
                     }
                 })
                 .collect()
@@ -4305,6 +4312,34 @@ mod tests {
         assert_eq!(of(&[run("running", Some(40), None), run("running", Some(40), Some("permission"))]), Some((40, true)), "a tie goes to the one that waits");
         assert_eq!(of(&[run("running", Some(0), None)]), Some((0, false)), "just started is still progress");
         assert_eq!(of(&[run("running", Some(255), None)]), Some((100, false)));
+    }
+
+    #[test]
+    fn the_view_marks_an_earlier_turns_summary_stale_while_the_session_works() {
+        let mut s = HubSession::new("/w/a".into(), AgentProvider::Claude);
+        s.summary = Some(Summary {
+            headline: "Awaiting go-ahead to merge".into(),
+            doing: String::new(),
+            needs_user: Some("Confirm the merge".into()),
+            generated_at: String::new(),
+            transcript_len: 1_000,
+            source: crate::summary::SummarySource::Model,
+            for_state: None,
+            suggested_name: None,
+            main_effort: Some("Panel cleanup".into()),
+            tangent: None,
+            finished_tangents: Vec::new(),
+            ticket: None,
+        });
+        s.status = SessionStatus::in_state_now(State::YourTurn);
+        s.status.transcript_len = 1_000;
+        assert!(!s.view().summary_stale);
+        assert!(s.current_summary().is_some());
+        s.status = SessionStatus::in_state_now(State::Working);
+        s.status.transcript_len = 1_400;
+        assert!(s.view().summary_stale, "the user answered and the agent works on it");
+        assert!(s.current_summary().is_none(), "triage gets no stale headline");
+        assert!(s.view().summary.is_some(), "the main effort still reaches the window");
     }
 
     #[test]

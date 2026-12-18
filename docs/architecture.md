@@ -419,6 +419,17 @@ itself.
     environment with the `CLAUDE*` variables removed.
 - **Cache.** Summaries are cached in `~/.local/state/twapp/summaries/`, keyed by
   session key, with the transcript size they were built from.
+- **Staleness.** A summary is written when a turn ends, so through the next
+  turn it would still say what the session needed then. `summary::is_stale`
+  marks it stale while the session is working or waiting on an approval and
+  its transcript's length differs from the one the summary was built from (a
+  summary the cache kept, or one written for the approval it waits on, still
+  matches). The window computes the same in `currentSummary` (`hub/api.ts`)
+  from each live status, and the session view carries the backend's verdict
+  as `summary_stale` for `twapp status --json`. While it is stale, the rail,
+  the panel, the collapsed status line, the overview cards, `twapp status` and
+  triage use the harness's title or last message instead of the headline,
+  doing and needs; the panel keeps the main effort and tangent.
 - **Settings.** `summaries.provider` (`auto`, `claude`, `codex`, `off`),
   `summaries.model` and `summaries.daily_limit` in `config.yaml`. `off` keeps
   the free text.

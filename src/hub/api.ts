@@ -283,6 +283,8 @@ export interface SessionView {
   launch_kind?: "resume" | "new" | null;
   /** The running agent lacks the current twapp session instructions. */
   stale_context?: boolean;
+  /** The backend's verdict (`summary::is_stale` in src-tauri/src/summary/mod.rs), for `twapp status --json` readers; the window computes its own from live status. */
+  summary_stale?: boolean;
 }
 
 /** Something the session waits on outside itself (`twapp blocker`). */
@@ -576,11 +578,23 @@ export function railGroup(s: SessionView): "needs" | "working" | "quiet" {
   return "quiet";
 }
 
+/** The summary, unless it describes an earlier point of the conversation
+ * than the working session is at: its headline and needs would then be a
+ * question the user already answered. Computed from the live status, as
+ * `summary::is_stale` does in the backend; both test suites run the cases in
+ * src-tauri/tests/fixtures/summary/stale.json. */
+export function currentSummary(s: SessionView): Summary | null {
+  const summary = s.summary ?? null;
+  const working = s.status.state === "working" || s.status.state === "needs_approval";
+  const moved = s.status.transcript_len > 0 && summary !== null && summary.transcript_len !== s.status.transcript_len;
+  return working && moved ? null : summary;
+}
+
 /** The best one-line description available for a session. */
 export function headlineOf(s: SessionView): string {
   const harnessRunning = !["starting", "shell", "exited", "suspended"].includes(s.status.state);
   return (
-    s.summary?.headline ||
+    currentSummary(s)?.headline ||
     (harnessRunning ? s.status.title : null) ||
     firstLine(s.status.last_message)
   );

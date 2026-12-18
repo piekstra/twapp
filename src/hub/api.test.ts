@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { byLane, effortsOf, headlineOf, railGroup, sinceLabel, type SessionView } from "./api";
+import { byLane, currentSummary, effortsOf, headlineOf, railGroup, sinceLabel, type SessionView } from "./api";
 import { blockedLabel } from "./SessionRail";
 import { fuzzyScore } from "./CommandPalette";
 
@@ -46,6 +46,14 @@ describe("headlineOf", () => {
         summary: { headline: "Summary", doing: "", needs_user: null, generated_at: "", transcript_len: 0, source: "model" },
       }),
     ).toBe("Summary");
+  });
+
+  it("passes over a stale summary for the harness's last message", () => {
+    const base = session();
+    const old = { headline: "Awaiting go-ahead to merge", doing: "", needs_user: "Confirm the merge", generated_at: "", transcript_len: 1000, source: "model" as const };
+    const working = (transcript_len: number): SessionView => ({ ...base, summary: old, status: { ...base.status, state: "working", transcript_len, last_message: "Merging now." } });
+    expect(headlineOf(working(1400))).toBe("Merging now.");
+    expect(headlineOf(working(1000))).toBe("Awaiting go-ahead to merge");
   });
 
   it("ignores the shell's own title when no harness is running", () => {
@@ -178,6 +186,22 @@ describe("effortsOf", () => {
     const efforts = effortsOf(list);
     expect(efforts.get("/w/a")).toBe(efforts.get("/w/b"));
   });
+});
+
+describe("the staleness cases summary::is_stale in src-tauri/src/summary/mod.rs also runs", () => {
+  type Case = { name: string; state: SessionView["status"]["state"]; summary_len: number; status_len: number; stale: boolean };
+  const cases: Case[] = JSON.parse(readFileSync(new URL("../../src-tauri/tests/fixtures/summary/stale.json", import.meta.url), "utf8"));
+  for (const c of cases) {
+    it(c.name, () => {
+      const base = session();
+      const s: SessionView = {
+        ...base,
+        summary: { headline: "h", doing: "", needs_user: null, generated_at: "", transcript_len: c.summary_len, source: "model" },
+        status: { ...base.status, state: c.state, transcript_len: c.status_len },
+      };
+      expect(currentSummary(s) === null).toBe(c.stale);
+    });
+  }
 });
 
 describe("the link cases effort_up in src-tauri/src/gui/efforts.rs also runs", () => {

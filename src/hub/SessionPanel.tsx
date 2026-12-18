@@ -4,7 +4,7 @@ import type { AgentProvider, GlobalConfig, SessionHistoryEvent } from "../types"
 import { formatTicketBadge } from "../utils/format";
 import { buildSessionFieldsArgs } from "../utils/session";
 import { getDarkModeAccentColor, panelTint } from "../color";
-import { copyText, LANES, STATE_LABELS, hubApi, sinceLabel, type Lane, type SessionView } from "./api";
+import { copyText, currentSummary, LANES, STATE_LABELS, hubApi, sinceLabel, type Lane, type SessionView } from "./api";
 import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
@@ -281,7 +281,10 @@ export default function SessionPanel({
   // The ones the session opened, when there are any; otherwise every one it named.
   const shownPulls = pulls.some((p) => p.worked_on) ? pulls.filter((p) => p.worked_on) : pulls;
   const shaving = [...yaks].reverse().find((y) => y.status === "shaving");
+  // Main effort and tangent hold for the whole session; the headline, doing
+  // and needs only for the point the summary was written at.
   const summary = session.summary;
+  const current = currentSummary(session);
   const status = session.status;
 
   const Chevron = ({ open }: { open: boolean }) => (
@@ -582,12 +585,16 @@ export default function SessionPanel({
                 On a tangent: {summary.tangent.title}
               </div>
             )}
-            <div className="summary-headline"><Linkify text={summary.headline} /></div>
-            {summary.doing && <div className="summary-doing"><Linkify text={summary.doing} /></div>}
-            {summary.needs_user && (
+          </>
+        ) : null}
+        {current ? (
+          <>
+            <div className="summary-headline"><Linkify text={current.headline} /></div>
+            {current.doing && <div className="summary-doing"><Linkify text={current.doing} /></div>}
+            {current.needs_user && (
               <div className="summary-needs">
                 <span className="eyebrow">Needs from you</span>
-                <Linkify text={summary.needs_user} />
+                <Linkify text={current.needs_user} />
               </div>
             )}
           </>
