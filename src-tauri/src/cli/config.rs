@@ -199,6 +199,18 @@ pub fn get_wake_sessions() -> bool {
         .unwrap_or(true)
 }
 
+/// `pull_view.automated_authors` from `config.yaml`: logins whose comments
+/// the review view folds as automation's, for reviewer bots that sign in as a
+/// user (the forge marks an app's own account without it).
+pub fn get_automated_authors() -> Vec<String> {
+    std::fs::read_to_string(config_file())
+        .ok()
+        .and_then(|c| serde_yaml::from_str::<serde_yaml::Value>(&c).ok())
+        .and_then(|y| y.get("pull_view")?.get("automated_authors")?.as_sequence().cloned())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
 /// What the window does on finding that a restart stopped running agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeAfterRestart {

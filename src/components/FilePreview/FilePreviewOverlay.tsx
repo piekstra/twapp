@@ -434,7 +434,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
             ) : previewFile && isPdfFile(previewFile.path) ? (
               // Not sandboxed: WebKit shows nothing for a PDF in a sandboxed frame.
               <iframe src={previewFile.content} className="file-preview-pdf" title="PDF Preview" />
-            ) : previewFile && isImageFile(previewFile.path) ? (
+            ) : previewFile && (gallery || isImageFile(previewFile.path)) ? (
               <div
                 className="file-preview-image"
                 ref={imageContainerRef}

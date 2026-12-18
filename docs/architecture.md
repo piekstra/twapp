@@ -1505,6 +1505,59 @@ window asks for every session's on each change, and descriptions are most of
 the log. The Pull requests tab reads them with `hub_pull_bodies` when it
 opens and when one was found or fetched since.
 
+### Review view
+
+A pull request link anywhere in the window (a pull request card, a note or
+summary, the Board, a terminal) opens the review view (`hub/PullView.tsx`)
+instead of the browser: `openLink` in `hub/pullLinks.ts` sends a URL that
+`pullUrl` recognizes there and any other URL to the browser. A link into the
+pull request already on screen, such as a comment's anchor, goes to the
+browser, which can scroll to it. The view loads on first use, since it
+carries an HTML parser.
+
+The view is for seeing what a pull request changes and where it stands
+without opening the forge, so it leaves files and diffs out. Its overview has
+where it stands (`standing` in `hub/pullSummary.ts`: conflicts, failing
+checks, requested changes, open threads, then what waits and what is done),
+its deployments, the description with its pictures taken out, the pictures
+as a gallery, and the latest comments and reviews.
+
+It reads the pull request when it opens, with `hub_pull_view`, and keeps
+nothing: `gui/pull_view/` builds one provider-neutral `PullView` and each
+forge has an adapter that fills it. GitHub's (`github.rs`) reads the pull
+request with one GraphQL query (`github.graphql`) through `gh api`; a merged
+one takes a second query for its environments' deployments (below). When
+GitHub refuses part of a query (a token that cannot read deployments), the
+rest shows and `truncated` names what it refused. Lists past the query's page
+(comments, reviews, threads, thread comments, checks, commits) are named in
+`truncated`, and the view says so. A comment-only review with no text of
+its own is left out of the timeline, since its thread comments are in the
+threads, and so is the viewer's own review still being written; approvals and
+requested changes stay, with or without text.
+
+Comments, reviews and threads that automation wrote fold in the conversation,
+each unbroken run of them into one line, and the overview's latest activity
+and open-thread count leave them out. Automation is an app's account (GitHub's
+`Bot`) or a login `pull_view.automated_authors` in `config.yaml` names, for
+reviewer bots that sign in as a user. What the forge hides (minimized
+comments) folds the same way.
+
+Pictures come from the forge's rendered HTML (`bodyHTML`), whose image URLs
+GitHub signs for a few minutes, so a private repository's uploads load
+without a GitHub session. `pictures_in` takes every `<img>` less decoration
+(emoji, badges, anything drawn 64 pixels or smaller) and anything not hosted
+by the forge, so opening a pull request tells no author's server who looked.
+Descriptions and comments render through `rehype-sanitize` with pictures
+removed from its allowed tags; each one's pictures show under it instead.
+
+Deployments are the pull request's last commit's (its previews), and, once
+merged, the environments deployed most recently across the repository, less
+previews: for each, its latest deployment and whether its latest good one has
+the change, from GitHub's compare of the merge commit with the deployed
+commit (one call per environment, run side by side). A good deployment made
+before the merge cannot have it and is not compared, and an environment last
+deployed long before the pull request opened is left out.
+
 A session's marker is a random id kept in `.twapp-pulls.json` (`marker`),
 created by the first `twapp pr marker`. Agents end pull request bodies with
 `<!-- twapp-session: <id> -->` and add a `Twapp-Session: <id>` commit

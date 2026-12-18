@@ -9,6 +9,7 @@ import { remarkAutolinkFilePaths } from "../utils/markdown";
 import { markdownComponents } from "../components/markdown";
 import { hubApi, sinceLabel, type Pull, type SessionView, type TicketHistoryEntry } from "./api";
 import { ExternalLink } from "./Linkify";
+import { openLink } from "./pullLinks";
 import AskList from "./AskList";
 import { forYou } from "./forYou";
 import { pullSearchText, searchMatches } from "./pullSearch";
@@ -116,8 +117,9 @@ interface Props {
 export default function SessionDetails({ session, tab, onTab, notes, ticket, composing: startComposing, now, onPreview, onSend, onClose }: Props) {
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      // A blocker's own details dialog opens on top of this one and closes first.
-      if (e.key === "Escape" && document.querySelectorAll(".config-overlay").length === 1) onClose();
+      // A blocker's own details dialog, a file or picture preview and the
+      // pull request view open on top of this one and close first.
+      if (e.key === "Escape" && document.querySelectorAll(".config-overlay").length === 1 && !document.querySelector(".file-preview-overlay")) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -317,7 +319,9 @@ const PullCard = memo(function PullCard({ pull, text, session, now, onPreview }:
         <span className="spacer" />
         {info?.updated_at && <span className="pull-age" title={new Date(info.updated_at).toLocaleString()}>updated {sinceLabel(info.updated_at, now)} ago</span>}
       </div>
-      <div className="pull-title">{info?.title ?? (pull.fetch_error ? "Could not fetch this pull request" : "Not fetched yet")}</div>
+      <button className="pull-title" title="Review it here" onClick={() => openLink(pull.url)}>
+        {info?.title ?? (pull.fetch_error ? "Could not fetch this pull request" : "Not fetched yet")}
+      </button>
       {pull.fetch_error && <div className="inline-error">{pull.fetch_error}</div>}
       {info && (info.head || info.author) && (
         <div className="pull-meta">
@@ -333,7 +337,10 @@ const PullCard = memo(function PullCard({ pull, text, session, now, onPreview }:
         </div>
       )}
       <div className="pull-actions">
-        <ExternalLink url={pull.url} label="Open on GitHub" />
+        <button className="button small" onClick={() => openLink(pull.url)}>
+          Review
+        </button>
+        <ExternalLink url={pull.url} label="Open on GitHub" browser />
         {text && (clipped || expanded) && (
           <button className="button ghost small" onClick={() => setExpanded(!expanded)}>
             {expanded ? "Show less" : "Show all"}

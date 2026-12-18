@@ -1,5 +1,6 @@
 import { Fragment } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { openLink } from "./pullLinks";
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/g;
 
@@ -16,15 +17,17 @@ export function shortUrl(url: string): string {
 }
 
 /**
- * Opens a URL in the browser. A span rather than a button, since links sit
- * inside clickable cards, where a nested button is not allowed and a click
- * must not also open the card.
+ * Opens a URL: a pull request in the window's review view, anything else (or
+ * anything, with `browser`) in the browser. A span rather than a button,
+ * since links sit inside clickable cards, where a nested button is not
+ * allowed and a click must not also open the card.
  */
-export function ExternalLink({ url, label }: { url: string; label?: string }) {
+export function ExternalLink({ url, label, browser }: { url: string; label?: string; browser?: boolean }) {
   const open = (e: React.SyntheticEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    openUrl(url).catch(console.error);
+    if (browser) openUrl(url).catch(console.error);
+    else openLink(url);
   };
   return (
     <span

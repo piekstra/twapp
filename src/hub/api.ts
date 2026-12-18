@@ -816,3 +816,77 @@ export async function sendToSession(key: string, id: string, onSelect?: (key: st
   onSelect?.(key);
   window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
 }
+
+/** One pull request as the review view shows it (`pull_view::PullView`). */
+export interface PullView {
+  url: string;
+  forge: string;
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  state: "open" | "draft" | "merged" | "closed";
+  author: string;
+  created_at: string;
+  updated_at: string;
+  base: string;
+  head: string;
+  labels: string[];
+  review: "approved" | "changes_requested" | "review_required" | null;
+  conflicts: boolean | null;
+  additions: number;
+  deletions: number;
+  file_count: number;
+  checks: { name: string; state: Outcome; url: string | null }[];
+  commits: { sha: string; title: string; author: string; at: string }[];
+  commit_count: number;
+  timeline: PullEvent[];
+  threads: PullThread[];
+  pictures: PullPicture[];
+  deploys: PullDeploy[];
+  truncated: string[];
+}
+
+/** How a check or a deployment went (`pull_view::Outcome`). */
+export type Outcome = "success" | "failure" | "pending" | "inactive";
+
+/** Who wrote a comment (`pull_view::Origin`): automation's and what the forge hides are folded. */
+export type PullOrigin = "person" | "automation" | "hidden";
+
+export type PullEvent =
+  | { kind: "comment"; author: string; at: string; body: string; url: string; from: PullOrigin }
+  | { kind: "review"; author: string; at: string; state: "approved" | "changes_requested" | "commented" | "dismissed"; body: string; url: string; from: PullOrigin };
+
+export interface PullThread {
+  path: string;
+  line: number | null;
+  original_line: number | null;
+  resolved: boolean;
+  outdated: boolean;
+  diff_hunk: string;
+  comments: { author: string; from: PullOrigin; at: string; body: string; url: string }[];
+}
+
+export interface PullPicture {
+  src: string;
+  alt: string;
+  author: string | null;
+  at: string;
+  /** The comment or review it is in; null for the description. */
+  url: string | null;
+}
+
+export interface PullDeploy {
+  environment: string;
+  state: Outcome;
+  at: string;
+  includes: boolean | null;
+  deployed_at: string | null;
+  preview: boolean;
+  url: string | null;
+  log_url: string | null;
+}
+
+export const pullViewApi = {
+  fetch: (url: string) => invoke<PullView>("hub_pull_view", { url }),
+};

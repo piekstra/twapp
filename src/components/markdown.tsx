@@ -1,5 +1,5 @@
 import type React from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openLink } from "../hub/pullLinks";
 import {
   isFilePath,
   isLikelyPreviewableHref,
@@ -8,7 +8,7 @@ import {
 
 /**
  * react-markdown components that turn file paths into ⌘-click previews and
- * open other links in the browser.
+ * open other links with `openLink` (pull requests in the review view).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function markdownComponents(onPreview: (path: string) => void): any {
@@ -61,7 +61,7 @@ export function markdownComponents(onPreview: (path: string) => void): any {
           href={href}
           onClick={(e: React.MouseEvent) => {
             e.preventDefault();
-            if (href) openUrl(href).catch(console.error);
+            if (href) openLink(href);
           }}
         >
           {children}

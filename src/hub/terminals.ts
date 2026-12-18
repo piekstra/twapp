@@ -2,7 +2,7 @@ import { Terminal, type ITheme, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openLink } from "./pullLinks";
 import { copyText, hubApi } from "./api";
 import { OutputChannel } from "./outputChannel";
 import { nextReattach, type GapRun } from "./reattachBackoff";
@@ -133,14 +133,12 @@ export class TerminalManager {
       allowProposedApi: true,
       scrollback: 10000,
       linkHandler: {
-        activate: (_event, uri) => {
-          openUrl(uri).catch(console.error);
-        },
+        activate: (_event, uri) => openLink(uri),
       },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon((_event, uri) => openUrl(uri).catch(console.error)));
+    term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
 
     // Copy on select: a selection made with the mouse goes to the clipboard when the button is
     // released, wherever it is released. Only a selection made during that press counts, so a click

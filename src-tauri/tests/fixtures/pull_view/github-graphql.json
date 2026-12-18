@@ -1,0 +1,334 @@
+{
+  "data": {
+    "repository": {
+      "recentDeployments": {
+        "nodes": [
+          {
+            "environment": "production"
+          },
+          {
+            "environment": "Preview \u2013 web"
+          },
+          {
+            "environment": "staging"
+          },
+          {
+            "environment": "production"
+          },
+          {
+            "environment": "github-pages"
+          }
+        ]
+      },
+      "pullRequest": {
+        "title": "Cache rendered pages",
+        "body": "## Change\n\nKeeps each rendered page for a minute.\n\n<!-- twapp-session: 0000 -->",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2030-01-02T09:00:00Z",
+        "updatedAt": "2030-01-03T10:00:00Z",
+        "author": {
+          "login": "sam-example"
+        },
+        "baseRefName": "main",
+        "headRefName": "sam/page-cache",
+        "additions": 120,
+        "deletions": 8,
+        "changedFiles": 3,
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "labels": {
+          "nodes": [
+            {
+              "name": "performance"
+            }
+          ]
+        },
+        "commits": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "commit": {
+                "oid": "aaaaaaa1111111111111111111111111111111111",
+                "messageHeadline": "Add a page cache",
+                "committedDate": "2030-01-02T08:55:00Z",
+                "author": {
+                  "name": "Sam Example",
+                  "user": {
+                    "login": "sam-example"
+                  }
+                }
+              }
+            },
+            {
+              "commit": {
+                "oid": "bbbbbbb2222222222222222222222222222222222",
+                "messageHeadline": "Expire entries after a minute",
+                "committedDate": "2030-01-03T09:50:00Z",
+                "author": {
+                  "name": "Sam Example",
+                  "user": null
+                }
+              }
+            }
+          ]
+        },
+        "comments": {
+          "totalCount": 140,
+          "nodes": [
+            {
+              "author": {
+                "login": "riley-example",
+                "__typename": "User"
+              },
+              "createdAt": "2030-01-02T09:30:00Z",
+              "body": "Does this need a size limit?",
+              "url": "https://github.com/acme/web/pull/7#issuecomment-1",
+              "bodyHTML": "<p>Does this need a size limit? <g-emoji class=\"g-emoji\" alias=\"thinking\"><img class=\"emoji\" src=\"https://github.githubassets.com/images/icons/emoji/unicode/1f914.png\" width=\"20\" height=\"20\"></g-emoji></p>",
+              "isMinimized": false
+            },
+            {
+              "author": {
+                "login": "deploy-preview",
+                "__typename": "Bot"
+              },
+              "isMinimized": false,
+              "createdAt": "2030-01-02T09:10:00Z",
+              "body": "Preview deployed to https://preview.example.com",
+              "bodyHTML": "<p>Preview deployed</p>",
+              "url": "https://github.com/acme/web/pull/7#issuecomment-901"
+            },
+            {
+              "author": {
+                "login": "riley-example",
+                "__typename": "User"
+              },
+              "isMinimized": true,
+              "createdAt": "2030-01-02T09:20:00Z",
+              "body": "Ignore this, wrong pull request.",
+              "bodyHTML": "<p>Ignore this</p>",
+              "url": "https://github.com/acme/web/pull/7#issuecomment-902"
+            }
+          ]
+        },
+        "reviews": {
+          "totalCount": 2,
+          "nodes": [
+            {
+              "author": {
+                "login": "riley-example",
+                "__typename": "User"
+              },
+              "submittedAt": "2030-01-02T11:00:00Z",
+              "state": "CHANGES_REQUESTED",
+              "body": "The expiry needs a test.",
+              "url": "https://github.com/acme/web/pull/7#pullrequestreview-1",
+              "bodyHTML": "<p>The expiry needs a test.</p><p><img src=\"https://private-user-images.githubusercontent.com/2/timing.png?jwt=b\" alt=\"Hit rate over an hour\"></p>",
+              "isMinimized": false
+            },
+            {
+              "author": {
+                "login": "riley-example",
+                "__typename": "User"
+              },
+              "submittedAt": "2030-01-02T11:05:00Z",
+              "state": "COMMENTED",
+              "body": "",
+              "url": "https://github.com/acme/web/pull/7#pullrequestreview-2",
+              "bodyHTML": "",
+              "isMinimized": false
+            },
+            {
+              "author": {
+                "login": "viewer",
+                "__typename": "User"
+              },
+              "submittedAt": null,
+              "state": "PENDING",
+              "body": "draft words",
+              "bodyHTML": "<p>draft words</p>",
+              "url": "https://github.com/acme/web/pull/7#pullrequestreview-3",
+              "isMinimized": false
+            },
+            {
+              "author": {
+                "login": "review-robot",
+                "__typename": "User"
+              },
+              "isMinimized": false,
+              "submittedAt": "2030-01-02T10:00:00Z",
+              "state": "COMMENTED",
+              "body": "## Review\n\nThree findings, one blocking.",
+              "bodyHTML": "<h2>Review</h2>",
+              "url": "https://github.com/acme/web/pull/7#pullrequestreview-903"
+            }
+          ]
+        },
+        "reviewThreads": {
+          "totalCount": 3,
+          "nodes": [
+            {
+              "isResolved": true,
+              "isOutdated": true,
+              "path": "src/cache.rs",
+              "line": null,
+              "originalLine": 3,
+              "diffSide": "RIGHT",
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "riley-example",
+                      "__typename": "User"
+                    },
+                    "createdAt": "2030-01-02T10:58:00Z",
+                    "body": "Use a constant here.",
+                    "url": "https://github.com/acme/web/pull/7#discussion_r1",
+                    "diffHunk": "@@ -0,0 +1,3 @@\n+use std::time::Duration;\n+\n+let ttl = 60;",
+                    "isMinimized": false
+                  }
+                ],
+                "totalCount": 1
+              }
+            },
+            {
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "src/cache.rs",
+              "line": 14,
+              "originalLine": 14,
+              "diffSide": "RIGHT",
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "riley-example",
+                      "__typename": "User"
+                    },
+                    "createdAt": "2030-01-02T10:59:00Z",
+                    "body": "What evicts an entry nobody reads again?",
+                    "url": "https://github.com/acme/web/pull/7#discussion_r2",
+                    "diffHunk": "@@ -10,4 +10,6 @@\n fn get() {\n+    let entry = self.map.get(key);\n+    entry.filter(|e| e.fresh())",
+                    "isMinimized": false
+                  },
+                  {
+                    "author": null,
+                    "createdAt": "2030-01-03T09:55:00Z",
+                    "body": "A sweep every minute, added in the last commit.",
+                    "url": "https://github.com/acme/web/pull/7#discussion_r3",
+                    "diffHunk": "",
+                    "isMinimized": false
+                  }
+                ],
+                "totalCount": 2
+              }
+            },
+            {
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "src/page_cache.rs",
+              "line": 12,
+              "originalLine": 12,
+              "diffSide": "LEFT",
+              "comments": {
+                "totalCount": 60,
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "review-robot",
+                      "__typename": "User"
+                    },
+                    "createdAt": "2030-01-02T11:01:00Z",
+                    "body": "Why remove this?",
+                    "url": "https://github.com/acme/web/pull/7#discussion_r4",
+                    "diffHunk": "@@ -10,3 +10,2 @@\n fn unchanged() {}\n-fn removed() {}",
+                    "isMinimized": false
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "bodyHTML": "<h2>Change</h2>\n<p>Keeps each rendered page for a minute.</p>\n<p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://private-user-images.githubusercontent.com/1/map.png?jwt=a\"><img src=\"https://private-user-images.githubusercontent.com/1/map.png?jwt=a&amp;x=1\" alt=\"Change map: who sees what\" style=\"max-width: 100%;\"></a></p>\n<p><a href=\"https://github.com/acme/web/actions\"><img src=\"https://camo.githubusercontent.com/b1\" data-canonical-src=\"https://img.shields.io/badge/build-passing-green\" alt=\"build\"></a></p>",
+        "mergedAt": null,
+        "mergeCommit": null,
+        "lastCommit": {
+          "nodes": [
+            {
+              "commit": {
+                "deployments": {
+                  "nodes": [
+                    {
+                      "environment": "Preview \u2013 web",
+                      "state": "INACTIVE",
+                      "createdAt": "2030-01-02T09:00:00Z",
+                      "latestStatus": {
+                        "state": "INACTIVE",
+                        "environmentUrl": "https://web-old.example.com",
+                        "logUrl": null
+                      }
+                    },
+                    {
+                      "environment": "Preview \u2013 web",
+                      "state": "ACTIVE",
+                      "createdAt": "2030-01-03T09:52:00Z",
+                      "latestStatus": {
+                        "state": "SUCCESS",
+                        "environmentUrl": "https://web-7.example.com",
+                        "logUrl": "https://ci.example.com/7"
+                      }
+                    },
+                    {
+                      "environment": "Storybook",
+                      "state": "FAILURE",
+                      "createdAt": "2030-01-03T09:53:00Z",
+                      "latestStatus": {
+                        "state": "FAILURE",
+                        "environmentUrl": "",
+                        "logUrl": "https://ci.example.com/8"
+                      }
+                    }
+                  ]
+                },
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "detailsUrl": "https://github.com/acme/web/actions/runs/2/job/3"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "detailsUrl": "https://github.com/acme/web/actions/runs/2/job/4"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label",
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "detailsUrl": null
+                      },
+                      {
+                        "__typename": "StatusContext",
+                        "context": "deploy/preview",
+                        "state": "PENDING",
+                        "targetUrl": "https://preview.example.com/7"
+                      }
+                    ],
+                    "totalCount": 4
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
