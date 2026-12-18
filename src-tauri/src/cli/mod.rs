@@ -3737,11 +3737,11 @@ mod session_dir_tests {
     #[test]
     fn every_dir_flag_names_the_rule_its_command_follows() {
         use clap::CommandFactory;
-        const NAMED_ONLY: &[&str] = &["close", "suspend", "wake", "archive", "unarchive", "delete"];
+        const NAMED_ONLY: &[&str] = &["twapp close", "twapp suspend", "twapp wake", "twapp archive", "twapp unarchive", "twapp delete"];
         fn walk(cmd: &clap::Command, path: &str, seen: &mut Vec<String>) {
             for arg in cmd.get_arguments().filter(|a| a.get_id() == "dir") {
                 let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
-                let named_only = NAMED_ONLY.contains(&cmd.get_name());
+                let named_only = NAMED_ONLY.contains(&path);
                 let want = if named_only { "(default: current directory)" } else { "(default: this terminal's session, else the current directory)" };
                 assert!(help.contains(want), "{} --dir: {:?} should say {:?}", path, help, want);
                 seen.push(path.to_string());
@@ -3753,7 +3753,7 @@ mod session_dir_tests {
         let mut seen = Vec::new();
         walk(&crate::Cli::command(), "twapp", &mut seen);
         for name in NAMED_ONLY {
-            assert!(seen.iter().any(|p| p == &format!("twapp {}", name)), "twapp {} has a --dir", name);
+            assert!(seen.iter().any(|p| p == name), "{} has a --dir", name);
         }
     }
 }
