@@ -250,7 +250,7 @@ After the Mac restarts, the window wakes the sessions whose agent was running, a
 
 ## The window's view
 
-`twapp status` lists the window's sessions by lane (priority, background, blocked, parked) with state, memory and summary; `--json` for the full record. Parked keeps sessions available outside the current work queue without stopping their terminals. The lanes are the user's: change one with `twapp lane <lane>` only when the user asks.
+`twapp status` lists the window's sessions by lane (priority, background, blocked, parked) with state, memory and summary; `--json` for the full record, where `summary_stale: true` means the summary's headline, doing and needs are from an earlier turn than the one the session works on, and only its main effort still holds. Parked keeps sessions available outside the current work queue without stopping their terminals. The lanes are the user's: change one with `twapp lane <lane>` only when the user asks.
 
 ## The work journal
 

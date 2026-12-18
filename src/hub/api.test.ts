@@ -48,13 +48,20 @@ describe("headlineOf", () => {
     ).toBe("Summary");
   });
 
-  it("passes over a summary written for an earlier turn", () => {
+  it("passes over a summary of an earlier point while the session works", () => {
     const base = session();
-    const old = { headline: "Awaiting go-ahead to merge", doing: "", needs_user: "Confirm the merge", generated_at: "", transcript_len: 0, source: "model" as const };
-    const working = { ...base, summary: old, status: { ...base.status, last_message: "Merging now." } };
-    expect(headlineOf({ ...working, summary_stale: true })).toBe("Merging now.");
-    expect(currentSummary({ ...working, summary_stale: true })).toBeNull();
-    expect(headlineOf(working)).toBe("Awaiting go-ahead to merge");
+    const old = { headline: "Awaiting go-ahead to merge", doing: "", needs_user: "Confirm the merge", generated_at: "", transcript_len: 1000, source: "model" as const };
+    const at = (state: SessionView["status"]["state"], transcript_len: number): SessionView => ({
+      ...base,
+      summary: old,
+      status: { ...base.status, state, transcript_len, last_message: "Merging now." },
+    });
+    expect(headlineOf(at("working", 1400))).toBe("Merging now.");
+    expect(currentSummary(at("working", 1400))).toBeNull();
+    expect(currentSummary(at("needs_approval", 1400))).toBeNull();
+    expect(headlineOf(at("working", 1000))).toBe("Awaiting go-ahead to merge");
+    expect(headlineOf(at("your_turn", 1400))).toBe("Awaiting go-ahead to merge");
+    expect(headlineOf(at("working", 0))).toBe("Awaiting go-ahead to merge");
   });
 
   it("ignores the shell's own title when no harness is running", () => {
