@@ -2801,6 +2801,7 @@ pub enum SlackCommands {
     Route {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },

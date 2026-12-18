@@ -236,6 +236,7 @@ pub enum Commands {
     Yaks {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
         /// Report across every session in the work directory instead
@@ -574,6 +575,7 @@ pub enum PrCommands {
     List {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -582,12 +584,14 @@ pub enum PrCommands {
     Add {
         /// The pull request's URL
         url: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Stop showing a pull request; later mentions do not bring it back
     Remove {
         url: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -595,6 +599,7 @@ pub enum PrCommands {
     Marker {
         #[arg(long)]
         trailer: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -652,6 +657,7 @@ pub enum BlockerCommands {
         /// A first note: context the user will want when the answer comes
         #[arg(long)]
         note: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -659,6 +665,7 @@ pub enum BlockerCommands {
     Note {
         id: String,
         text: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -667,6 +674,7 @@ pub enum BlockerCommands {
         id: String,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -677,6 +685,7 @@ pub enum BlockerCommands {
         all: bool,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -699,12 +708,14 @@ pub enum BlockerCommands {
         /// An external item to watch instead of running a check, `<source>:<id>`
         #[arg(long)]
         watch: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Run check commands now (all open blockers, or one) and record the result
     Check {
         id: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -719,6 +730,7 @@ pub enum BlockerCommands {
         /// Stop waiting after this many minutes
         #[arg(long)]
         timeout: Option<u64>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -731,6 +743,7 @@ pub enum BlockerCommands {
         /// Approve the check of every open blocker in the session directory
         #[arg(long, conflicts_with = "id")]
         all: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -740,18 +753,21 @@ pub enum BlockerCommands {
         /// The newest watched change the session was shown (the number `wait` prints); later ones stay unseen
         #[arg(long)]
         through: Option<u64>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Mark a blocker resolved
     Resolve {
         id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Delete a blocker
     Remove {
         id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },

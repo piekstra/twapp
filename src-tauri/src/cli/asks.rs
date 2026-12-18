@@ -855,6 +855,7 @@ pub enum AskCommands {
         /// Remove the item's files (when adding it again)
         #[arg(long, conflicts_with = "attachments")]
         no_attach: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -864,6 +865,7 @@ pub enum AskCommands {
         all: bool,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -871,6 +873,7 @@ pub enum AskCommands {
     Answer {
         id: String,
         answer: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -880,6 +883,7 @@ pub enum AskCommands {
         /// How it ended
         #[arg(long)]
         note: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -888,12 +892,14 @@ pub enum AskCommands {
         id: String,
         #[arg(long)]
         note: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Delete it
     Remove {
         id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -908,6 +914,7 @@ pub enum AskCommands {
         /// Give up after this many minutes (exits 1; the item stays open)
         #[arg(long)]
         timeout: Option<u64>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
