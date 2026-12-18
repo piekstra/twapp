@@ -498,40 +498,31 @@ export default function SessionPanel({
         {session.lane === "blocked" && <span className="panel-lane-since">{blockedLabel(session, now)}</span>}
       </div>
 
-      {session.slack && (
+      {/* The route itself is in `twapp slack route` and `twapp status`; the panel shows it only while its calls fail. */}
+      {session.slack?.route && (session.slack.state === "failing" || session.slack.state === "stopped") && (
         <div className="panel-slack" title="Where this session's decisions and actions are posted, and answered: the slack_asks route in config.yaml it matches">
           <span className="eyebrow">Slack</span>
-          {session.slack.route ? (
-            <>
-              <span className="panel-slack-value" title={session.slack.label ?? session.slack.route}>
-                {session.slack.label ?? session.slack.route}
-              </span>
-              {(session.slack.also?.length ?? 0) > 0 && (
-                <span
-                  className="panel-slack-state also"
-                  title={`This session also matches ${session.slack.also!.join(", ")}. The first matching route in config.yaml wins, so its items go to ${session.slack.route}.`}
-                >
-                  +{session.slack.also!.length}
-                </span>
-              )}
-              {session.slack.state !== "ok" && (
-                <span
-                  className={`panel-slack-state ${session.slack.state}`}
-                  title={
-                    session.slack.state === "stopped"
-                      ? `Stopped: ${session.slack.error ?? ""} Run twapp slack resume --route ${session.slack.route} once it is cleared.`
-                      : `Calls fail and are retried: ${session.slack.error ?? ""}`
-                  }
-                >
-                  {session.slack.state}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="panel-slack-value empty" title="No route matches this session">
-              None
+          <span className="panel-slack-value" title={session.slack.label ?? session.slack.route}>
+            {session.slack.label ?? session.slack.route}
+          </span>
+          {(session.slack.also?.length ?? 0) > 0 && (
+            <span
+              className="panel-slack-state also"
+              title={`This session also matches ${session.slack.also!.join(", ")}. The first matching route in config.yaml wins, so its items go to ${session.slack.route}.`}
+            >
+              +{session.slack.also!.length}
             </span>
           )}
+          <span
+            className={`panel-slack-state ${session.slack.state}`}
+            title={
+              session.slack.state === "stopped"
+                ? `Stopped: ${session.slack.error ?? ""} Run twapp slack resume --route ${session.slack.route} once it is cleared.`
+                : `Calls fail and are retried: ${session.slack.error ?? ""}`
+            }
+          >
+            {session.slack.state}
+          </span>
         </div>
       )}
 

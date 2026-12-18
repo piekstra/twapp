@@ -4401,10 +4401,6 @@ kbd {
   white-space: nowrap;
 }
 
-.panel-slack-value.empty {
-  color: var(--text-3);
-}
-
 .panel-slack-state {
   flex-shrink: 0;
   font-size: 10px;
