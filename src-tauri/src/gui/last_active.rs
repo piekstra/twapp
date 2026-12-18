@@ -366,8 +366,9 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
     if held != restart.held {
         // Logged when the reason changes, not with each percent.
         match (held.map(|h| h.reason), restart.held.map(|h| h.reason)) {
-            (Some(now), before) if Some(now) != before => log::info!("waking after a restart: {}", held.map(|h| h.text()).unwrap_or_default()),
-            (None, Some(_)) => log::info!("waking after a restart: memory has room again, going on"),
+            (Some(now), before) if Some(now) != before => log::info!("waking after a restart: {}, {} not started", held.map(|h| h.text()).unwrap_or_default(), to_wake.len()),
+            (None, Some(_)) if to_wake.is_empty() => log::info!("waking after a restart: none left waiting, so no longer holding for memory"),
+            (None, Some(_)) => log::info!("waking after a restart: memory has room again, going on with {} not started", to_wake.len()),
             _ => {}
         }
         last.hold(held);
