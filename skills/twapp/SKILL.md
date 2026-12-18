@@ -5,7 +5,7 @@ description: How to work in a session hosted by twapp, which hosts all of this u
 
 # Working in a twapp session
 
-Every session this user runs is hosted by twapp: a directory holding `.twapp-session.json` whose terminals run in the twapp window, which shows every session's state, notes and what it waits on. Other skills describe how to work with a vendor or a tool without mentioning twapp; the steps here apply on top of them. Every command below acts on the session in the current directory, or on your own session when the current directory is not a session (a worktree or another checkout you moved into); `--dir <path>` targets another one. `close`, `suspend`, `wake`, `archive` and `delete` act only on the current directory or `--dir`.
+Every session this user runs is hosted by twapp: a directory holding `.twapp-session.json` whose terminals run in the twapp window, which shows every session's state, notes and what it waits on. Other skills describe how to work with a vendor or a tool without mentioning twapp; the steps here apply on top of them. Every command below acts on your own session, whatever directory you are in (a worktree or another checkout you moved into); `--dir <path>` targets another one. `close`, `suspend`, `wake`, `archive`, `delete` and `resume` act on the session in the current directory or `--dir`.
 
 ## Blockers: what the session waits on
 

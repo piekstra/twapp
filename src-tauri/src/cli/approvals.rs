@@ -299,7 +299,7 @@ pub enum ApprovalCommands {
 }
 
 /// The session a command runs for: named, or the one whose terminal it runs
-/// in, whatever directory it is in by now.
+/// in, whatever directory it is in by now (`cli::session_dir`).
 fn session_dir(dir: Option<String>) -> PathBuf {
     super::session_dir(dir.as_deref())
 }

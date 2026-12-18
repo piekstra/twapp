@@ -2363,23 +2363,19 @@ impl From<LaneArg> for crate::gui::hub::Lane {
     }
 }
 
-/// The session a command acts on: `--dir`; else the working directory when it
-/// is a session; else the session whose terminal runs the command
-/// (`TWAPP_SESSION_KEY`, set in every tab twapp starts), so an agent that
-/// changed into a worktree or a checkout outside the session still reaches
-/// its own session; else the working directory.
+/// The session a command acts on: `--dir`; else the session whose terminal
+/// runs the command (`TWAPP_SESSION_KEY`, set in every tab twapp starts), so an
+/// agent that moved into a worktree or another checkout still reaches its own
+/// session; else the working directory. Commands that close, stop, wake or
+/// delete a session use `named_dir` instead.
 pub(crate) fn session_dir(dir: Option<&str>) -> std::path::PathBuf {
     session_dir_from(dir, std::env::current_dir().unwrap_or_default(), std::env::var("TWAPP_SESSION_KEY").ok())
 }
 
 fn session_dir_from(dir: Option<&str>, cwd: std::path::PathBuf, running_in: Option<String>) -> std::path::PathBuf {
-    if let Some(d) = dir {
-        return std::path::PathBuf::from(d);
-    }
-    if cwd.join(".twapp-session.json").exists() {
-        return cwd;
-    }
-    running_in.filter(|k| !k.is_empty()).map(std::path::PathBuf::from).unwrap_or(cwd)
+    dir.map(std::path::PathBuf::from)
+        .or_else(|| running_in.filter(|k| !k.is_empty()).map(std::path::PathBuf::from))
+        .unwrap_or(cwd)
 }
 
 pub(crate) fn target_dir(dir: Option<&str>) -> String {
@@ -2391,10 +2387,11 @@ pub(crate) fn target_dir(dir: Option<&str>) -> String {
 /// session by default: for closing, stopping, waking and deleting, where
 /// reaching the agent's own session from a worktree would act on the wrong one.
 pub(crate) fn named_dir(dir: Option<&str>) -> String {
-    let path = dir
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    crate::gui::hub::session_key(&path.to_string_lossy())
+    crate::gui::hub::session_key(&named_dir_from(dir, std::env::current_dir().unwrap_or_default()).to_string_lossy())
+}
+
+fn named_dir_from(dir: Option<&str>, cwd: std::path::PathBuf) -> std::path::PathBuf {
+    dir.map(std::path::PathBuf::from).unwrap_or(cwd)
 }
 
 fn cmd_lane(lane: Option<LaneArg>, dir: Option<&str>) -> i32 {
@@ -2912,7 +2909,7 @@ fn cmd_install_skill() -> i32 {
 }
 
 fn cmd_rename(new_name: &str) -> i32 {
-    let work_dir = std::env::current_dir().unwrap_or_default();
+    let work_dir = session_dir(None);
     let mut data = match session::read_session(&work_dir) {
         Ok(d) => d,
         Err(e) => {
@@ -3691,30 +3688,28 @@ mod starter_tests {
 
 #[cfg(test)]
 mod session_dir_tests {
-    use super::session_dir_from;
+    use super::{named_dir_from, session_dir_from};
     use std::path::PathBuf;
 
-    fn dir(name: &str, session: bool) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("twapp-session-dir-{}-{}", name, uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        if session {
-            std::fs::write(d.join(".twapp-session.json"), "{}").unwrap();
-        }
-        d
+    #[test]
+    fn a_command_reaches_the_session_running_it_from_any_directory() {
+        let elsewhere = PathBuf::from("/w/worktree");
+        assert_eq!(session_dir_from(None, elsewhere.clone(), Some("/s/main".into())), PathBuf::from("/s/main"));
+        assert_eq!(session_dir_from(Some("/s/given"), elsewhere.clone(), Some("/s/main".into())), PathBuf::from("/s/given"));
     }
 
     #[test]
-    fn a_worktree_outside_the_session_reaches_the_session_running_the_command() {
-        let worktree = dir("worktree", false);
-        assert_eq!(session_dir_from(None, worktree.clone(), Some("/s/main".into())), PathBuf::from("/s/main"));
-        assert_eq!(session_dir_from(None, worktree.clone(), None), worktree);
-        assert_eq!(session_dir_from(None, worktree.clone(), Some(String::new())), worktree);
+    fn outside_a_session_terminal_the_working_directory_is_the_session() {
+        let here = PathBuf::from("/w/here");
+        assert_eq!(session_dir_from(None, here.clone(), None), here);
+        assert_eq!(session_dir_from(None, here.clone(), Some(String::new())), here);
     }
 
     #[test]
-    fn a_session_directory_or_dir_wins_over_the_running_session() {
-        let other = dir("other", true);
-        assert_eq!(session_dir_from(None, other.clone(), Some("/s/main".into())), other);
-        assert_eq!(session_dir_from(Some("/s/given"), other, Some("/s/main".into())), PathBuf::from("/s/given"));
+    fn closing_and_deleting_never_fall_back_to_the_running_session() {
+        // named_dir_from takes no running session at all: a worktree is acted on as itself.
+        let worktree = PathBuf::from("/w/worktree");
+        assert_eq!(named_dir_from(None, worktree.clone()), worktree);
+        assert_eq!(named_dir_from(Some("/s/given"), worktree), PathBuf::from("/s/given"));
     }
 }
