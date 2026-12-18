@@ -1,13 +1,14 @@
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    recentDeployments: deployments(last: 100, orderBy: {field: CREATED_AT, direction: ASC}) { nodes { environment databaseId latestStatus { environmentUrl } } }
+    defaultBranchRef { name }
+    recentDeployments: deployments(last: 100, orderBy: {field: CREATED_AT, direction: ASC}) { nodes { environment databaseId ref { name prefix } latestStatus { environmentUrl } } }
     pullRequest(number: $number) {
       title body bodyHTML state isDraft createdAt updatedAt
       author { login }
       mergedAt mergeCommit { oid }
       lastCommit: commits(last: 1) { nodes { commit {
         deployments(last: 20) { nodes {
-          environment databaseId state createdAt
+          environment databaseId ref { name prefix } state createdAt
           latestStatus { state environmentUrl logUrl }
         } }
         statusCheckRollup { contexts(first: 100) { totalCount nodes {

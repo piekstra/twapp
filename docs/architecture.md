@@ -1564,9 +1564,12 @@ environment last deployed long before the pull request opened is left out.
 Environments that are an Actions job's are left out too. GitHub records a
 deployment for every job that names an environment, and workflows name one
 just to reach its secrets or a cloud role (a build's registry login, a publish
-step). A deployment GitHub Actions recorded (`performed_via_github_app`, from
-the REST API, one call per environment) with no URL is such a job's; a deploy
-tool records its own, and a job that deploys somewhere gives a URL.
+step). Such an environment names no URL in any deployment, runs from branches
+other than the default one (a deleted branch counts), and its latest
+deployment was recorded by GitHub Actions (`performed_via_github_app`, from
+the REST API: one call per environment that fits the rest, side by side). A
+deploy tool records its own deployments, and a deploy job runs from the
+default branch or a tag or gives a URL.
 
 A session's marker is a random id kept in `.twapp-pulls.json` (`marker`),
 created by the first `twapp pr marker`. Agents end pull request bodies with
