@@ -1,4 +1,4 @@
-// Headless UI check of the note on what a restart stopped: offered, waking and
+// Headless UI check of the note on what a restart stopped: offered, waking, held for memory and
 // done with a failure, its list open, inside the main area at each width.
 // Native commands use synthetic session data.
 import fs from 'node:fs/promises';
@@ -21,10 +21,11 @@ const cause = 'The Mac restarted at 09:30 on 2030-01-02';
 const STEPS = {
   ask: { cause, started: false, settled: false, sessions: sessions(['waiting', 'waiting', 'waiting']) },
   waking: { cause, started: true, settled: false, sessions: sessions(['told', 'woken', 'starting', 'starting', 'waiting']) },
+  held: { cause, started: true, settled: false, held: 'waiting for memory: 18% available, the next starts at 25%', sessions: sessions(['told', 'woken', 'waiting', 'waiting', 'waiting']) },
   done: { cause, started: true, settled: true, sessions: sessions(['told', 'woken', 'woken', 'failed', 'told']) },
 };
-const TEXT = { ask: '3 sessions stopped', waking: 'waking 5 sessions, 2 awake', done: '4 sessions awake again, 1 not started' };
-const BUTTONS = { ask: ['Wake', 'Show', 'Dismiss'], waking: ['Show', 'Dismiss'], done: ['Try again', 'Show', 'Dismiss'] };
+const TEXT = { ask: '3 sessions stopped', waking: 'waking 5 sessions, 2 awake', held: 'waking 5 sessions, 2 awake, waiting for memory: 18% available, the next starts at 25%', done: '4 sessions awake again, 1 not started' };
+const BUTTONS = { ask: ['Wake', 'Show', 'Dismiss'], waking: ['Show', 'Dismiss'], held: ['Show', 'Dismiss'], done: ['Try again', 'Show', 'Dismiss'] };
 
 const browser = await chromium.launch({ headless: true });
 const results = [];
@@ -72,9 +73,9 @@ try {
     });
     assert.deepEqual(outside, [], `${step}, ${theme}, ${width}`);
     await page.screenshot({ path: path.join(dir, `restart-${step}-${theme}-${width}.png`) });
-    if (step !== 'waking') await note.getByRole('button', { name: BUTTONS[step][0] }).click();
+    if (!['waking', 'held'].includes(step)) await note.getByRole('button', { name: BUTTONS[step][0] }).click();
     await note.getByRole('button', { name: 'Dismiss' }).click();
-    assert.deepEqual(await page.evaluate(() => window.__calls), step === 'waking' ? ['hub_restart_dismiss'] : ['hub_restart_wake', 'hub_restart_dismiss']);
+    assert.deepEqual(await page.evaluate(() => window.__calls), ['waking', 'held'].includes(step) ? ['hub_restart_dismiss'] : ['hub_restart_wake', 'hub_restart_dismiss']);
     results.push({ theme, width, step });
     await page.close();
   }

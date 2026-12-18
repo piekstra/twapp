@@ -78,6 +78,9 @@ pub struct Restart {
     /// The user closed the window's note about it.
     #[serde(default)]
     pub dismissed: bool,
+    /// Why the next agent is not started yet, while the Mac is short of memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
     pub sessions: Vec<Stopped>,
 }
 
@@ -281,6 +284,7 @@ impl Record {
             booted_at: boot.at.clone().filter(|_| rebooted),
             started: false,
             dismissed: false,
+            held: None,
             sessions,
         });
         true
@@ -353,6 +357,7 @@ struct ReportRestart {
     booted_at: Option<String>,
     started: bool,
     settled: bool,
+    held: Option<String>,
     sessions: Vec<ReportSession>,
 }
 
@@ -374,6 +379,7 @@ impl From<&Restart> for ReportRestart {
             booted_at: r.booted_at.clone(),
             started: r.started,
             settled: r.settled(),
+            held: r.held.clone(),
             sessions: r
                 .sessions
                 .iter()
@@ -428,6 +434,9 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
         return Ok(0);
     };
     println!("{}; {} sessions had a running agent:", restart.cause(), restart.sessions.len());
+    if let Some(why) = restart.held.as_deref().filter(|_| !restart.settled()) {
+        println!("  Not starting the next one yet: {}.", why);
+    }
     for s in &restart.sessions {
         let state = match (s.outcome, &s.error) {
             (Outcome::Failed, Some(e)) => format!("failed: {}", e),

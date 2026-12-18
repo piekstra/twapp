@@ -15,7 +15,7 @@ const sessionsText = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
 export default function RestartNote({ restart, onSelect }: { restart: RestartReport; onSelect: (key: string) => void }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { sessions, started, settled } = restart;
+  const { sessions, started, settled, held } = restart;
   const failed = sessions.filter((s) => s.outcome === "failed").length;
   const awake = sessions.filter((s) => s.outcome === "woken" || s.outcome === "told").length;
   const wake = () => {
@@ -25,7 +25,7 @@ export default function RestartNote({ restart, onSelect }: { restart: RestartRep
   const progress = !started
     ? `${sessionsText(sessions.length)} stopped`
     : !settled
-      ? `waking ${sessionsText(sessions.length)}, ${awake} awake`
+      ? `waking ${sessionsText(sessions.length)}, ${awake} awake${held ? `, ${held}` : ""}`
       : `${sessionsText(awake)} awake again${failed ? `, ${failed} not started` : ""}`;
   return (
     <div className={`restart-note${failed ? " error" : ""}`} role="status">

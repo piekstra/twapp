@@ -33,6 +33,52 @@ const CALM: Duration = Duration::from_secs(5);
 const GONE_FOR: Duration = Duration::from_secs(15);
 /// How long to hold a message for a Claude that does not say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(60);
+/// The share of memory macOS must count as available before the next agent
+/// starts. An agent takes about a gigabyte once it has resumed a long
+/// conversation, so waking every session at once can push the Mac into
+/// swapping.
+const MIN_FREE_PERCENT: u32 = 25;
+
+/// How much memory macOS has to spare, as the kernel's memory status reports it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Memory {
+    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+    pressure: u32,
+    /// `kern.memorystatus_level`: the share of memory available, in percent.
+    free_percent: u32,
+}
+
+#[cfg(target_os = "macos")]
+fn memory() -> Option<Memory> {
+    fn read(name: &str) -> Option<u32> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let mut value: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: `value` is a c_int and `size` holds its size, which is what
+        // these two integer sysctls return.
+        let rc = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut value as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0) };
+        (rc == 0).then_some(value).and_then(|v| u32::try_from(v).ok())
+    }
+    Some(Memory { pressure: read("kern.memorystatus_vm_pressure_level")?, free_percent: read("kern.memorystatus_level")? })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory() -> Option<Memory> {
+    None
+}
+
+/// Why the next agent waits for memory, or `None` when it may start. A Mac
+/// that does not say lets it start.
+fn held_for_memory(memory: Option<Memory>) -> Option<String> {
+    let m = memory?;
+    if m.pressure > 1 {
+        Some("waiting while macOS reports memory pressure".to_string())
+    } else if m.free_percent < MIN_FREE_PERCENT {
+        Some(format!("waiting for memory: {}% available, the next starts at {}%", m.free_percent, MIN_FREE_PERCENT))
+    } else {
+        None
+    }
+}
 
 pub struct LastActive {
     path: PathBuf,
@@ -51,6 +97,7 @@ pub struct RestartView {
     cause: String,
     started: bool,
     settled: bool,
+    held: Option<String>,
     sessions: Vec<RestartSession>,
 }
 
@@ -104,6 +151,14 @@ impl LastActive {
         });
     }
 
+    fn hold(&self, why: Option<String>) {
+        self.change(|i| {
+            if let Some(r) = i.record.restart.as_mut() {
+                r.held = why;
+            }
+        });
+    }
+
     fn drop_session(&self, key: &str) {
         self.change(|i| {
             if let Some(r) = i.record.restart.as_mut() {
@@ -134,6 +189,7 @@ impl LastActive {
             cause: restart.cause(),
             started: restart.started,
             settled: restart.settled(),
+            held: restart.held.clone(),
             sessions: restart
                 .sessions
                 .into_iter()
@@ -299,7 +355,16 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
         }
         changed = true;
     }
-    for key in to_wake.into_iter().take(AT_ONCE.saturating_sub(starting)) {
+    let held = if to_wake.is_empty() { None } else { held_for_memory(memory()) };
+    if held != restart.held {
+        if let Some(why) = &held {
+            log::info!("waking after a restart: {}", why);
+        }
+        last.hold(held.clone());
+        changed = true;
+    }
+    let room = if held.is_some() { 0 } else { AT_ONCE.saturating_sub(starting) };
+    for key in to_wake.into_iter().take(room) {
         last.set(key, Outcome::Starting, None);
         timers.starting.insert(key.clone(), Instant::now());
         hub.emit_changed();
@@ -342,6 +407,24 @@ mod tests {
             assert_eq!(seen(|| "Api".into(), true, &SessionStatus::in_state_now(state)), expected);
         }
         assert!(matches!(seen(|| "Api".into(), true, &SessionStatus::in_state_now(State::YourTurn)), Seen::Running(a) if !a.mid_turn));
+    }
+
+    #[test]
+    fn the_next_agent_waits_while_memory_is_short() {
+        let at = |pressure, free_percent| Some(Memory { pressure, free_percent });
+        assert_eq!(held_for_memory(None), None);
+        assert_eq!(held_for_memory(at(1, 90)), None);
+        assert_eq!(held_for_memory(at(1, MIN_FREE_PERCENT)), None);
+        assert_eq!(held_for_memory(at(1, MIN_FREE_PERCENT - 1)).as_deref(), Some("waiting for memory: 24% available, the next starts at 25%"));
+        assert_eq!(held_for_memory(at(2, 60)).as_deref(), Some("waiting while macOS reports memory pressure"));
+        assert_eq!(held_for_memory(at(4, 10)).as_deref(), Some("waiting while macOS reports memory pressure"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_reports_its_memory() {
+        let m = memory().expect("both sysctls read");
+        assert!(matches!(m.pressure, 1 | 2 | 4) && m.free_percent <= 100, "{:?}", m);
     }
 
     #[test]
