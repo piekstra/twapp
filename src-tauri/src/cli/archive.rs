@@ -167,7 +167,7 @@ pub fn unarchive(dir: &Path) -> Result<(), String> {
 }
 
 pub fn cmd_archive(dir: Option<&str>, note: Option<&str>, undo: bool) -> i32 {
-    let key = super::named_target_dir(dir);
+    let key = super::target_dir(dir);
     let dir = PathBuf::from(&key);
     if undo {
         return match unarchive(&dir) {

@@ -2366,7 +2366,7 @@ impl From<LaneArg> for crate::gui::hub::Lane {
 /// runs the command (`TWAPP_SESSION_KEY`, set in every tab twapp starts), so an
 /// agent that moved into a worktree or another checkout still reaches its own
 /// session; else the working directory. Commands that close, stop, wake or
-/// delete a session use `named_target_dir` instead.
+/// delete a session use `target_dir` instead.
 pub(crate) fn session_dir(dir: Option<&str>) -> std::path::PathBuf {
     session_dir_from(dir, std::env::current_dir().unwrap_or_default(), std::env::var("TWAPP_SESSION_KEY").ok())
 }
@@ -2379,8 +2379,8 @@ fn session_dir_from(dir: Option<&str>, cwd: std::path::PathBuf, running_in: Opti
 
 /// The session key `session_dir` resolves to, falling back to the running
 /// session. A command that closes, stops, wakes or deletes a session uses
-/// `named_target_dir`, so a run from a worktree cannot reach the agent's own.
-pub(crate) fn target_dir(dir: Option<&str>) -> String {
+/// `target_dir`, so a run from a worktree cannot reach the agent's own.
+pub(crate) fn session_target_dir(dir: Option<&str>) -> String {
     let path = session_dir(dir);
     crate::gui::hub::session_key(&path.to_string_lossy())
 }
@@ -2388,16 +2388,16 @@ pub(crate) fn target_dir(dir: Option<&str>) -> String {
 /// The session `--dir` or the working directory names, never the running
 /// session by default: for closing, stopping, waking and deleting, where
 /// reaching the agent's own session from a worktree would act on the wrong one.
-pub(crate) fn named_target_dir(dir: Option<&str>) -> String {
-    crate::gui::hub::session_key(&named_target_dir_from(dir, std::env::current_dir().unwrap_or_default()).to_string_lossy())
+pub(crate) fn target_dir(dir: Option<&str>) -> String {
+    crate::gui::hub::session_key(&target_dir_from(dir, std::env::current_dir().unwrap_or_default()).to_string_lossy())
 }
 
-fn named_target_dir_from(dir: Option<&str>, cwd: std::path::PathBuf) -> std::path::PathBuf {
+fn target_dir_from(dir: Option<&str>, cwd: std::path::PathBuf) -> std::path::PathBuf {
     dir.map(std::path::PathBuf::from).unwrap_or(cwd)
 }
 
 fn cmd_lane(lane: Option<LaneArg>, dir: Option<&str>) -> i32 {
-    let key = target_dir(dir);
+    let key = session_target_dir(dir);
     if let Some(lane) = lane {
         return match hub_link::set_lane(&key, lane.into()) {
             Ok(()) => 0,
@@ -2457,7 +2457,7 @@ fn hosted_effort(dir: &std::path::Path) -> Option<String> {
 }
 
 fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
-    let key = target_dir(dir);
+    let key = session_target_dir(dir);
     if name.is_some() || clear {
         return match hub_link::set_effort(&key, name) {
             Ok(()) => 0,
@@ -2486,8 +2486,8 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
 }
 
 fn cmd_group_under(under: &str, dir: Option<&str>) -> i32 {
-    let session = target_dir(dir);
-    let starter = target_dir(Some(under));
+    let session = session_target_dir(dir);
+    let starter = session_target_dir(Some(under));
     if starter == session {
         eprintln!("Error: a session cannot be listed under itself.");
         return 1;
@@ -2595,7 +2595,7 @@ fn cmd_group_backfill(write: bool) -> i32 {
 
 fn cmd_ungroup(dir: Option<&str>) -> i32 {
     let kept = "It stays on its own: 'twapp group --backfill' leaves it alone, and 'twapp group --under <dir>' lists it under a session again.";
-    match session::ungroup(std::path::Path::new(&target_dir(dir))) {
+    match session::ungroup(std::path::Path::new(&session_target_dir(dir))) {
         Ok(true) => {
             hub_link::notify_changed();
             println!("Listed on its own; it no longer shows under the session that started it.");
@@ -2616,7 +2616,7 @@ fn cmd_ungroup(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_close(dir: Option<&str>) -> i32 {
-    match hub_link::close(&named_target_dir(dir)) {
+    match hub_link::close(&target_dir(dir)) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -2626,7 +2626,7 @@ fn cmd_close(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_suspend(dir: Option<&str>, force: bool) -> i32 {
-    let key = named_target_dir(dir);
+    let key = target_dir(dir);
     let view = hub_link::hosted_if_quick(&key);
     let name = view_name(view.as_ref(), &key);
     if !force && std::env::var("TWAPP_SESSION_KEY").is_ok_and(|here| here == key) {
@@ -2662,7 +2662,7 @@ fn cmd_suspend(dir: Option<&str>, force: bool) -> i32 {
 }
 
 fn cmd_wake(dir: Option<&str>, background: bool, timeout: u64) -> i32 {
-    let key = named_target_dir(dir);
+    let key = target_dir(dir);
     let data = match session::read_session(std::path::Path::new(&key)) {
         Ok(d) => d,
         Err(e) => {
@@ -2780,7 +2780,7 @@ fn format_kb(kb: u64) -> String {
 }
 
 fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
-    let key = named_target_dir(dir);
+    let key = target_dir(dir);
     let data = match session::read_session(std::path::Path::new(&key)) {
         Ok(d) => d,
         Err(e) => {
@@ -2829,7 +2829,7 @@ fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
 }
 
 fn cmd_rename_suggested() -> i32 {
-    let key = target_dir(None);
+    let key = session_target_dir(None);
     let view = match hub_link::hosted(&key) {
         Ok(view) => view,
         Err(e) => {
@@ -3690,7 +3690,7 @@ mod starter_tests {
 
 #[cfg(test)]
 mod session_dir_tests {
-    use super::{named_target_dir_from, session_dir_from};
+    use super::{target_dir_from, session_dir_from};
     use std::path::PathBuf;
 
     #[test]
@@ -3709,9 +3709,9 @@ mod session_dir_tests {
 
     #[test]
     fn closing_and_deleting_never_fall_back_to_the_running_session() {
-        // named_target_dir_from takes no running session at all: a worktree is acted on as itself.
+        // target_dir_from takes no running session at all: a worktree is acted on as itself.
         let worktree = PathBuf::from("/w/worktree");
-        assert_eq!(named_target_dir_from(None, worktree.clone()), worktree);
-        assert_eq!(named_target_dir_from(Some("/s/given"), worktree), PathBuf::from("/s/given"));
+        assert_eq!(target_dir_from(None, worktree.clone()), worktree);
+        assert_eq!(target_dir_from(Some("/s/given"), worktree), PathBuf::from("/s/given"));
     }
 }

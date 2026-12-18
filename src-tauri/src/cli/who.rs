@@ -318,7 +318,7 @@ pub fn cmd_report(text: &str, on: &[String], dir: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let here = super::target_dir(dir);
+    let here = super::session_target_dir(dir);
     let reached = match report(&snapshot, &subjects, text, &here) {
         Ok(reached) => reached,
         Err(e) => {
@@ -377,7 +377,7 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
             return 1;
         }
     };
-    let here = super::target_dir(dir);
+    let here = super::session_target_dir(dir);
     // For a pull request no session here opened, the marker in its body
     // names the session that did.
     let found: Vec<(Subject, Vec<Holder>, Vec<String>)> = subjects
