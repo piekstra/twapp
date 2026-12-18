@@ -186,7 +186,7 @@ pub fn ready_to_archive(done: &Done, state: State, since: &str, on_screen: bool,
 }
 
 pub fn cmd_done(dir: Option<&str>, summary: Option<&str>, undo_done: bool) -> i32 {
-    let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let dir = super::session_dir(dir);
     let key = crate::gui::hub::session_key(&dir.to_string_lossy());
     let dir = PathBuf::from(&key);
     if undo_done {

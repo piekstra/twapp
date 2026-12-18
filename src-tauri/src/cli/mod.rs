@@ -2151,11 +2151,7 @@ fn cmd_ticket_link(ticket_key: &str, dir: Option<&str>, github: bool) -> i32 {
         }
     };
 
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(ticket::TICKET_FILE);
     if let Err(e) = ticket::write_linked(&target_dir, &ti) {
@@ -2204,11 +2200,7 @@ fn cmd_ticket_create(summary: &str, dir: Option<&str>, issue_type: &str) -> i32 
         }
     };
 
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(".twapp-ticket.json");
     let previous = ticket::read_linked(&target_dir);
@@ -2224,11 +2216,7 @@ fn cmd_ticket_create(summary: &str, dir: Option<&str>, issue_type: &str) -> i32 
 }
 
 fn cmd_ticket_refresh(dir: Option<&str>) -> i32 {
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(".twapp-ticket.json");
     if !ticket_file.exists() {
@@ -2375,7 +2363,34 @@ impl From<LaneArg> for crate::gui::hub::Lane {
     }
 }
 
+/// The session a command acts on: `--dir`; else the working directory when it
+/// is a session; else the session whose terminal runs the command
+/// (`TWAPP_SESSION_KEY`, set in every tab twapp starts), so an agent that
+/// changed into a worktree or a checkout outside the session still reaches
+/// its own session; else the working directory.
+pub(crate) fn session_dir(dir: Option<&str>) -> std::path::PathBuf {
+    session_dir_from(dir, std::env::current_dir().unwrap_or_default(), std::env::var("TWAPP_SESSION_KEY").ok())
+}
+
+fn session_dir_from(dir: Option<&str>, cwd: std::path::PathBuf, running_in: Option<String>) -> std::path::PathBuf {
+    if let Some(d) = dir {
+        return std::path::PathBuf::from(d);
+    }
+    if cwd.join(".twapp-session.json").exists() {
+        return cwd;
+    }
+    running_in.filter(|k| !k.is_empty()).map(std::path::PathBuf::from).unwrap_or(cwd)
+}
+
 pub(crate) fn target_dir(dir: Option<&str>) -> String {
+    let path = session_dir(dir);
+    crate::gui::hub::session_key(&path.to_string_lossy())
+}
+
+/// The session `--dir` or the working directory names, never the running
+/// session by default: for closing, stopping, waking and deleting, where
+/// reaching the agent's own session from a worktree would act on the wrong one.
+pub(crate) fn named_dir(dir: Option<&str>) -> String {
     let path = dir
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
@@ -2602,7 +2617,7 @@ fn cmd_ungroup(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_close(dir: Option<&str>) -> i32 {
-    match hub_link::close(&target_dir(dir)) {
+    match hub_link::close(&named_dir(dir)) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -2612,7 +2627,7 @@ fn cmd_close(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_suspend(dir: Option<&str>, force: bool) -> i32 {
-    let key = target_dir(dir);
+    let key = named_dir(dir);
     let view = hub_link::hosted_if_quick(&key);
     let name = view_name(view.as_ref(), &key);
     if !force && std::env::var("TWAPP_SESSION_KEY").is_ok_and(|here| here == key) {
@@ -2648,7 +2663,7 @@ fn cmd_suspend(dir: Option<&str>, force: bool) -> i32 {
 }
 
 fn cmd_wake(dir: Option<&str>, background: bool, timeout: u64) -> i32 {
-    let key = target_dir(dir);
+    let key = named_dir(dir);
     let data = match session::read_session(std::path::Path::new(&key)) {
         Ok(d) => d,
         Err(e) => {
@@ -2766,7 +2781,7 @@ fn format_kb(kb: u64) -> String {
 }
 
 fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
-    let key = target_dir(dir);
+    let key = named_dir(dir);
     let data = match session::read_session(std::path::Path::new(&key)) {
         Ok(d) => d,
         Err(e) => {
@@ -3671,5 +3686,35 @@ mod starter_tests {
         assert!(crate::Cli::try_parse_from(["twapp", "group", "--under", "/w", "--yes"]).is_err());
         let cli = crate::Cli::try_parse_from(["twapp", "ungroup", "--dir", "/w"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Ungroup { dir: Some(ref d) }) if d == "/w"));
+    }
+}
+
+#[cfg(test)]
+mod session_dir_tests {
+    use super::session_dir_from;
+    use std::path::PathBuf;
+
+    fn dir(name: &str, session: bool) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("twapp-session-dir-{}-{}", name, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        if session {
+            std::fs::write(d.join(".twapp-session.json"), "{}").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_worktree_outside_the_session_reaches_the_session_running_the_command() {
+        let worktree = dir("worktree", false);
+        assert_eq!(session_dir_from(None, worktree.clone(), Some("/s/main".into())), PathBuf::from("/s/main"));
+        assert_eq!(session_dir_from(None, worktree.clone(), None), worktree);
+        assert_eq!(session_dir_from(None, worktree.clone(), Some(String::new())), worktree);
+    }
+
+    #[test]
+    fn a_session_directory_or_dir_wins_over_the_running_session() {
+        let other = dir("other", true);
+        assert_eq!(session_dir_from(None, other.clone(), Some("/s/main".into())), other);
+        assert_eq!(session_dir_from(Some("/s/given"), other, Some("/s/main".into())), PathBuf::from("/s/given"));
     }
 }

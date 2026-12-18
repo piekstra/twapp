@@ -170,9 +170,7 @@ pub fn save(dir: &Path, log: &YakLog) -> Result<(), String> {
 }
 
 pub fn cmd_yaks(dir: Option<&str>, json: bool) -> i32 {
-    let dir = dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let dir = super::session_dir(dir);
     let log = load(&dir);
     if json {
         println!("{}", serde_json::to_string_pretty(&log).unwrap_or_default());

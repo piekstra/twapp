@@ -181,12 +181,8 @@ pub fn cmd_note_remove(note_id: &str, dir: Option<&str>) -> i32 {
 }
 
 fn resolve_dir(dir: Option<&str>) -> PathBuf {
-    if let Some(d) = dir {
-        let p = PathBuf::from(d);
-        p.canonicalize().unwrap_or(p)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    }
+    let p = super::session_dir(dir);
+    p.canonicalize().unwrap_or(p)
 }
 
 #[cfg(test)]

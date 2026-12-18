@@ -301,9 +301,7 @@ pub enum ApprovalCommands {
 /// The session a command runs for: named, or the one whose terminal it runs
 /// in, whatever directory it is in by now.
 fn session_dir(dir: Option<String>) -> PathBuf {
-    dir.or_else(|| std::env::var("TWAPP_SESSION_KEY").ok().filter(|k| !k.is_empty()))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    super::session_dir(dir.as_deref())
 }
 
 pub fn run_command(command: ApprovalCommands) -> i32 {

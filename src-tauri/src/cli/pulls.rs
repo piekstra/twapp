@@ -564,7 +564,7 @@ pub fn set_hidden(dir: &Path, url: &str, hidden: bool) -> Result<(), String> {
 }
 
 fn resolve_dir(dir: Option<&str>) -> PathBuf {
-    dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    super::session_dir(dir)
 }
 
 pub fn cmd_list(dir: Option<&str>, json: bool) -> i32 {

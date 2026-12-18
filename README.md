@@ -342,6 +342,8 @@ The window shows a note with **Try again** while a route is stopped. Other route
 
 ## CLI reference
 
+A command about a session acts on the session in the current directory. Run from a directory that is not a session, such as a worktree an agent moved into, it acts on the session whose terminal runs it (`TWAPP_SESSION_KEY`), except `close`, `suspend`, `wake`, `archive` and `delete`, which act only on the current directory or `--dir`.
+
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |

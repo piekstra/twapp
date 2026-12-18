@@ -914,7 +914,7 @@ pub enum AskCommands {
 }
 
 fn resolve_dir(dir: Option<&str>) -> PathBuf {
-    dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    super::session_dir(dir)
 }
 
 pub(super) fn print_ask(a: &Ask) {

@@ -167,8 +167,7 @@ pub fn unarchive(dir: &Path) -> Result<(), String> {
 }
 
 pub fn cmd_archive(dir: Option<&str>, note: Option<&str>, undo: bool) -> i32 {
-    let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let key = crate::gui::hub::session_key(&dir.to_string_lossy());
+    let key = super::named_dir(dir);
     let dir = PathBuf::from(&key);
     if undo {
         return match unarchive(&dir) {
