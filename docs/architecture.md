@@ -202,8 +202,10 @@ Signals, in priority order per harness:
     agent runs: the ones running, newest first, then those that ended in the
     last half hour; a foreground call that took under 10 seconds is never
     listed or kept. Programs in shell tabs come after them, in any harness's
-    session (below). Codex records a command only once it completes
-    (`CommandExecution` items), so Codex sessions list no agent runs.
+    session (below). Codex rollouts can include shell calls and results or
+    execution events. The reader joins these by call ID in one rollout.
+    Providers that delay writing until completion cannot report a live run
+    this way. Status feeds remain independent of the rollout.
   - The terminal title: a `◐`/`◑` prefix means the harness is working. `✳`
     marks both idle and a pending dialog, so the title never decides
     `needs_approval` alone.
@@ -1303,7 +1305,9 @@ Keyboard:
 | `⌥⌘↑`, `⌥⌘↓` | Previous or next session in the rail. |
 | `⌘0` | Overview. |
 | `⌘N`, `⌘⇧N` | New session, fork the selected session. |
-| `⌘T`, `⌘W` | New shell tab, close the shell tab. `⌘W` never closes the window. |
+| `⌘T` | New shell tab |
+| `⌘⇧F` | Search saved Claude or Codex dialogue |
+| `⌘W` | Close the transcript viewer if open, otherwise close the shell tab |
 | `⌘⇧[`, `⌘⇧]` | Previous or next tab. |
 | `⌘\` | Collapse the sidebar to a thin bar or expand it (`⌘⇧\` for the session list in `split`). |
 | `⌘,` | Settings. |
@@ -1728,3 +1732,24 @@ default; past it, exit 2 while the session keeps starting). Other harnesses
 take no messages from other sessions, so it returns once they run. A wake
 refused because the conversation is open in another terminal, or whose start
 fails, leaves a session it had to add out of the window again.
+
+
+### Terminal recovery and provider settings
+
+The daemon tracks terminal modes as bytes leave its replay ring. On a wrapped
+attach it restores the modes at the first retained frame, then replays later
+changes. Normal shells keep their own scrolling. This needs the updated daemon.
+The saved transcript viewer reads the linked conversation on demand through
+the migration dialogue reader and keeps no additional copy on disk.
+
+Agent launches add process-local footer settings in `Hub::main_spawn_request`.
+Claude's status command shares the settings argument with permission hooks.
+Codex owns its status items. The window never infers percentages from terminal
+output. Top-level `native_footer` and `codex_inline` both default to false.
+
+For a new Codex thread the window checks the main PTY and its shell's Codex
+descendant. It uses the writable rollout under the session store, validating
+the ID, launch time and directory. A concurrent thread with the same directory
+is insufficient. Without a unique match, check the Codex Session ID in
+Session Config before restarting. Codex CLI support for `--no-daemon` is
+needed for this process-local capture.

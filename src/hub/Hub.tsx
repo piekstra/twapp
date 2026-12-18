@@ -36,6 +36,7 @@ import ImageHover from "./ImageHover";
 import { useHub } from "./useHub";
 import SessionRail from "./SessionRail";
 import ThinBar from "./ThinBar";
+import Transcript from "./Transcript";
 import StatusLine from "./StatusLine";
 import { isNested, listedSessions } from "./railFilter";
 import { clamp, loadLayout, saveLayout, type LayoutMode, type LayoutPrefs } from "./layout";
@@ -603,6 +604,9 @@ export default function Hub() {
     invoke<string>("dev_reload", { directory: current.key }).catch(console.error);
   }, [current]);
 
+  const [reading, setReading] = useState<string | null>(null);
+  useEffect(() => setReading(null), [selected]);
+
   const commands: PaletteCommand[] = useMemo(
     () => [
       { id: "overview", label: "Overview", hint: "⌘0", run: () => { setShowLibrary(false); setOverview(true); } },
@@ -611,6 +615,9 @@ export default function Hub() {
       { id: "all", label: "All sessions", run: () => openLibrary("sessions") },
       ...(current
         ? [
+            ...(current.provider !== "antigravity" ? [{
+              id: "transcript", label: "Search saved transcript", hint: "⌘⇧F", run: () => setReading(current.key),
+            }] : []),
             { id: "fork", label: `Fork ${current.name}`, hint: "⌘⇧N", run: openFork },
             { id: "restart", label: `Restart ${current.name}`, run: () => restart() },
             { id: "close", label: `Close ${current.name}`, run: () => setConfirmClose(current) },
@@ -660,6 +667,18 @@ export default function Hub() {
 
     const handler = (e: KeyboardEvent) => {
       if (!e.metaKey) return;
+      if (reading !== null) {
+        if (e.key.toLowerCase() === "w") {
+          e.preventDefault();
+          setReading(null);
+        }
+        return;
+      }
+      if (e.shiftKey && e.key.toLowerCase() === "f" && current && current.provider !== "antigravity") {
+        e.preventDefault();
+        setReading(current.key);
+        return;
+      }
       const key = e.key;
       if (/^[1-9]$/.test(key) && !e.shiftKey && !e.altKey) {
         // Numbers follow the list as shown: folded lanes are skipped.
@@ -765,7 +784,7 @@ export default function Hub() {
     };
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
+  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
 
   // --- Render ----------------------------------------------------------------
   const releaseNotesComponents = markdownComponents((path) => previewRef.current?.open(path, null));
@@ -993,6 +1012,9 @@ export default function Hub() {
 
   return (
     <div className={`hub layout-${layout.mode}`}>
+      {current && reading === current.key && current.provider !== "antigravity" && (
+        <Transcript key={current.session_id} session={current} close={() => setReading(null)} />
+      )}
       {split &&
         (layout.railThin ? (
           thin("left", "rail", toggleRail)

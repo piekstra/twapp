@@ -1,5 +1,6 @@
 pub mod blockers;
 pub mod watch;
+mod codex_capture;
 pub mod config;
 pub mod disk;
 pub mod files;
@@ -139,6 +140,7 @@ pub fn run(args: GuiArgs) {
             sessions::update_session_color,
             sessions::update_session_fields,
             sessions::get_session_history,
+            sessions::session_transcript,
             sessions::forget_sessions,
             sessions::delete_session,
             sessions::archive_session,

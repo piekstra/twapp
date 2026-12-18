@@ -36,13 +36,13 @@ export interface SessionStatus {
 
 export type RunState = "running" | "done" | "failed" | "stopped";
 
-/** A command the agent runs or ran: a Bash call, or a monitor whose output
+/** A command the agent runs or ran: a shell call, or a monitor whose output
  * lines come back to it as events. Times are RFC 3339. */
 export interface Run {
   /** The tool call that started it. */
   id: string;
   task_id: string | null;
-  /** A Bash call, a Monitor call, a program in a shell tab that reports its
+  /** A shell call, a Monitor call, a program in a shell tab that reports its
    * state over OSC 7501, or a program's run from the session's status feeds
    * that no command is known to have started. */
   kind: "shell" | "monitor" | "program" | "feed";

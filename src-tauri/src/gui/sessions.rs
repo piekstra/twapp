@@ -6,7 +6,7 @@ use crate::cli::harness::{prepare_launch, Conversation};
 use crate::cli::transcript::{extract_jsonl_metadata, TranscriptRoots};
 use crate::cli::session::{
     count_codex_conversation_messages, find_antigravity_session_for_cwd,
-    find_latest_codex_session_for_cwd, AgentProvider, SessionData,
+    AgentProvider, SessionData,
 };
 use crate::cli::session_attribution;
 
@@ -142,24 +142,41 @@ fn launcher_session_from_data(
 
 fn sync_codex_session_id_for_directory(
     directory: &str,
-    started_at: Option<&str>,
+    started_at: &str,
+    pty: u64,
+    shell: u32,
 ) -> Result<Option<String>, String> {
+    let current = || super::hub::hub().is_some_and(|hub| hub.has_main_pty(directory, pty));
+    if !current() {
+        return Err("Terminal changed before thread capture".into());
+    }
     let work_dir = std::path::PathBuf::from(directory);
-    let mut session_data = crate::cli::session::read_session(&work_dir)?;
+    let session_data = crate::cli::session::read_session(&work_dir)?;
+    if session_data.last_provider() != AgentProvider::Codex {
+        return Err("Session has changed providers".into());
+    }
 
     if let Some(existing_id) = session_data.native_session_id(AgentProvider::Codex) {
         return Ok(Some(existing_id.to_string()));
     }
 
     let codex_cwd = session_data.native_cwd(AgentProvider::Codex, &work_dir);
-    let capture_started_at = started_at.unwrap_or(&session_data.created);
-    let Some(session_id) = find_latest_codex_session_for_cwd(&codex_cwd, capture_started_at) else {
+    let Some(session_id) = super::codex_capture::thread(shell, &codex_cwd, started_at) else {
         return Ok(None);
     };
 
-    session_data.set_provider_session(AgentProvider::Codex, session_id.clone(), codex_cwd);
-    session_data.last_resumed = Some(chrono::Utc::now().to_rfc3339());
-    crate::cli::session::write_session(&work_dir, &session_data)?;
+    // The scan can outlive a switch, a manual repair or a new session.
+    let mut latest = crate::cli::session::read_session(&work_dir)?;
+    if !current() || latest.last_provider() != AgentProvider::Codex || latest.created != session_data.created
+        || latest.native_cwd(AgentProvider::Codex, &work_dir) != codex_cwd {
+        return Err("Session changed while looking for a thread".into());
+    }
+    if let Some(id) = latest.codex_session_id {
+        return Ok(Some(id));
+    }
+    latest.set_provider_session(AgentProvider::Codex, session_id.clone(), codex_cwd);
+    latest.last_resumed = Some(chrono::Utc::now().to_rfc3339());
+    crate::cli::session::write_session(&work_dir, &latest)?;
 
     Ok(Some(session_id))
 }
@@ -264,7 +281,7 @@ pub fn resume_launch_args(directory: &str) -> Result<Vec<String>, String> {
     let mut session_data = crate::cli::session::read_session(&work_dir)?;
     let preferred = session_data.last_provider();
 
-    crate::cli::session::run_health_checks(&work_dir, Some(&session_data));
+    crate::cli::session::run_health_checks(&work_dir, Some(&session_data), session_data.last_provider());
 
     // Attribution: adopt a compacted session id when chain-of-descent is
     // unambiguous. Ambiguous cases are deliberately NOT auto-adopted from
@@ -347,6 +364,8 @@ pub fn spawn_provider_capture(
     provider: AgentProvider,
     started_at: String,
     previous_session_id: Option<String>,
+    pty: u64,
+    shell_pid: Option<u32>,
 ) {
     std::thread::spawn(move || {
         for attempt in 0..120 {
@@ -355,7 +374,8 @@ pub fn spawn_provider_capture(
             }
             let result = match provider {
                 AgentProvider::Codex => {
-                    sync_codex_session_id_for_directory(&directory, Some(&started_at))
+                    let Some(shell) = shell_pid else { return };
+                    sync_codex_session_id_for_directory(&directory, &started_at, pty, shell)
                 }
                 AgentProvider::Antigravity => sync_antigravity_session_id_for_directory(
                     &directory,
@@ -446,11 +466,6 @@ pub async fn create_and_launch_session(
     )?;
 
     open_in_hub(&result.app_args)
-}
-
-#[tauri::command]
-pub async fn sync_codex_session_id(directory: String) -> Result<Option<String>, String> {
-    sync_codex_session_id_for_directory(&directory, None)
 }
 
 #[tauri::command]
@@ -1208,7 +1223,7 @@ pub async fn import_sessions(requests: Vec<ImportRequest>) -> Result<ImportResul
 
         // Set up Claude trust + permissions for the new directory
         if provider == AgentProvider::Claude {
-            crate::cli::session::run_health_checks(&session_dir, Some(&session_data));
+            crate::cli::session::run_health_checks(&session_dir, Some(&session_data), session_data.last_provider());
         }
 
         dirs_created.push(session_dir.to_string_lossy().to_string());
@@ -1244,6 +1259,7 @@ fn imported_session_data(
         last_resumed: None,
         provider: Some(provider),
         codex_session_id: native(AgentProvider::Codex),
+        launch_model: None,
         codex_cwd: native_cwd(AgentProvider::Codex),
         antigravity_session_id: native(AgentProvider::Antigravity),
         antigravity_cwd: native_cwd(AgentProvider::Antigravity),
@@ -1540,4 +1556,14 @@ mod live_probe {
             println!("pass={} sessions={} ms={}", pass, r.sessions.len(), t.elapsed().as_millis());
         }
     }
+}
+
+#[tauri::command]
+pub async fn session_transcript(directory: String, provider: AgentProvider, id: String) -> Result<crate::cli::migration::Transcript, String> {
+    if !super::hub::hub().is_some_and(|hub| hub.is_hosted(&directory)) {
+        return Err("Session is no longer open.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::cli::migration::transcript(std::path::Path::new(&directory), provider, &id)
+    }).await.map_err(|e| e.to_string())?
 }
