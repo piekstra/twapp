@@ -342,7 +342,7 @@ The window shows a note with **Try again** while a route is stopped. Other route
 
 ## CLI reference
 
-A command about a session acts on `--dir`, else on the session whose terminal runs it (`TWAPP_SESSION_KEY`, so an agent that moved into a worktree still reaches its own session), else on the session in the current directory. `close`, `suspend`, `wake`, `archive`, `delete` and `resume` act only on `--dir` or the current directory.
+A command about a session acts on `--dir`, else on the session whose terminal runs it (`TWAPP_SESSION_KEY`, so an agent that moved into a worktree still reaches its own session), else on the session in the current directory. `close`, `suspend`, `wake`, `archive` and `delete` act only on `--dir` or the current directory, and `resume` only on the current directory.
 
 | Command | Description |
 |---------|-------------|

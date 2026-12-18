@@ -104,11 +104,9 @@ pub fn cmd_remove(pattern: &str) -> i32 {
 }
 
 pub fn cmd_sync(dir: Option<&str>) -> i32 {
-    let work_dir = if let Some(d) = dir {
-        let p = PathBuf::from(d);
+    let work_dir = {
+        let p = super::session_dir(dir);
         p.canonicalize().unwrap_or(p)
-    } else {
-        std::env::current_dir().unwrap_or_default()
     };
 
     let session_file = work_dir.join(".twapp-session.json");

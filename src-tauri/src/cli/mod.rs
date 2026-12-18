@@ -175,7 +175,7 @@ pub enum Commands {
         /// Print JSON
         #[arg(long)]
         json: bool,
-        /// The session asking (default: the current directory)
+        /// The session asking (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -201,7 +201,7 @@ pub enum Commands {
         /// The pull request URL, ticket key or repository (owner/repo) it is about
         #[arg(long, required = true)]
         on: Vec<String>,
-        /// The reporting session (default: the current directory)
+        /// The reporting session (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -272,7 +272,7 @@ pub enum Commands {
     #[command(name = "install-skill")]
     InstallSkill,
     /// Rename the current session
-    #[command(after_help = "Examples:\n  twapp rename \"ABC-5678 Better Name\"    Rename session in current directory\n  twapp rename --suggested                Take the name the window suggests")]
+    #[command(after_help = "Examples:\n  twapp rename \"ABC-5678 Better Name\"    Rename this terminal's session\n  twapp rename --suggested                Take the name the window suggests")]
     Rename {
         /// New session name
         #[arg(required_unless_present = "suggested")]
@@ -285,7 +285,7 @@ pub enum Commands {
     #[command(after_help = "Examples:\n  twapp lane                 Show this session's lane\n  twapp lane blocked         Mark it blocked (waiting on someone else)\n  twapp lane priority --dir ~/work/ABC-12")]
     Lane {
         lane: Option<LaneArg>,
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -330,14 +330,14 @@ pub enum Commands {
         /// With --backfill, make the changes it lists
         #[arg(long, conflicts_with = "under")]
         yes: bool,
-        /// With --under: the session to list (default: current directory)
+        /// With --under: the session to list (default: this terminal's session, else the current directory)
         #[arg(long, value_name = "DIR", conflicts_with = "backfill")]
         dir: Option<String>,
     },
     /// List the session in its own lane instead of under the session that
     /// started it
     Ungroup {
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -373,7 +373,7 @@ pub enum Commands {
         /// Clear the done mark, so the session stays
         #[arg(long, conflicts_with = "summary")]
         undo: bool,
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -2265,11 +2265,9 @@ fn cmd_ticket_refresh(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_set_session(session_id: &str, cwd: Option<&str>, dir: Option<&str>) -> i32 {
-    let target_dir = if let Some(d) = dir {
-        let p = std::path::PathBuf::from(d);
+    let target_dir = {
+        let p = session_dir(dir);
         p.canonicalize().unwrap_or(p)
-    } else {
-        std::env::current_dir().unwrap_or_default()
     };
 
     let session_file = target_dir.join(".twapp-session.json");
