@@ -1,0 +1,12 @@
+[
+  { "name": "the user answered and the agent works on it", "state": "working", "summary_len": 1000, "status_len": 1400, "stale": true },
+  { "name": "an approval prompt after more work", "state": "needs_approval", "summary_len": 1000, "status_len": 1400, "stale": true },
+  { "name": "a new, shorter conversation file", "state": "working", "summary_len": 1000, "status_len": 300, "stale": true },
+  { "name": "the cache kept the summary of this point", "state": "working", "summary_len": 1000, "status_len": 1000, "stale": false },
+  { "name": "written for the approval it waits on", "state": "needs_approval", "summary_len": 1000, "status_len": 1000, "stale": false },
+  { "name": "a finished turn waiting for its new summary", "state": "your_turn", "summary_len": 1000, "status_len": 1400, "stale": false },
+  { "name": "an errored session", "state": "errored", "summary_len": 1000, "status_len": 1400, "stale": false },
+  { "name": "a suspended session", "state": "suspended", "summary_len": 1000, "status_len": 1400, "stale": false },
+  { "name": "an exited session", "state": "exited", "summary_len": 1000, "status_len": 1400, "stale": false },
+  { "name": "no transcript read yet", "state": "working", "summary_len": 1000, "status_len": 0, "stale": false }
+]

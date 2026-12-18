@@ -152,7 +152,8 @@ fn first_sentence(text: &str) -> String {
 /// the next, saying the session waits on an answer the user already gave.
 /// A summary of the current point (one the cache kept, or one written for the
 /// approval the session waits on) matches the transcript and stays current.
-/// `currentSummary` in `hub/api.ts` applies the same rule.
+/// `currentSummary` in `hub/api.ts` applies the same rule; both test suites
+/// run the cases in `tests/fixtures/summary/stale.json`.
 pub fn is_stale(summary: &Summary, status: &crate::status::engine::SessionStatus) -> bool {
     use crate::status::engine::State;
     matches!(status.state, State::Working | State::NeedsApproval)
@@ -207,41 +208,23 @@ mod tests {
         assert!(!cut.contains("wo..."));
     }
 
-    fn status_at(state: crate::status::engine::State, transcript_len: u64) -> crate::status::engine::SessionStatus {
-        let mut status = crate::status::engine::SessionStatus::in_state_now(state);
-        status.transcript_len = transcript_len;
-        status
-    }
-
-    fn built_from(transcript_len: u64) -> Summary {
-        Summary { transcript_len, ..free_summary(&condensed()) }
-    }
-
     #[test]
-    fn a_summary_of_an_earlier_point_is_stale_while_the_session_works() {
-        use crate::status::engine::State;
-        let summary = built_from(1_000);
-        assert!(is_stale(&summary, &status_at(State::Working, 1_400)));
-        assert!(is_stale(&summary, &status_at(State::NeedsApproval, 1_400)));
-        // A new conversation file can be shorter than the one summarized.
-        assert!(is_stale(&summary, &status_at(State::Working, 300)));
-    }
-
-    #[test]
-    fn a_summary_of_the_current_point_stays_current() {
-        use crate::status::engine::State;
-        let summary = built_from(1_000);
-        assert!(!is_stale(&summary, &status_at(State::Working, 1_000)));
-        assert!(!is_stale(&summary, &status_at(State::NeedsApproval, 1_000)));
-    }
-
-    #[test]
-    fn a_waiting_or_stopped_session_keeps_its_summary() {
-        use crate::status::engine::State;
-        let summary = built_from(1_000);
-        for state in [State::YourTurn, State::Errored, State::Suspended, State::Exited, State::Shell] {
-            assert!(!is_stale(&summary, &status_at(state, 1_400)), "{:?}", state);
+    fn the_shared_staleness_cases_hold() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            state: crate::status::engine::State,
+            summary_len: u64,
+            status_len: u64,
+            stale: bool,
         }
-        assert!(!is_stale(&summary, &status_at(State::Working, 0)), "no transcript read yet");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summary/stale.json");
+        let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for case in cases {
+            let mut status = crate::status::engine::SessionStatus::in_state_now(case.state);
+            status.transcript_len = case.status_len;
+            let summary = Summary { transcript_len: case.summary_len, ..free_summary(&condensed()) };
+            assert_eq!(is_stale(&summary, &status), case.stale, "{}", case.name);
+        }
     }
 }
