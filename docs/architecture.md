@@ -674,7 +674,8 @@ in `config.yaml` sets at least one route.
   route, else none. Repositories come from the git config of the session
   directory and of each directory directly inside it (a worktree's `.git`
   file is followed), read again every ten minutes. The window keeps each
-  session's route (`SessionView.slack`) for the panel and `twapp status`;
+  session's route (`SessionView.slack`) for the panel, which shows it only
+  while the route is failing or stopped, and `twapp status`;
   `twapp slack route` computes the same from the CLI, and shows the route
   without its state while `state.json` does not parse. A session whose
   patterns match more than one route, such as a directory holding
@@ -903,7 +904,8 @@ in `config.yaml` sets at least one route.
   that any of its sessions uses is stopped, with Try again (`hub_slack_resume`,
   the same as `twapp slack resume`). `SessionView.slack` carries the route's
   name, label, state (`ok`, `failing`, `stopped`, `none`) and last error,
-  which the panel shows as a badge and `twapp status` prints. `twapp slack
+  which `twapp status` prints and the panel shows, with the state as a badge,
+  while the state is `failing` or `stopped`. `twapp slack
   resume [--route]` leaves its request in `resume.json`, which the window
   takes on its next pass: it clears the error and makes that route's
   unconfirmed sends again. A change to the route also clears its stop.
