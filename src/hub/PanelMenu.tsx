@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { placeMenu, wrapIndex } from "./menuPlace";
 
 export interface PanelMenuItem {
   label: string;
@@ -10,8 +11,8 @@ export interface PanelMenuItem {
   onSelect: () => void;
 }
 
-/** The session panel's ⋯ button and the menu of session actions it opens. */
-export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
+/** A ⋯ button and the menu of actions it opens, named `label` for assistive tech. */
+export default function PanelMenu({ label, items }: { label: string; items: PanelMenuItem[] }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -21,6 +22,23 @@ export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
     if (refocus) button.current?.focus();
   };
 
+  // Under the button, right edges aligned, kept inside the window.
+  const place = () => {
+    const el = menu.current;
+    const anchor = button.current?.getBoundingClientRect();
+    if (!el || !anchor) return;
+    const box = el.getBoundingClientRect();
+    const { left, top } = placeMenu({ x: anchor.right - box.width, y: anchor.bottom + 4 }, box, { width: window.innerWidth, height: window.innerHeight });
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+    menu.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus({ preventScroll: true });
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -28,33 +46,27 @@ export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
       if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
     };
     const onBlur = () => setOpen(false);
+    // The menu is fixed; it follows its button when the panel scrolls or the window resizes.
     window.addEventListener("mousedown", onDown);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
     };
-  }, [open]);
-
-  // Under the button, right edges aligned, kept inside the window.
-  useLayoutEffect(() => {
-    const el = menu.current;
-    const anchor = button.current?.getBoundingClientRect();
-    if (!el || !anchor) return;
-    const box = el.getBoundingClientRect();
-    el.style.left = `${Math.max(4, Math.min(anchor.right - box.width, window.innerWidth - box.width - 4))}px`;
-    el.style.top = `${Math.max(4, Math.min(anchor.bottom + 4, window.innerHeight - box.height - 4))}px`;
-    el.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
   }, [open]);
 
   const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const entries = [...(menu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])];
     const at = entries.indexOf(document.activeElement as HTMLButtonElement);
-    const move = (to: number) => entries[(to + entries.length) % entries.length]?.focus();
-    if (e.key === "ArrowDown") move(at + 1);
-    else if (e.key === "ArrowUp") move(at - 1);
-    else if (e.key === "Home") move(0);
-    else if (e.key === "End") move(entries.length - 1);
+    const focus = (i: number) => entries[i]?.focus();
+    if (e.key === "ArrowDown") focus(wrapIndex(at, 1, entries.length));
+    else if (e.key === "ArrowUp") focus(wrapIndex(at, -1, entries.length));
+    else if (e.key === "Home") focus(0);
+    else if (e.key === "End") focus(entries.length - 1);
     else if (e.key === "Escape") close(true);
     else if (e.key === "Tab") close(false);
     else return;
@@ -67,10 +79,10 @@ export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
       <button
         ref={button}
         className="icon-button"
-        aria-label="Session actions"
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="Restart, fork, history, close"
+        title={items.map((i) => i.label).join(", ")}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" && !open) {
@@ -86,7 +98,7 @@ export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
         </svg>
       </button>
       {open && (
-        <div ref={menu} className="context-menu panel-menu" role="menu" aria-label="Session actions" onKeyDown={onMenuKey}>
+        <div ref={menu} className="context-menu panel-menu" role="menu" aria-label={label} onKeyDown={onMenuKey}>
           {items.map((item) => (
             <div key={item.label} role="none">
               {item.separated && <div className="menu-separator" role="separator" />}
@@ -95,7 +107,8 @@ export default function PanelMenu({ items }: { items: PanelMenuItem[] }) {
                 className={`menu-item${item.danger ? " danger" : ""}`}
                 title={item.title}
                 onClick={() => {
-                  close(false);
+                  // Back on the button, unless the action moves focus itself (a dialog, or Close removing the panel).
+                  close(true);
                   item.onSelect();
                 }}
               >

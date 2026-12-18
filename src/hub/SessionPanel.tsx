@@ -399,6 +399,7 @@ export default function SessionPanel({
           </div>
         </div>
         <PanelMenu
+          label="Session actions"
           items={[
             { label: "Restart", title: "Restart the harness", onSelect: onRestart },
             { label: "Fork", kbd: "⌘⇧N", onSelect: onFork },

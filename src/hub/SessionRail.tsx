@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { placeMenu } from "./menuPlace";
 import { getDarkModeAccentColor } from "../color";
 import { dropTarget, groupsOf, hiddenFromList, laneRows, leavesGroup, type Drop, type ListRow } from "./railFilter";
 import { LANES, STATE_LABELS, effortsOf, headlineOf, sinceLabel, type CompletedTask, type Lane, type SessionView } from "./api";
@@ -142,9 +143,9 @@ export default function SessionRail({
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el || !menu) return;
-    const box = el.getBoundingClientRect();
-    el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - box.width - 4))}px`;
-    el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - box.height - 4))}px`;
+    const { left, top } = placeMenu({ x: menu.x, y: menu.y }, el.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight });
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
   }, [menu]);
 
   const lanes = LANES.map(({ lane, label }) => ({
