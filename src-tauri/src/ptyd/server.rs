@@ -184,8 +184,8 @@ impl Ring {
         }
     }
 
-    /// The buffered output. Once older output has been dropped the buffer
-    /// starts mid-stream, so replay begins after the first newline instead.
+    /// Return buffered output, restoring modes at a safe replay boundary
+    /// when the ring has dropped older output.
     fn snapshot(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len);
         for c in &self.chunks {

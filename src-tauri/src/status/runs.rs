@@ -256,11 +256,15 @@ impl RunsReader {
         use crate::cli::pulls::command_text;
         let kind = item["type"].as_str().unwrap_or_default();
         if matches!(kind, "task_complete" | "turn_aborted" | "task_started") {
-            self.codex_sessions.clear();
-            self.codex_polls.clear();
-            // A missing result cannot be treated as a successful exit.
+            if kind == "turn_aborted" {
+                self.codex_sessions.clear();
+                self.codex_polls.clear();
+            }
+            // A yielded process can be polled from a subsequent turn.
             for run in self.runs.iter_mut().filter(|r| r.running()) {
-                run.end(RunState::Stopped, None, at);
+                if !self.codex_sessions.values().any(|id| id == &run.id) {
+                    run.end(RunState::Stopped, None, at);
+                }
             }
             return;
         }
@@ -321,6 +325,22 @@ impl RunsReader {
         };
         if !command.is_empty() {
             self.start(id, RunKind::Shell, &command, None, false, at);
+        }
+    }
+
+    /// A resumed rollout can end in a call from a dead process. Session
+    /// numbers can also be reused, so forget their old owners on restart.
+    pub fn reconcile_codex(
+        &mut self,
+        now: SystemTime,
+        belongs: impl Fn(chrono::DateTime<chrono::FixedOffset>) -> bool,
+    ) {
+        for run in self.runs.iter_mut().filter(|r| r.running()) {
+            if !chrono::DateTime::parse_from_rfc3339(&run.started_at).is_ok_and(&belongs) {
+                run.end(RunState::Stopped, None, &chrono::DateTime::<chrono::Utc>::from(now).to_rfc3339());
+                self.codex_sessions.retain(|_, owner| owner != &run.id);
+                self.codex_polls.retain(|_, owner| owner != &run.id);
+            }
         }
     }
 
@@ -712,6 +732,16 @@ mod tests {
         assert_eq!(listed[1].state, RunState::Stopped);
         assert_eq!(listed[2].state, RunState::Failed);
         assert_eq!(listed[2].exit_code, Some(1));
+    }
+
+    #[test]
+    fn a_resumed_codex_thread_does_not_keep_a_previous_process_alive() {
+        let fixture = include_str!("../../tests/fixtures/status/codex-commands.jsonl");
+        let transcript = Transcript::new(fixture.split_inclusive('\n').next().unwrap());
+        let mut reader = RunsReader::default();
+        reader.read(&transcript.0);
+        reader.reconcile_codex(fixture_now(), |_| false);
+        assert!(reader.shown(&alive(), fixture_now()).iter().all(|r| !r.running()));
     }
 
     fn read_fixture() -> (Transcript, RunsReader) {

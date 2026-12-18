@@ -1691,3 +1691,10 @@ Agent launches add process-local footer settings in `Hub::main_spawn_request`.
 Claude's status command shares the settings argument with permission hooks.
 Codex owns its status items. The window never infers percentages from terminal
 output. Top-level `native_footer` and `codex_inline` both default to false.
+
+For a new Codex thread the window checks the main PTY and its shell's Codex
+descendant. It uses the writable rollout under the session store, validating
+the ID, launch time and directory. A concurrent thread with the same directory
+is insufficient. Without a unique match, check the Codex Session ID in
+Session Config before restarting. Codex CLI support for `--no-daemon` is
+needed for this process-local capture.

@@ -33,10 +33,14 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A request that changes something. A window that is only slow still does it
 /// after this gives up, so the error does not advise trying again.
 fn request(req: &HubRequest) -> Result<HubReply, String> {
-    exchange(req, WAIT).map_err(|e| match e {
+    exchange(req, WAIT).map_err(mutation_error)
+}
+
+fn mutation_error(e: NoReply) -> String {
+    match e {
         NoReply::Slow(_) => format!("{}; it may still do this, so check `twapp status` before trying again", e),
         _ => e.to_string(),
-    })
+    }
 }
 
 /// The error of a request that only reads.
@@ -242,7 +246,7 @@ fn open_with(args: &[String], background: bool) -> Result<(), String> {
             start_window(background)?;
             request(&req)?
         }
-        Err(error) => return Err(read_error(error)),
+        Err(error) => return Err(mutation_error(error)),
     };
     if reply.ok {
         Ok(())

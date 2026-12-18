@@ -1215,6 +1215,10 @@ impl Hub {
         }
     }
 
+    pub(super) fn has_main_pty(&self, key: &str, id: u64) -> bool {
+        self.inner.lock().tab(key, MAIN_TAB).is_some_and(|t| t.pty == Some(id))
+    }
+
     pub fn is_hosted(&self, key: &str) -> bool {
         self.inner.lock().sessions.iter().any(|s| s.key == key)
     }
@@ -1686,6 +1690,8 @@ impl Hub {
                 provider,
                 started_at,
                 previous,
+                info.id,
+                info.shell_pid,
             );
         }
         self.emit_changed();
@@ -1759,7 +1765,16 @@ impl Hub {
                 session_key: key.to_string(),
                 tab: MAIN_TAB.to_string(),
                 cwd: key.to_string(),
-                command: args.command.as_deref().map(|c| with_session_context(c, settings, options, model)),
+                command: args.command.as_deref().map(|c| {
+                    let command = with_session_context(c, settings, options, model);
+                    // Only a local writer can prove the new thread belongs to this PTY.
+                    if args.provider == AgentProvider::Codex && args.capture_started_at.is_some() {
+                        if let Some(rest) = command.strip_prefix("codex ") {
+                            return format!("codex --no-daemon {rest}");
+                        }
+                    }
+                    command
+                }),
                 prefill: args.prefill.clone(),
                 env,
                 rows,

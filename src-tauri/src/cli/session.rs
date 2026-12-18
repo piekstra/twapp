@@ -492,93 +492,6 @@ pub fn find_codex_session_file(session_id: &str) -> Option<PathBuf> {
     scan_codex_session_dirs(&root, session_id)
 }
 
-fn find_latest_codex_session_for_cwd_in(
-    root: &Path,
-    cwd: &str,
-    started_at_rfc3339: &str,
-) -> Option<String> {
-    if !root.exists() {
-        return None;
-    }
-
-    let started_at = chrono::DateTime::parse_from_rfc3339(started_at_rfc3339).ok()?;
-    let mut candidate: Option<String> = None;
-    let mut stack = vec![root.to_path_buf()];
-
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-
-            let Ok(file) = std::fs::File::open(&path) else {
-                continue;
-            };
-            let mut line = String::new();
-            let mut reader = std::io::BufReader::new(file);
-            use std::io::BufRead;
-            if reader
-                .read_line(&mut line)
-                .ok()
-                .filter(|n| *n > 0)
-                .is_none()
-            {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if value.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
-                continue;
-            }
-            let Some(payload) = value.get("payload") else {
-                continue;
-            };
-            if payload.get("cwd").and_then(|v| v.as_str()) != Some(cwd) {
-                continue;
-            }
-
-            let Some(id) = payload.get("id").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(ts) = payload.get("timestamp").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Ok(created_at) = chrono::DateTime::parse_from_rfc3339(ts) else {
-                continue;
-            };
-            if created_at < started_at {
-                continue;
-            }
-
-            if payload["source"].get("subagent").is_some() {
-                continue;
-            }
-            // Concurrent launches can share a directory. Without a unique
-            // match the owner must link the thread in session settings.
-            if candidate.as_deref().is_some_and(|found| found != id) {
-                return None;
-            }
-            candidate = Some(id.to_string());
-        }
-    }
-
-    candidate
-}
-
-pub fn find_latest_codex_session_for_cwd(cwd: &str, started_at_rfc3339: &str) -> Option<String> {
-    let root = dirs::home_dir()?.join(".codex/sessions");
-    find_latest_codex_session_for_cwd_in(&root, cwd, started_at_rfc3339)
-}
-
 /// Derive a filesystem-safe name from a session name.
 /// Filters to alphanumeric, spaces, hyphens, underscores; replaces spaces with hyphens;
 /// truncates to 64 chars; falls back to "twapp" if empty.
@@ -783,7 +696,6 @@ pub fn run_health_checks(work_dir: &Path, session_data: Option<&SessionData>, pr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn base_session() -> SessionData {
         SessionData {
@@ -1024,88 +936,7 @@ mod tests {
         assert_eq!(build_antigravity_run_command(None, None), "agy");
     }
 
-    #[test]
-    fn codex_capture_requires_a_single_matching_thread_after_cutoff() {
-        let root = std::env::temp_dir().join(format!("twapp-codex-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(root.join("2026/04/07")).unwrap();
 
-        let write_session_meta = |name: &str, id: &str, timestamp: &str, cwd: &str| {
-            let path = root.join("2026/04/07").join(name);
-            let payload = serde_json::json!({
-                "timestamp": timestamp,
-                "type": "session_meta",
-                "payload": {
-                    "id": id,
-                    "timestamp": timestamp,
-                    "cwd": cwd,
-                }
-            });
-            fs::write(path, format!("{}\n", payload)).unwrap();
-        };
-
-        write_session_meta(
-            "older.jsonl",
-            "codex-older",
-            "2026-04-07T16:15:27.890Z",
-            "/tmp/demo",
-        );
-        write_session_meta(
-            "wrong-cwd.jsonl",
-            "codex-wrong",
-            "2026-04-07T16:15:28.890Z",
-            "/tmp/other",
-        );
-        write_session_meta(
-            "latest.jsonl",
-            "codex-latest",
-            "2026-04-07T16:15:29.890Z",
-            "/tmp/demo",
-        );
-
-        let found = find_latest_codex_session_for_cwd_in(
-            &root,
-            "/tmp/demo",
-            "2026-04-07T16:15:18.440327+00:00",
-        );
-
-        assert_eq!(found, None);
-        let single = find_latest_codex_session_for_cwd_in(
-            &root,
-            "/tmp/demo",
-            "2026-04-07T16:15:28Z",
-        );
-        assert_eq!(single.as_deref(), Some("codex-latest"));
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn find_latest_codex_session_for_cwd_ignores_sessions_before_cutoff() {
-        let root = std::env::temp_dir().join(format!("twapp-codex-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(root.join("2026/04/07")).unwrap();
-
-        let path = root.join("2026/04/07/before-cutoff.jsonl");
-        let payload = serde_json::json!({
-            "timestamp": "2026-04-07T16:15:10.000Z",
-            "type": "session_meta",
-            "payload": {
-                "id": "codex-before",
-                "timestamp": "2026-04-07T16:15:10.000Z",
-                "cwd": "/tmp/demo",
-            }
-        });
-        fs::write(path, format!("{}\n", payload)).unwrap();
-
-        let found = find_latest_codex_session_for_cwd_in(
-            &root,
-            "/tmp/demo",
-            "2026-04-07T16:15:18.440327+00:00",
-        );
-
-        assert_eq!(found, None);
-
-        let _ = fs::remove_dir_all(root);
-    }
 }
 
 /// Pre-approve a directory in ~/.claude.json so Claude skips the trust prompt.

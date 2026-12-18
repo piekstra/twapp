@@ -6,7 +6,7 @@ use crate::cli::harness::{prepare_launch, Conversation};
 use crate::cli::transcript::{extract_jsonl_metadata, TranscriptRoots};
 use crate::cli::session::{
     count_codex_conversation_messages, find_antigravity_session_for_cwd,
-    find_latest_codex_session_for_cwd, AgentProvider, SessionData,
+    AgentProvider, SessionData,
 };
 use crate::cli::session_attribution;
 
@@ -142,8 +142,14 @@ fn launcher_session_from_data(
 
 fn sync_codex_session_id_for_directory(
     directory: &str,
-    started_at: Option<&str>,
+    started_at: &str,
+    pty: u64,
+    shell: u32,
 ) -> Result<Option<String>, String> {
+    let current = || super::hub::hub().is_some_and(|hub| hub.has_main_pty(directory, pty));
+    if !current() {
+        return Err("Terminal changed before thread capture".into());
+    }
     let work_dir = std::path::PathBuf::from(directory);
     let session_data = crate::cli::session::read_session(&work_dir)?;
     if session_data.last_provider() != AgentProvider::Codex {
@@ -155,14 +161,13 @@ fn sync_codex_session_id_for_directory(
     }
 
     let codex_cwd = session_data.native_cwd(AgentProvider::Codex, &work_dir);
-    let capture_started_at = started_at.unwrap_or(&session_data.created);
-    let Some(session_id) = find_latest_codex_session_for_cwd(&codex_cwd, capture_started_at) else {
+    let Some(session_id) = super::codex_capture::thread(shell, &codex_cwd, started_at) else {
         return Ok(None);
     };
 
     // The scan can outlive a switch, a manual repair or a new session.
     let mut latest = crate::cli::session::read_session(&work_dir)?;
-    if latest.last_provider() != AgentProvider::Codex || latest.created != session_data.created
+    if !current() || latest.last_provider() != AgentProvider::Codex || latest.created != session_data.created
         || latest.native_cwd(AgentProvider::Codex, &work_dir) != codex_cwd {
         return Err("Session changed while looking for a thread".into());
     }
@@ -359,6 +364,8 @@ pub fn spawn_provider_capture(
     provider: AgentProvider,
     started_at: String,
     previous_session_id: Option<String>,
+    pty: u64,
+    shell_pid: Option<u32>,
 ) {
     std::thread::spawn(move || {
         for attempt in 0..120 {
@@ -367,7 +374,8 @@ pub fn spawn_provider_capture(
             }
             let result = match provider {
                 AgentProvider::Codex => {
-                    sync_codex_session_id_for_directory(&directory, Some(&started_at))
+                    let Some(shell) = shell_pid else { return };
+                    sync_codex_session_id_for_directory(&directory, &started_at, pty, shell)
                 }
                 AgentProvider::Antigravity => sync_antigravity_session_id_for_directory(
                     &directory,
@@ -458,11 +466,6 @@ pub async fn create_and_launch_session(
     )?;
 
     open_in_hub(&result.app_args)
-}
-
-#[tauri::command]
-pub async fn sync_codex_session_id(directory: String) -> Result<Option<String>, String> {
-    sync_codex_session_id_for_directory(&directory, None)
 }
 
 #[tauri::command]

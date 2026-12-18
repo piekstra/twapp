@@ -1,5 +1,6 @@
 pub mod blockers;
 pub mod watch;
+mod codex_capture;
 pub mod config;
 pub mod disk;
 pub mod files;

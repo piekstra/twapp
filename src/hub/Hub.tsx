@@ -648,6 +648,13 @@ export default function Hub() {
 
     const handler = (e: KeyboardEvent) => {
       if (!e.metaKey) return;
+      if (reading !== null) {
+        if (e.key.toLowerCase() === "w") {
+          e.preventDefault();
+          setReading(null);
+        }
+        return;
+      }
       if (e.shiftKey && e.key.toLowerCase() === "f" && current && current.provider !== "antigravity") {
         e.preventDefault();
         setReading(current.key);
@@ -758,7 +765,7 @@ export default function Hub() {
     };
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
+  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
 
   // --- Render ----------------------------------------------------------------
   const releaseNotesComponents = markdownComponents((path) => previewRef.current?.open(path, null));

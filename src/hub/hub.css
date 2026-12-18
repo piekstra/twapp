@@ -5815,7 +5815,7 @@ html:not(.dark) .menu-item.danger {
 .transcript label { background: var(--surface-1); }
 .transcript input {
   flex: 1; min-width: 0; font: inherit; color: inherit;
-  background: var(--surface-0); border: 1px solid var(--line-strong);
+  background: var(--surface-0); border: 1px solid #808080;
   padding: 8px 10px; border-radius: 7px;
 }
 .transcript button { background: transparent; color: var(--text-2); border: 0; padding: 4px; cursor: pointer; }

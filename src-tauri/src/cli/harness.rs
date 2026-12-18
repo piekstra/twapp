@@ -237,7 +237,8 @@ pub fn build_provider_command(
                 String::new()
             };
             ProviderLaunch {
-                command: format!("{}{}", cd_prefix, build_antigravity_run_command(existing, None)),
+                command: format!("{}{}", cd_prefix, build_antigravity_run_command(existing,
+                    session_data.launch_model.as_ref().filter(|(p, _)| *p == provider).map(|(_, m)| m.as_str()))),
                 conversation: match existing {
                     Some(id) => Conversation::Existing(id.to_string()),
                     None => Conversation::HarnessAssigns,
@@ -514,6 +515,9 @@ mod tests {
         data.antigravity_cwd = Some(dir.to_string_lossy().to_string());
         let launch = build_provider_command(AgentProvider::Antigravity, &data, &dir, None);
         assert_eq!(launch.command, "agy --conversation 'conversation-123'");
+        data.launch_model = Some((AgentProvider::Antigravity, "chosen".into()));
+        let pinned = build_provider_command(AgentProvider::Antigravity, &data, &dir, None);
+        assert_eq!(pinned.command, "agy --model 'chosen' --conversation 'conversation-123'");
     }
 
     fn claude_session() -> SessionData {

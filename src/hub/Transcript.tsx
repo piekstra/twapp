@@ -75,7 +75,7 @@ export default function Transcript({ session, close }: { session: SessionView; c
         <span aria-live="polite">{matches.length} of {messages.length}</span>
       </label>
       <div className="transcript-body" tabIndex={0}>
-        {error || (!data ? "Loading…" : !matches.length ? term ? "No matches" : "No saved messages" : null)}
+        <div role="status">{error || (!data ? "Loading…" : !matches.length ? term ? "No matches" : "No saved messages" : null)}</div>
         {data?.omitted && <p>Earlier text omitted. Showing the latest saved messages.</p>}
         {matches.map(({ role, text, index }) => (
           <article key={index}>

@@ -588,6 +588,11 @@ impl StatusTracker {
                             }
                         }
                         self.runs.read(&path);
+                        if !ctx.procs.is_empty() {
+                            self.runs.reconcile_codex(ctx.now, |at| {
+                                harness_pid.is_some_and(|pid| (ctx.alive)(i64::from(pid), at))
+                            });
+                        }
                         shell_runs = self.runs.shown(&Liveness {
                             harness_alive: harness_pid.is_some() || ctx.procs.is_empty(),
                             ..Default::default()
