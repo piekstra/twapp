@@ -402,7 +402,7 @@ export default function SessionPanel({
           label="Session actions"
           items={[
             { label: "Restart", title: "Restart the harness", onSelect: onRestart },
-            { label: "Fork", kbd: "⌘⇧N", onSelect: onFork },
+            { label: "Fork", kbd: "⌘⇧N", keys: "Meta+Shift+N", onSelect: onFork },
             ...(history.length > 0 ? [{ label: "History", title: "Starts, restarts and forks of this session", onSelect: () => setHistoryOpen(true) }] : []),
             { label: "Close", title: "Stop and remove from the window", danger: true, separated: true, onSelect: onCloseSession },
           ]}

@@ -5,6 +5,8 @@ export interface PanelMenuItem {
   label: string;
   title?: string;
   kbd?: string;
+  /** The shortcut in `aria-keyshortcuts` form, such as "Meta+Shift+N". */
+  keys?: string;
   danger?: boolean;
   /** Starts a group of its own, after a separator. */
   separated?: boolean;
@@ -45,7 +47,10 @@ export default function PanelMenu({ label, items }: { label: string; items: Pane
       const target = e.target as Node;
       if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
     };
-    const onBlur = () => setOpen(false);
+    const onBlur = () => {
+      if (menu.current?.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+      setOpen(false);
+    };
     // The menu is fixed; it follows its button when the panel scrolls or the window resizes.
     window.addEventListener("mousedown", onDown);
     window.addEventListener("blur", onBlur);
@@ -104,6 +109,7 @@ export default function PanelMenu({ label, items }: { label: string; items: Pane
               {item.separated && <div className="menu-separator" role="separator" />}
               <button
                 role="menuitem"
+                aria-keyshortcuts={item.keys}
                 className={`menu-item${item.danger ? " danger" : ""}`}
                 title={item.title}
                 onClick={() => {
@@ -115,7 +121,7 @@ export default function PanelMenu({ label, items }: { label: string; items: Pane
                 <span className="menu-item-text">
                   <span>{item.label}</span>
                 </span>
-                {item.kbd && <kbd>{item.kbd}</kbd>}
+                {item.kbd && <kbd aria-hidden="true">{item.kbd}</kbd>}
               </button>
             </div>
           ))}
