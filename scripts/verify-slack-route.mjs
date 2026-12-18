@@ -1,7 +1,7 @@
 // Headless UI check of the session panel's Slack line: the route a session's
-// decisions and actions go to, "None" when it matches no route, and nothing
-// while config.yaml sets no slack_asks routes. Native commands use synthetic
-// session data.
+// decisions and actions go to, shown only while the route is failing or
+// stopped; a working route, no matching route and no slack_asks routes show
+// nothing. Native commands use synthetic session data.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,9 +24,10 @@ const withRoute = slack => {
 
 const label = 'A workspace with a long name #decisions-for-developer-tools';
 const cases = [
-  ['routed', withRoute({ route: 'dev', label, state: 'ok', error: null }), label],
+  ['routed', withRoute({ route: 'dev', label, state: 'ok', error: null }), null],
+  ['failing', withRoute({ route: 'dev', label, state: 'failing', error: 'slck exited 1', also: ['studio'] }), label],
   ['stopped', withRoute({ route: 'dev', label, state: 'stopped', error: 'slck messages thread did not answer within 30s', also: ['studio'] }), label],
-  ['none', withRoute({ route: null, label: null, state: 'none', error: null }), 'None'],
+  ['none', withRoute({ route: null, label: null, state: 'none', error: null }), null],
   ['off', withRoute(undefined), null],
 ];
 
@@ -61,7 +62,7 @@ try {
     await page.locator('.panel-head').waitFor();
     const line = page.locator('.panel-slack');
     if (shown === null) {
-      assert.equal(await line.count(), 0, 'no Slack line while no route is set');
+      assert.equal(await line.count(), 0, `no Slack line for ${name}`);
     } else {
       assert.equal(await line.locator('.panel-slack-value').textContent(), shown);
       assert.equal(await line.locator('.eyebrow').textContent(), 'Slack');
@@ -71,22 +72,16 @@ try {
         return { inside: [...el.children].every(c => c.getBoundingClientRect().right <= box.right + 1), clipped: value.scrollWidth > value.clientWidth };
       });
       assert.ok(fit.inside, `the Slack line stays inside the panel (${theme}, ${width})`);
-      const empty = await line.locator('.panel-slack-value.empty').count();
-      assert.equal(empty, name === 'none' ? 1 : 0);
       results.push({ theme, width, name, clipped: fit.clipped });
     }
     if (shown !== null) {
-      assert.equal(await line.locator('.panel-slack-value').getAttribute('title'), name === 'none' ? 'No route matches this session' : shown);
+      assert.equal(await line.locator('.panel-slack-value').getAttribute('title'), shown);
       const state = line.locator('.panel-slack-state:not(.also)');
-      assert.equal(await state.count(), name === 'stopped' ? 1 : 0);
+      assert.equal(await state.textContent(), name);
+      assert.match(await state.getAttribute('title'), name === 'stopped' ? /twapp slack resume --route dev/ : /Calls fail and are retried: slck exited 1/);
       const also = line.locator('.panel-slack-state.also');
-      assert.equal(await also.count(), name === 'stopped' ? 1 : 0);
-      if (name === 'stopped') {
-        assert.equal(await state.textContent(), 'stopped');
-        assert.match(await state.getAttribute('title'), /twapp slack resume --route dev/);
-        assert.equal(await also.textContent(), '+1');
-        assert.match(await also.getAttribute('title'), /also matches studio/);
-      }
+      assert.equal(await also.textContent(), '+1');
+      assert.match(await also.getAttribute('title'), /also matches studio/);
     }
     // The panel's head and the Slack line under it, with some of the panel around them.
     const rows = await page.locator('.panel-head, .panel-slack').evaluateAll(els => {
