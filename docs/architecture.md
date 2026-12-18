@@ -1168,7 +1168,12 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
   holds, with each run's command and what it last said; Escape on the pill
   or a click outside closes it. The details list what runs now in a
   Running section above the summary (folded to its count until opened, then
-  kept as the user left it; gone when nothing runs). What ended in the last
+  kept as the user left it; gone when nothing runs). While that section is
+  open in a shown sidebar and something runs, the pill hides its capsule,
+  since the section lists the same runs; it stays mounted, so its status
+  line still speaks and the keyboard goes back to the terminal if it was on
+  the pill. Hub holds the open state (`hub/runsOpen.ts` keeps it in
+  localStorage) and passes it to both. What ended in the last
   half hour folds into one line under it, "Ended lately 5, 1 failed",
   and a session's row in the list shows a turning ring with the number of
   runs going now. A program run shows its progress and, while it waits,

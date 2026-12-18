@@ -21,6 +21,8 @@ import {
   watchedLabel,
   watchers,
   workRuns,
+  runningWork,
+  panelListsRuns,
   type Stage,
 } from "./runs";
 import { commandLabel } from "./commandLabel";
@@ -212,11 +214,17 @@ export default function RunPill({
   runs,
   outputs,
   onLeave,
+  sectionOpen,
+  sidebarShown,
 }: {
   runs: Run[] | undefined;
   outputs?: Record<string, string>;
   /** Give the keyboard back to the terminal. */
   onLeave: () => void;
+  /** The details' Running section is open. */
+  sectionOpen: boolean;
+  /** The sidebar, with the details, is shown rather than thin. */
+  sidebarShown: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -256,7 +264,10 @@ export default function RunPill({
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
-  const empty = shown.length === 0 && watching.length === 0;
+  // The open Running section lists the same runs while any runs, so the
+  // capsule steps aside; its status line stays, so ends are still said.
+  const inPanel = panelListsRuns(runs, now, sectionOpen, sidebarShown);
+  const empty = (shown.length === 0 && watching.length === 0) || inPanel;
   useEffect(() => {
     if (!empty) return;
     setOpen(false);
@@ -375,30 +386,25 @@ function EndedLately({ ended, outputs, now }: { ended: Run[]; outputs?: Record<s
 }
 
 /** The session panel's runs, each under what it is: Running holds only what
- * runs now; what only watches, and what ended in the last half hour, have a
- * line of their own below it. */
-export function RunsSection({ runs, outputs }: { runs: Run[] | undefined; outputs?: Record<string, string> }) {
+ * runs now (`runningWork`); what only watches, and what ended in the last half
+ * hour, have a line of their own below it. Running is folded until opened, then
+ * kept as the user left it: Hub holds `open`, which the pill reads too
+ * (`panelListsRuns`). */
+export function RunsSection({
+  runs,
+  outputs,
+  open,
+  onToggle,
+}: {
+  runs: Run[] | undefined;
+  outputs?: Record<string, string>;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+}) {
   const now = Date.now();
-  // Folded until opened, and then kept as the user left it: the pill names the
-  // command that matters most, and For you lists what waits on the user.
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem("twapp-runs-open") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    try {
-      localStorage.setItem("twapp-runs-open", next ? "1" : "0");
-    } catch {
-      // Not kept past this visit.
-    }
-  };
+  const toggle = () => onToggle(!open);
   const work = workRuns(runs, now);
-  const running = work.filter(isRunning);
+  const running = runningWork(runs, now);
   const ended = work.filter((r) => !isRunning(r));
   const watching = watchers(runs, now);
   useTick(running.length > 0 && open, 1000);

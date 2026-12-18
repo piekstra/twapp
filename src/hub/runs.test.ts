@@ -18,6 +18,8 @@ import {
   watchedLabel,
   watchers,
   workRuns,
+  panelListsRuns,
+  runningWork,
 } from "./runs";
 
 const now = Date.parse("2099-01-01T09:20:00Z");
@@ -261,4 +263,20 @@ it("finds a waiting command after any setup, and only there", () => {
   expect(isWatcher(command("S=$(date); cd /work && twapp decision wait 1a2b"), now)).toBe(true);
   expect(isWatcher(command("S=$(date); cd /work && make"), now)).toBe(false);
   expect(isWatcher(command("cd /work && make && twapp decision wait 1a2b"), now)).toBe(false);
+});
+
+it("lists running work in the panel only while its section is open in a shown sidebar", () => {
+  const going = [run({ id: "a" })];
+  expect(runningWork(going, now).map((r) => r.id)).toEqual(["a"]);
+  expect(panelListsRuns(going, now, true, true)).toBe(true);
+  expect(panelListsRuns(going, now, false, true)).toBe(false);
+  expect(panelListsRuns(going, now, true, false)).toBe(false);
+});
+
+it("does not count ended runs or watchers as listed in the panel", () => {
+  const ended = [run({ id: "e", state: "done", exit_code: 0, ended_at: "2099-01-01T09:19:00Z" })];
+  expect(panelListsRuns(ended, now, true, true)).toBe(false);
+  const watcher = [run({ id: "w", kind: "monitor", description: "Watch the deploy" })];
+  expect(panelListsRuns(watcher, now, true, true)).toBe(false);
+  expect(panelListsRuns(undefined, now, true, true)).toBe(false);
 });

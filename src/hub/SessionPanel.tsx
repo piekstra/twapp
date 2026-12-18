@@ -52,6 +52,8 @@ interface Props {
   showCollapse: boolean;
   /** The last line each of the session's runs wrote, by run id. */
   runOutputs?: Record<string, string>;
+  runsOpen: boolean;
+  onRunsOpen: (open: boolean) => void;
 }
 
 const YAK_NOUNS: Record<string, [string, string]> = {
@@ -93,6 +95,8 @@ export default function SessionPanel({
   onSetLane,
   showCollapse,
   runOutputs,
+  runsOpen,
+  onRunsOpen,
 }: Props) {
   const directory = session.key;
   const shownPath = directory.replace(/^\/Users\/[^/]+/, "~");
@@ -548,7 +552,7 @@ export default function SessionPanel({
         </div>
       )}
 
-      <RunsSection runs={status.runs} outputs={runOutputs} />
+      <RunsSection runs={status.runs} outputs={runOutputs} open={runsOpen} onToggle={onRunsOpen} />
 
       <section className={`summary-card state-${status.state}${session.attention ? " attention" : ""}${summaryOpen ? "" : " collapsed"}`}>
         <div className="summary-state" onClick={() => toggleSummary()} role="button">
