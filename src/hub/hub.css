@@ -6501,3 +6501,19 @@ button.pull-title:focus-visible,
 .pull-view-quiet-card .pull-view-thread-head {
   min-width: 0;
 }
+
+/* Room for each picture before it loads, so what is under it stays put. */
+.pull-view-picture-open {
+  aspect-ratio: 16 / 10;
+  max-height: 420px;
+}
+
+.pull-view-picture-open img {
+  width: 100%;
+  height: 100%;
+}
+
+.pull-view-pictures.small .pull-view-picture-open {
+  aspect-ratio: auto;
+  height: 120px;
+}

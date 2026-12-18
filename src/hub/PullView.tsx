@@ -97,17 +97,34 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
 
   const md = useMemo(() => markdownComponents(onPreview), [onPreview]);
 
+  // On the window, since focus falls to the page when a picture opened from
+  // the view closes; in the capture phase, to see whether a picture is open
+  // above the view before the picture's own handler closes it. Escape is the
+  // topmost layer's alone, so the dialog under the view (session details)
+  // does not get it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector(".file-preview-overlay:not(.pull-view-overlay)")) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === "Tab" && panel.current && !panel.current.contains(document.activeElement)) {
+        e.preventDefault();
+        panel.current.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
   const onKeyDown = (e: React.KeyboardEvent) => {
-    // A picture opened from the view sits above it and takes its own keys.
     if (document.querySelector(".file-preview-overlay:not(.pull-view-overlay)")) return;
-    if (e.key === "Escape") {
-      // The dialog under the view (session details) closes on Escape too.
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (e.key === "Tab" && panel.current) {
+    if (e.key === "Tab" && panel.current) {
       // Keep Tab inside the view.
-      const focusable = [...panel.current.querySelectorAll<HTMLElement>("button:not([disabled]), [href], [tabindex='0']")];
+      const focusable = [
+        ...panel.current.querySelectorAll<HTMLElement>("button:not([disabled]):not([tabindex='-1']), a[href], summary, [tabindex='0']"),
+      ];
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
@@ -247,7 +264,7 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
 
 export default memo(PullView);
 
-function Body({ text, md }: { text: string; md: Md }) {
+const Body = memo(function Body({ text, md }: { text: string; md: Md }) {
   const shown = withoutPictures(text);
   if (!shown) return null;
   return (
@@ -257,7 +274,7 @@ function Body({ text, md }: { text: string; md: Md }) {
       </Markdown>
     </div>
   );
-}
+});
 
 function Who({ author, at, now, children }: { author: string; at: string; now: number; children?: React.ReactNode }) {
   return (
@@ -385,12 +402,12 @@ function Deploys({ deploys, now, merged }: { deploys: PullDeploy[]; now: number;
             </span>
             <span className="spacer" />
             {d.url && (
-              <button className="button ghost small" onClick={() => openUrl(d.url!).catch(console.error)}>
+              <button className="button ghost small" aria-label={`Open ${d.environment}`} onClick={() => openUrl(d.url!).catch(console.error)}>
                 Open
               </button>
             )}
             {d.log_url && (
-              <button className="button ghost small" onClick={() => openUrl(d.log_url!).catch(console.error)}>
+              <button className="button ghost small" aria-label={`${d.environment} deployment log`} onClick={() => openUrl(d.log_url!).catch(console.error)}>
                 Log
               </button>
             )}
@@ -561,6 +578,7 @@ function CodeLines({ lines }: { lines: DiffLine[] }) {
               <span className="pull-diff-sign" aria-hidden>
                 {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
               </span>
+              {(l.kind === "add" || l.kind === "del") && <span className="sr-only">{l.kind === "add" ? "added: " : "removed: "}</span>}
               {l.text}
             </td>
           </tr>
@@ -583,7 +601,7 @@ function Checks({ view }: { view: View }) {
           <span className="pull-view-check-name">{c.name}</span>
           <span className="pull-view-dim">{c.state === "inactive" ? "skipped" : c.state}</span>
           {c.url && (
-            <button className="button ghost small" onClick={() => openUrl(c.url!).catch(console.error)}>
+            <button className="button ghost small" aria-label={`${c.name} details`} onClick={() => openUrl(c.url!).catch(console.error)}>
               Details
             </button>
           )}

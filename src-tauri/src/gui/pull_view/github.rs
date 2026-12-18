@@ -40,6 +40,11 @@ pub fn parse_url(url: &str) -> Option<(String, String, u64)> {
 fn gh(args: &[&str]) -> Result<Value, String> {
     let out = run_tool_sync(&TOOL_GH, args)?;
     if !out.status.success() {
+        // GraphQL errors on some fields (a token that cannot read deployments)
+        // fail the command but still answer the rest; `parse` names them.
+        if let Some(v) = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|v| v.pointer("/data").is_some_and(|d| !d.is_null())) {
+            return Ok(v);
+        }
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().next().unwrap_or("gh failed").chars().take(300).collect());
     }
@@ -246,7 +251,10 @@ fn origin(v: &Value, automated: &[String]) -> Origin {
 /// Pictures GitHub hosts: uploads and its image proxy. Anything else would
 /// load from its author's server.
 fn hosted(src: &str) -> bool {
-    src.strip_prefix("https://").and_then(|r| r.split('/').next()).is_some_and(|host| host.ends_with(".githubusercontent.com"))
+    // The host ends where a browser ends it; one with a user part is not GitHub's.
+    let Some(rest) = src.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    !host.contains('@') && host.to_ascii_lowercase().ends_with(".githubusercontent.com")
 }
 
 /// Build the view from the GraphQL answer.
@@ -262,7 +270,10 @@ pub fn parse(url: &str, repo: &str, number: u64, data: &Value, automated: &[Stri
         _ => PullState::Open,
     };
     let live = matches!(state, PullState::Open | PullState::Draft);
-    let mut truncated = Vec::new();
+    let mut truncated: Vec<String> = nodes(data, "/errors")
+        .iter()
+        .map(|e| format!("nothing GitHub refused to send ({})", s(e, "/message").chars().take(200).collect::<String>()))
+        .collect();
     let mut over = |what: &str, total: u64, page: u64| {
         if total > page {
             truncated.push(format!("only the first {page} of {total} {what}"));
@@ -562,5 +573,27 @@ mod tests {
         let data = serde_json::json!({"data": {"repository": {"pullRequest": null}}, "errors": [{"message": "Could not resolve to a PullRequest with the number of 9."}]});
         let err = parse("u", "acme/web", 9, &data, &[]).unwrap_err();
         assert!(err.contains("Could not resolve"), "{err}");
+    }
+
+    #[test]
+    fn shows_the_rest_when_github_refuses_part_of_it() {
+        let mut data = fixture("github-graphql.json");
+        data["errors"] = serde_json::json!([{"message": "Resource not accessible by integration"}]);
+        let view = parse("u", "acme/web", 7, &data, &[]).unwrap();
+        assert!(view.truncated[0].contains("Resource not accessible"), "{:?}", view.truncated);
+    }
+
+    #[test]
+    fn takes_pictures_only_from_github_hosts() {
+        assert!(hosted("https://private-user-images.githubusercontent.com/1/a.png?jwt=x"));
+        for src in [
+            "https://tracker.example?x.githubusercontent.com/p.png",
+            "https://tracker.example#x.githubusercontent.com/p.png",
+            "https://tracker.example\\x.githubusercontent.com/p.png",
+            "https://me@x.githubusercontent.com/p.png",
+            "http://x.githubusercontent.com/p.png",
+        ] {
+            assert!(!hosted(src), "{src}");
+        }
     }
 }

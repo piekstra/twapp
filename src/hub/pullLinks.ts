@@ -8,6 +8,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
  */
 export function pullUrl(url: string): string | null {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/.exec(url.trim());
+  // "." and ".." are paths, not names.
+  if (m && [m[1], m[2]].some((n) => n === "." || n === "..")) return null;
   return m ? `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` : null;
 }
 

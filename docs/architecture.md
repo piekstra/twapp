@@ -1520,12 +1520,16 @@ as a gallery, and the latest comments and reviews.
 
 It reads the pull request when it opens, with `hub_pull_view`, and keeps
 nothing: `gui/pull_view/` builds one provider-neutral `PullView` and each
-forge has an adapter that fills it. GitHub's (`github.rs`) runs one GraphQL
-query (`github.graphql`) through `gh api`. Lists past the query's page
+forge has an adapter that fills it. GitHub's (`github.rs`) reads the pull
+request with one GraphQL query (`github.graphql`) through `gh api`; a merged
+one takes a second query for its environments' deployments (below). When
+GitHub refuses part of a query (a token that cannot read deployments), the
+rest shows and `truncated` names what it refused. Lists past the query's page
 (comments, reviews, threads, thread comments, checks, commits) are named in
-`truncated`, and the view says so. A review with no text of its own is left
-out of the timeline, since its thread comments are in the threads, and so is
-the viewer's own review still being written.
+`truncated`, and the view says so. A comment-only review with no text of
+its own is left out of the timeline, since its thread comments are in the
+threads, and so is the viewer's own review still being written; approvals and
+requested changes stay, with or without text.
 
 Comments, reviews and threads that automation wrote fold in the conversation,
 each unbroken run of them into one line, and the overview's latest activity
