@@ -56,23 +56,6 @@ interface Props {
   onRunsOpen: (open: boolean) => void;
 }
 
-const YAK_NOUNS: Record<string, [string, string]> = {
-  shaving: ["shaving", "shaving"],
-  shaved: ["shaved", "shaved"],
-  set_aside: ["set aside", "set aside"],
-};
-
-/** "1 decision · 2 follow-ups", in the order of `nouns`. */
-function countParts(kinds: string[], nouns: Record<string, [string, string]>) {
-  return Object.entries(nouns)
-    .map(([kind, [one, many]]) => {
-      const n = kinds.filter((k) => k === kind).length;
-      return n ? `${n} ${n === 1 ? one : many}` : null;
-    })
-    .filter(Boolean)
-    .join(" · ");
-}
-
 /** A note's first line without its markdown, for a one-line preview. */
 function plainLine(text: string) {
   return text.split("\n")[0].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>~]/g, "").trim();
@@ -711,13 +694,14 @@ export default function SessionPanel({
             <Chevron open={false} />
           </button>
         )}
-        {yaks.length > 0 && (
-          <button className="panel-row" onClick={() => openDetails("yaks")} title="Tangents the session took away from its main effort">
+        {/* Finished and set-aside tangents stay in the details dialog's Yaks tab. */}
+        {shaving && (
+          <button className="panel-row" onClick={() => openDetails("yaks")} title="The tangent the session is on now; the dialog lists every tangent">
             <span className="panel-row-label">Yaks</span>
             <span className="panel-row-value">
               <span className="count">{yaks.length}</span>
-              {shaving && <span className="yak-chip yak-shaving">shaving</span>}
-              <span className="panel-row-text">{shaving ? shaving.title : countParts(yaks.map((y) => y.status), YAK_NOUNS)}</span>
+              <span className="yak-chip yak-shaving">shaving</span>
+              <span className="panel-row-text">{shaving.title}</span>
             </span>
             <Chevron open={false} />
           </button>
