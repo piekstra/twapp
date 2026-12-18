@@ -680,8 +680,9 @@ in `config.yaml` sets at least one route.
   without its state while `state.json` does not parse. A session whose
   patterns match more than one route, such as a directory holding
   checkouts of two clients' repositories, posts to the first in
-  `config.yaml`. The others are listed in `also`, which the panel shows as a
-  `+N` badge and `twapp slack route` and `twapp status` print, and the first
+  `config.yaml`. The others are listed in `also`, which `twapp slack route` and
+  `twapp status` print and the panel shows as a `+N` badge while the route
+  is failing or stopped, and the first
   pass to see it logs it to `slack.log`. Put the narrower route first.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
