@@ -3042,6 +3042,11 @@ kbd {
   color: var(--danger);
 }
 
+/* Light theme's danger red is under 4.5:1 on the hover background; a darker shade keeps it readable. */
+html:not(.dark) .menu-item.danger {
+  color: color-mix(in srgb, var(--danger) 80%, black);
+}
+
 .context-menu {
   position: fixed;
   z-index: 50;
