@@ -1163,14 +1163,6 @@ kbd {
   line-height: 1.45;
 }
 
-.summary-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  margin: 2px -6px -4px;
-}
-
 .section-chevron {
   color: var(--text-3);
   transition: transform 120ms ease;
@@ -3044,6 +3036,10 @@ kbd {
 .lane-dot-parked {
   background: var(--text-3);
   border-radius: 2px;
+}
+
+.menu-item.danger {
+  color: var(--danger);
 }
 
 .context-menu {
@@ -5402,10 +5398,6 @@ kbd {
 .panel-lane .lane-dot {
   width: 6px;
   height: 6px;
-}
-
-.summary-actions .button {
-  padding: 0 8px;
 }
 
 /* --- Board ---------------------------------------------------------------- */

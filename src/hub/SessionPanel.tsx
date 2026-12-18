@@ -8,6 +8,7 @@ import { copyText, LANES, STATE_LABELS, hubApi, sinceLabel, type Lane, type Sess
 import { blockedLabel } from "./SessionRail";
 import SessionDetails, { pullStates, useNotes, useTicket, type DetailTab } from "./SessionDetails";
 import Linkify from "./Linkify";
+import PanelMenu from "./PanelMenu";
 import { PLAIN_INPUT } from "../utils/plainInput";
 import { forYou, forYouCount, forYouParts } from "./forYou";
 import { keptOpenBy } from "./quickTask";
@@ -397,6 +398,14 @@ export default function SessionPanel({
             )}
           </div>
         </div>
+        <PanelMenu
+          items={[
+            { label: "Restart", title: "Restart the harness", onSelect: onRestart },
+            { label: "Fork", kbd: "⌘⇧N", onSelect: onFork },
+            ...(history.length > 0 ? [{ label: "History", title: "Starts, restarts and forks of this session", onSelect: () => setHistoryOpen(true) }] : []),
+            { label: "Close", title: "Stop and remove from the window", danger: true, separated: true, onSelect: onCloseSession },
+          ]}
+        />
         <button className="icon-button" onClick={() => setSettingsOpen(true)} title="Session settings">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
             <circle cx="8" cy="8" r="2" />
@@ -586,15 +595,6 @@ export default function SessionPanel({
         )}
           </>
         )}
-        <div className="summary-actions">
-          <button className="button ghost" onClick={onRestart} title="Restart the harness">Restart</button>
-          <button className="button ghost" onClick={onFork} title="Fork (⌘⇧N)">Fork</button>
-          {history.length > 0 && (
-            <button className="button ghost" onClick={() => setHistoryOpen(true)}>History</button>
-          )}
-          <span className="spacer" />
-          <button className="button ghost danger" onClick={onCloseSession} title="Stop and remove from the window">Close</button>
-        </div>
         {session.quick_task && (
           <div className={`quick-state${session.quick_task.done ? " done" : ""}`} ref={quickStateRef} tabIndex={-1}>
             <div className="quick-state-head">
