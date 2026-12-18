@@ -78,7 +78,38 @@ pub struct Restart {
     /// The user closed the window's note about it.
     #[serde(default)]
     pub dismissed: bool,
+    /// Why the next agent is not started yet, while the Mac is short of memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Hold>,
     pub sessions: Vec<Stopped>,
+}
+
+/// Waking held back while the Mac is short of memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub reason: HoldReason,
+    /// The share of memory macOS counted as available, in percent.
+    pub free_percent: u32,
+    /// The share the next agent waits for (`restart.min_free_memory`).
+    pub min_free_percent: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldReason {
+    /// macOS reports memory pressure above normal.
+    Pressure,
+    /// Less than `min_free_percent` of memory is available.
+    LowMemory,
+}
+
+impl Hold {
+    pub fn text(&self) -> String {
+        match self.reason {
+            HoldReason::Pressure => "waiting while macOS reports memory pressure".to_string(),
+            HoldReason::LowMemory => format!("waiting for memory: {}% available, the next starts at {}%", self.free_percent, self.min_free_percent),
+        }
+    }
 }
 
 impl Restart {
@@ -281,6 +312,7 @@ impl Record {
             booted_at: boot.at.clone().filter(|_| rebooted),
             started: false,
             dismissed: false,
+            held: None,
             sessions,
         });
         true
@@ -353,6 +385,7 @@ struct ReportRestart {
     booted_at: Option<String>,
     started: bool,
     settled: bool,
+    held: Option<Hold>,
     sessions: Vec<ReportSession>,
 }
 
@@ -374,6 +407,7 @@ impl From<&Restart> for ReportRestart {
             booted_at: r.booted_at.clone(),
             started: r.started,
             settled: r.settled(),
+            held: r.held,
             sessions: r
                 .sessions
                 .iter()
@@ -428,6 +462,9 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
         return Ok(0);
     };
     println!("{}; {} sessions had a running agent:", restart.cause(), restart.sessions.len());
+    if let Some(hold) = restart.held.filter(|_| !restart.settled()) {
+        println!("  Not starting the next one yet: {}.", hold.text());
+    }
     for s in &restart.sessions {
         let state = match (s.outcome, &s.error) {
             (Outcome::Failed, Some(e)) => format!("failed: {}", e),

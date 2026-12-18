@@ -240,6 +240,29 @@ fn wake_after_restart_in(content: &str) -> Result<WakeAfterRestart, String> {
     }
 }
 
+/// The share of memory, in percent, macOS must count as available before
+/// the window wakes the next session a restart stopped.
+pub const DEFAULT_MIN_FREE_MEMORY: u32 = 25;
+
+/// `restart.min_free_memory` from `config.yaml`: a percentage from 0 to 100.
+/// No setting is the default; one that cannot be read is too, logged once.
+pub fn get_min_free_memory() -> u32 {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let Ok(content) = std::fs::read_to_string(config_file()) else { return DEFAULT_MIN_FREE_MEMORY };
+    min_free_memory_in(&content).unwrap_or_else(|e| {
+        WARNED.call_once(|| log::warn!("restart.min_free_memory in config.yaml: {}; using {}", e, DEFAULT_MIN_FREE_MEMORY));
+        DEFAULT_MIN_FREE_MEMORY
+    })
+}
+
+fn min_free_memory_in(content: &str) -> Result<u32, String> {
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(content).map_err(|e| e.to_string())?;
+    match yaml.get("restart").and_then(|r| r.get("min_free_memory")) {
+        None | Some(serde_yaml::Value::Null) => Ok(DEFAULT_MIN_FREE_MEMORY),
+        Some(v) => v.as_u64().filter(|n| *n <= 100).map(|n| n as u32).ok_or_else(|| format!("{:?} is not a whole percentage from 0 to 100", v)),
+    }
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -669,6 +692,22 @@ mod agent_provider_tests {
             ("restart: [", None),
         ] {
             assert_eq!(wake_after_restart_in(yaml).ok(), expected, "{}", yaml);
+        }
+    }
+
+    #[test]
+    fn the_memory_a_wake_waits_for_is_a_percentage() {
+        for (yaml, expected) in [
+            ("restart:\n  min_free_memory: 40", Some(40)),
+            ("restart:\n  min_free_memory: 0", Some(0)),
+            ("restart:\n  wake_sessions: auto", Some(DEFAULT_MIN_FREE_MEMORY)),
+            ("", Some(DEFAULT_MIN_FREE_MEMORY)),
+            ("restart:\n  min_free_memory: 101", None),
+            ("restart:\n  min_free_memory: 25%", None),
+            ("restart:\n  min_free_memory: 0.25", None),
+            ("restart: [", None),
+        ] {
+            assert_eq!(min_free_memory_in(yaml).ok(), expected, "{}", yaml);
         }
     }
 

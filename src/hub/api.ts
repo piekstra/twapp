@@ -408,6 +408,8 @@ export interface RestartReport {
   started: boolean;
   /** None of them is waiting or starting. */
   settled: boolean;
+  /** Why the next one is not started yet, while the Mac is short of memory. */
+  held?: string | null;
   sessions: { key: string; name: string; outcome: "waiting" | "starting" | "woken" | "told" | "failed"; error: string | null }[];
 }
 
