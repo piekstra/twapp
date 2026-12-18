@@ -45,3 +45,10 @@ describe("standing", () => {
     expect(standing({ ...view, state: "merged", conflicts: true, review: "changes_requested" }).map((s) => s.text)).not.toContain("Conflicts with main");
   });
 });
+
+describe("withoutPictures and hidden comments", () => {
+  it("leaves no comment opener behind, nested or unclosed", () => {
+    expect(withoutPictures("a <!<!-- x -->-- y --> b")).toBe("a  b");
+    expect(withoutPictures("a\n<!-- never closed\nb")).toBe("a");
+  });
+});

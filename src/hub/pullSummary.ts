@@ -6,8 +6,14 @@ import type { PullView } from "./api";
  * comments and empty runs of lines dropped.
  */
 export function withoutPictures(markdown: string): string {
-  return markdown
-    .replace(/<!--[\s\S]*?-->/g, "")
+  // Until none is left, since taking one out can join the pieces of another;
+  // an unclosed one hides the rest, as it does on the forge.
+  let text = markdown;
+  for (let before = ""; before !== text; ) {
+    before = text;
+    text = text.replace(/<!--[\s\S]*?(-->|$)/g, "");
+  }
+  return text
     .replace(/<picture\b[\s\S]*?<\/picture>/gi, "")
     .replace(/<img\b[^>]*>/gi, "")
     // A linked image, then a bare one.

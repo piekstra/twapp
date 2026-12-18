@@ -137,7 +137,7 @@ try {
     await card.getByText('Open on GitHub').click();
     assert.equal(await dialog.count(), 0, 'other links leave the view closed');
     assert.deepEqual(await page.evaluate(() => window.__opened), ['https://example.com/notes', view.url]);
-    assert.deepEqual(outside.filter((u) => !u.includes('api.github.com')), [], 'nothing loads from outside the forge');
+    assert.deepEqual(outside.filter((u) => new URL(u).hostname !== 'api.github.com'), [], 'nothing loads from outside the forge');
     results.push({ tag });
     await page.close();
   }
