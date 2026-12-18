@@ -864,3 +864,21 @@ mod relays_tests {
         assert!(parse_relays(&serde_yaml::from_str("theme: dark\n").unwrap()).is_empty());
     }
 }
+
+/// Appearance options scoped to twapp's agent terminals.
+#[derive(Default, Clone, Copy)]
+pub struct TerminalOptions {
+    pub native_footer: bool,
+    pub codex_inline: bool,
+}
+
+pub fn terminal_options() -> TerminalOptions {
+    let yaml = std::fs::read_to_string(config_file())
+        .ok()
+        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+        .unwrap_or_default();
+    TerminalOptions {
+        native_footer: yaml["native_footer"].as_bool().unwrap_or(false),
+        codex_inline: yaml["codex_inline"].as_bool().unwrap_or(false),
+    }
+}

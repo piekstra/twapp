@@ -989,3 +989,55 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// An on-demand view of the selected conversation. Keep only dialogue in
+/// memory, with an explicit gap if old turns fall outside the IPC budget.
+#[derive(serde::Serialize)]
+pub struct Transcript {
+    messages: std::collections::VecDeque<(String, String)>,
+    omitted: bool,
+}
+
+pub fn transcript(dir: &Path, provider: AgentProvider, id: &str) -> Result<Transcript, String> {
+    let data = super::session::read_session(dir)?;
+    if data.last_provider() != provider || data.native_session_id(provider) != Some(id) {
+        return Err("Conversation changed. Reopen the transcript.".into());
+    }
+    let path = source_transcript_with_ancestry(&data, dir, provider, &TranscriptRoots::from_home(), false)
+        .ok_or("No saved conversation found for this session.")?;
+    read_dialogue(&path, provider)
+}
+
+fn read_dialogue(path: &Path, provider: AgentProvider) -> Result<Transcript, String> {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut transcript = Transcript { messages: Default::default(), omitted: false };
+    let mut bytes = 0;
+    visit_dialogue(path, provider, |role, _, text| {
+        let mut start = text.len().saturating_sub(LIMIT);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        transcript.omitted |= start > 0;
+        bytes += text.len() - start;
+        transcript.messages.push_back((role.to_owned(), text[start..].to_owned()));
+        while bytes > LIMIT || transcript.messages.len() > 2000 {
+            if let Some((_, old)) = transcript.messages.pop_front() {
+                bytes -= old.len();
+                transcript.omitted = true;
+            }
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?;
+    Ok(transcript)
+}
+
+#[test]
+fn transcript_excludes_tool_records_and_deduplicates_codex_echoes() {
+    for provider in [AgentProvider::Claude, AgentProvider::Codex] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/migration/{provider}.jsonl"));
+        let view = read_dialogue(&path, provider).unwrap();
+        assert!(!view.omitted);
+        assert!(view.messages.iter().any(|(role, _)| role == "assistant"));
+        assert!(view.messages.iter().all(|(_, text)| !text.contains("git status --short")));
+    }
+}

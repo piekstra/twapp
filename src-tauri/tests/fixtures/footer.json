@@ -1,0 +1,5 @@
+{
+  "model": {"display_name": "Example"},
+  "rate_limits": {"seven_day": {"used_percentage": 25, "resets_at": 10}},
+  "context_window": {"remaining_percentage": 0}
+}

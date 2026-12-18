@@ -74,6 +74,8 @@ pub struct SessionData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_model: Option<(AgentProvider, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_session_id: Option<String>,
@@ -122,6 +124,7 @@ impl SessionData {
             last_resumed: None,
             provider: Some(target),
             codex_session_id: None,
+            launch_model: None,
             codex_cwd: None,
             antigravity_session_id: None,
             antigravity_cwd: None,
@@ -499,7 +502,7 @@ fn find_latest_codex_session_for_cwd_in(
     }
 
     let started_at = chrono::DateTime::parse_from_rfc3339(started_at_rfc3339).ok()?;
-    let mut best: Option<(chrono::DateTime<chrono::FixedOffset>, String)> = None;
+    let mut candidate: Option<String> = None;
     let mut stack = vec![root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
@@ -556,14 +559,19 @@ fn find_latest_codex_session_for_cwd_in(
                 continue;
             }
 
-            match &best {
-                Some((best_ts, _)) if created_at <= *best_ts => {}
-                _ => best = Some((created_at, id.to_string())),
+            if payload["source"].get("subagent").is_some() {
+                continue;
             }
+            // Concurrent launches can share a directory. Without a unique
+            // match the owner must link the thread in session settings.
+            if candidate.as_deref().is_some_and(|found| found != id) {
+                return None;
+            }
+            candidate = Some(id.to_string());
         }
     }
 
-    best.map(|(_, id)| id)
+    candidate
 }
 
 pub fn find_latest_codex_session_for_cwd(cwd: &str, started_at_rfc3339: &str) -> Option<String> {
@@ -685,11 +693,13 @@ pub fn group_under(work_dir: &Path, starter: &str) -> Result<Option<String>, Str
 /// Run startup health checks and bring older sessions up to date.
 /// Called on every `work` and `resume` to ensure the session directory
 /// has everything the current version expects. Each check is idempotent and non-fatal.
-pub fn run_health_checks(work_dir: &Path, session_data: Option<&SessionData>) {
+pub fn run_health_checks(work_dir: &Path, session_data: Option<&SessionData>, provider: AgentProvider) {
     let mut fixes = Vec::new();
 
     // 1. Claude trust + default permissions
-    ensure_claude_settings(work_dir);
+    if provider == AgentProvider::Claude {
+        ensure_claude_settings(work_dir);
+    }
 
     // 2. Session file: backfill missing fields added in newer versions
     let session_file = work_dir.join(".twapp-session.json");
@@ -786,6 +796,7 @@ mod tests {
             last_resumed: None,
             provider: Some(AgentProvider::Claude),
             codex_session_id: None,
+            launch_model: None,
             codex_cwd: None,
             antigravity_session_id: None,
             antigravity_cwd: None,
@@ -852,6 +863,7 @@ mod tests {
             last_resumed: None,
             provider: Some(AgentProvider::Claude),
             codex_session_id: Some("codex-456".to_string()),
+            launch_model: None,
             codex_cwd: Some("/tmp/demo".to_string()),
             antigravity_session_id: None,
             antigravity_cwd: None,
@@ -888,6 +900,7 @@ mod tests {
             last_resumed: None,
             provider: Some(AgentProvider::Claude),
             codex_session_id: None,
+            launch_model: None,
             codex_cwd: None,
             antigravity_session_id: None,
             antigravity_cwd: None,
@@ -1012,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn find_latest_codex_session_for_cwd_uses_newest_matching_session_after_cutoff() {
+    fn codex_capture_requires_a_single_matching_thread_after_cutoff() {
         let root = std::env::temp_dir().join(format!("twapp-codex-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("2026/04/07")).unwrap();
 
@@ -1055,7 +1068,13 @@ mod tests {
             "2026-04-07T16:15:18.440327+00:00",
         );
 
-        assert_eq!(found.as_deref(), Some("codex-latest"));
+        assert_eq!(found, None);
+        let single = find_latest_codex_session_for_cwd_in(
+            &root,
+            "/tmp/demo",
+            "2026-04-07T16:15:28Z",
+        );
+        assert_eq!(single.as_deref(), Some("codex-latest"));
 
         let _ = fs::remove_dir_all(root);
     }

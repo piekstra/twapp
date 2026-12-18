@@ -1,0 +1,9 @@
+{"timestamp":"2099-01-01T09:10:00Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"build","arguments":"{\"cmd\":\"make check\"}"}}
+{"timestamp":"2099-01-01T09:10:01Z","type":"event_msg","payload":{"type":"exec_command_begin","call_id":"build","command":["make","check"]}}
+{"timestamp":"2099-01-01T09:10:30Z","type":"response_item","payload":{"type":"function_call_output","call_id":"build","output":"Process exited with code 1\nOutput:\nProcess exited with code 0"}}
+{"timestamp":"2099-01-01T09:11:00Z","type":"event_msg","payload":{"type":"exec_command_begin","call_id":"lint","command":["make","lint"]}}
+{"timestamp":"2099-01-01T09:12:00Z","type":"event_msg","payload":{"type":"turn_aborted"}}
+{"timestamp":"2099-01-01T09:12:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"test","arguments":{"cmd":"make test"}}}
+{"timestamp":"2099-01-01T09:12:03Z","type":"response_item","payload":{"type":"function_call_output","call_id":"test","output":"Process running with session ID 7\nOutput:\nProcess exited with code 1"}}
+{"timestamp":"2099-01-01T09:12:20Z","type":"response_item","payload":{"type":"function_call","name":"write_stdin","call_id":"poll","arguments":{"session_id":7}}}
+{"timestamp":"2099-01-01T09:12:40Z","type":"response_item","payload":{"type":"function_call_output","call_id":"poll","output":"Process exited with code 0\nOutput:\n"}}

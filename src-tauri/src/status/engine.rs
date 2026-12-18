@@ -577,9 +577,6 @@ impl StatusTracker {
                 }
             }
             AgentProvider::Codex => {
-                // TODO(https://github.com/piekstra/twapp/issues/233): list the
-                // commands Codex runs; its rollout records one only once it
-                // completes, so Codex sessions have no runs yet.
                 if let Some(id) = probe.provider_session_id.clone() {
                     if let Some((path, tail)) = self.codex_tail(&ctx.roots, &id) {
                         if self.notify.is_some() {
@@ -590,6 +587,11 @@ impl StatusTracker {
                                 Some(_) => {}
                             }
                         }
+                        self.runs.read(&path);
+                        shell_runs = self.runs.shown(&Liveness {
+                            harness_alive: harness_pid.is_some() || ctx.procs.is_empty(),
+                            ..Default::default()
+                        }, ctx.now);
                         s.rollout_in_turn = Some(tail.in_turn);
                         s.rollout_aborted = tail.aborted;
                         s.rollout_error = tail.error.clone();

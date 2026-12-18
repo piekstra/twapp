@@ -234,13 +234,16 @@ fn open_with(args: &[String], background: bool) -> Result<(), String> {
     } else {
         HubRequest::OpenArgv(args.to_vec())
     };
-    if request(&req).is_err() {
-        // No window is answering: start one, wait for its socket, then hand it
-        // the session the same way, so a window that was already starting
-        // does not drop the arguments.
-        start_window(background)?;
-    }
-    let reply = request(&req)?;
+    let reply = match exchange(&req, WAIT) {
+        Ok(reply) => reply,
+        Err(NoReply::NotRunning) => {
+            // Only a failed connection is safe to retry. A slow window may
+            // have accepted the first request already.
+            start_window(background)?;
+            request(&req)?
+        }
+        Err(error) => return Err(read_error(error)),
+    };
     if reply.ok {
         Ok(())
     } else {

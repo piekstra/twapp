@@ -441,6 +441,7 @@ mod tests {
             last_resumed: None,
             provider: Some(AgentProvider::Antigravity),
             codex_session_id: None,
+            launch_model: None,
             codex_cwd: None,
             antigravity_session_id: Some("conversation-123".to_string()),
             antigravity_cwd: None,

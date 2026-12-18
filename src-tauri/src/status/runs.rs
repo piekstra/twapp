@@ -1,4 +1,4 @@
-//! The commands a Claude session's agent runs with its Bash tool and the
+//! Shell calls recorded in Codex rollouts, Claude Bash calls and the
 //! monitors it starts: what the window's Running section and status pill show.
 //!
 //! A foreground call runs until its tool result arrives. A background call's
@@ -134,6 +134,9 @@ pub struct RunsReader {
     file: Option<(PathBuf, u64)>,
     end: u64,
     runs: Vec<Run>,
+    // A yielded exec_command can finish in a later write_stdin result.
+    codex_sessions: HashMap<u64, String>,
+    codex_polls: HashMap<String, String>,
     /// Running background shells first seen with no process writing their
     /// output, and when.
     unwritten: HashMap<String, SystemTime>,
@@ -203,7 +206,7 @@ impl RunsReader {
         // Most lines are none of these; they are passed over unparsed. A
         // writer may escape `<` in JSON, so the notification's name is
         // matched without its brackets.
-        if !["\"tool_use\"", "\"tool_result\"", "task-notification", "[Request interrupted"]
+        if !["\"function_call\"", "\"function_call_output\"", "\"local_shell_call\"", "exec_command_", "task_complete", "turn_aborted", "task_started", "\"tool_use\"", "\"tool_result\"", "task-notification", "[Request interrupted"]
             .iter()
             .any(|m| text.contains(m))
         {
@@ -215,6 +218,7 @@ impl RunsReader {
         }
         let at = v["timestamp"].as_str().unwrap_or_default();
         match v["type"].as_str() {
+            Some("response_item" | "event_msg") => self.codex(&v["payload"], at),
             Some("assistant") => {
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_use" {
@@ -248,6 +252,78 @@ impl RunsReader {
         }
     }
 
+    fn codex(&mut self, item: &Value, at: &str) {
+        use crate::cli::pulls::command_text;
+        let kind = item["type"].as_str().unwrap_or_default();
+        if matches!(kind, "task_complete" | "turn_aborted" | "task_started") {
+            self.codex_sessions.clear();
+            self.codex_polls.clear();
+            // A missing result cannot be treated as a successful exit.
+            for run in self.runs.iter_mut().filter(|r| r.running()) {
+                run.end(RunState::Stopped, None, at);
+            }
+            return;
+        }
+        let Some(id) = item["call_id"].as_str() else { return };
+        let command = match kind {
+            "function_call" => {
+                let parsed = item["arguments"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+                let args = parsed.as_ref().unwrap_or(&item["arguments"]);
+                match item["name"].as_str() {
+                    Some("exec_command" | "shell" | "shell_command") => command_text(args),
+                    Some("write_stdin") => {
+                        if let Some(run) = args["session_id"].as_u64().and_then(|n| self.codex_sessions.get(&n)) {
+                            self.codex_polls.insert(id.to_owned(), run.clone());
+                        }
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+            "local_shell_call" => command_text(&item["action"]),
+            "exec_command_begin" => command_text(item),
+            "exec_command_end" | "function_call_output" => {
+                let poll = self.codex_polls.remove(id);
+                let id = poll.as_deref().unwrap_or(id);
+                let Some(run) = self.runs.iter_mut().find(|r| r.id == id) else { return };
+                // Only inspect the envelope, never a command's own stdout.
+                let output = item["output"].as_str().unwrap_or_default();
+                let header = output.lines().take_while(|line| !line.starts_with("Output:"));
+                let mut code = item["exit_code"].as_i64().and_then(|v| i32::try_from(v).ok());
+                for line in header {
+                    if let Some(n) = line.strip_prefix("Process running with session ID ")
+                        .and_then(|n| n.trim().parse::<u64>().ok()) {
+                        self.codex_sessions.insert(n, id.to_owned());
+                        return;
+                    }
+                    if let Some(n) = line.strip_prefix("Process exited with code ") {
+                        code = code.or_else(|| n.trim().parse().ok());
+                        break;
+                    }
+                }
+                self.codex_sessions.retain(|_, owner| owner != id);
+                // No reported outcome is not evidence of a stop or success.
+                if code.is_none() && run.running() {
+                    self.runs.retain(|r| r.id != id);
+                    return;
+                }
+                if run.running() || (run.exit_code.is_none() && code.is_some()) {
+                    let state = match code {
+                        Some(0) => RunState::Done,
+                        Some(_) => RunState::Failed,
+                        None => RunState::Stopped,
+                    };
+                    run.end(state, code, at);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if !command.is_empty() {
+            self.start(id, RunKind::Shell, &command, None, false, at);
+        }
+    }
+
     fn call(&mut self, block: &Value, at: &str) {
         let kind = match block["name"].as_str() {
             Some("Bash") => RunKind::Shell,
@@ -255,20 +331,25 @@ impl RunsReader {
             _ => return,
         };
         let Some(id) = block["id"].as_str() else { return };
-        if self.runs.iter().any(|r| r.id == id) {
-            return;
-        }
         let input = &block["input"];
         // A monitor may poll a condition (`until`) instead of following a
         // command's output.
         let command = input["command"].as_str().or_else(|| input["until"].as_str()).unwrap_or_default();
+        self.start(id, kind, command, text_field(&input["description"]),
+            kind == RunKind::Monitor || input["run_in_background"] == true, at);
+    }
+
+    fn start(&mut self, id: &str, kind: RunKind, command: &str, description: Option<String>, background: bool, at: &str) {
+        if self.runs.iter().any(|r| r.id == id) {
+            return;
+        }
         self.runs.push(Run {
             id: id.to_string(),
             task_id: None,
             kind,
-            description: text_field(&input["description"]),
+            description,
             command: clip(command, COMMAND_CHARS),
-            background: kind == RunKind::Monitor || input["run_in_background"] == true,
+            background,
             started_at: at.to_string(),
             ended_at: None,
             state: RunState::Running,
@@ -610,6 +691,27 @@ mod tests {
 
     fn alive() -> Liveness {
         Liveness { harness_alive: true, harness_started_ms: None, writing: None }
+    }
+
+    #[test]
+    fn codex_calls_are_matched_once_and_interruption_clears_pending_commands() {
+        let fixture = include_str!("../../tests/fixtures/status/codex-commands.jsonl");
+        let mut lines = fixture.split_inclusive('\n');
+        let transcript = Transcript::new(lines.next().unwrap());
+        let mut reader = RunsReader::default();
+        reader.read(&transcript.0);
+        let first = reader.shown(&alive(), fixture_now());
+        assert_eq!(first[0].command, "make check");
+        assert_eq!(first[0].state, RunState::Running);
+        transcript.append(&lines.collect::<String>());
+        reader.read(&transcript.0);
+        let listed = reader.shown(&alive(), fixture_now());
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].state, RunState::Done);
+        assert_eq!(listed[0].command, "make test");
+        assert_eq!(listed[1].state, RunState::Stopped);
+        assert_eq!(listed[2].state, RunState::Failed);
+        assert_eq!(listed[2].exit_code, Some(1));
     }
 
     fn read_fixture() -> (Transcript, RunsReader) {
