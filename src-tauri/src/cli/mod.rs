@@ -55,8 +55,8 @@ pub enum Commands {
         #[arg(long)]
         run: Option<String>,
         /// Model name passed through to the provider CLI (Claude: `--model`,
-        /// Codex: `-c model='<name>'`, Antigravity: `--model`). twapp does not
-        /// validate the name; the provider CLI rejects unknown models.
+        /// Codex: `-c model='<name>'`, Antigravity: `--model`). Use up to 256
+        /// bytes without control characters. The provider checks availability.
         #[arg(long)]
         model: Option<String>,
         /// Harness to use for this session. When omitted, interactive launches
@@ -1069,7 +1069,7 @@ pub fn format_session_name(key: &str, title: &str) -> String {
 ///
 /// `model`, when set, is pass-through inserted into the spawned provider
 /// invocation (Claude: `--model`, Codex: `-c model=`, Antigravity: `--model`).
-/// twapp does not validate the name.
+/// The provider validates availability. twapp checks terminal safety.
 pub fn create_session_core(
     ticket_id: Option<String>,
     session_name: Option<String>,
@@ -1084,6 +1084,9 @@ pub fn create_session_core(
 ) -> Result<SessionCreationResult, String> {
     if ticket_id.is_none() && session_name.is_none() {
         return Err("Provide a ticket or session name".to_string());
+    }
+    if let Some(name) = model.as_deref() {
+        session::check_model(name)?;
     }
     let brief = new.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
 
@@ -1535,7 +1538,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             &command,
             chrome,
             provider,
-            Some(chrono::Utc::now().to_rfc3339()),
+            session_data.codex_session_id.is_none().then(|| chrono::Utc::now().to_rfc3339()),
             None,
             None,
         )

@@ -305,6 +305,11 @@ impl RunsReader {
                         break;
                     }
                 }
+                // A failed poll (for example, closed stdin) says nothing
+                // about the original process. A subsequent poll can succeed.
+                if code.is_none() && self.codex_sessions.values().any(|owner| owner == id) {
+                    return;
+                }
                 self.codex_sessions.retain(|_, owner| owner != id);
                 // No reported outcome is not evidence of a stop or success.
                 if code.is_none() && run.running() {
@@ -723,7 +728,12 @@ mod tests {
         let first = reader.shown(&alive(), fixture_now());
         assert_eq!(first[0].command, "make check");
         assert_eq!(first[0].state, RunState::Running);
-        transcript.append(&lines.collect::<String>());
+        let rest = lines.collect::<String>();
+        let (before_retry, retry) = rest.split_at(rest.find(r#"{"timestamp":"2099-01-01T09:12:20Z"#).unwrap());
+        transcript.append(before_retry);
+        reader.read(&transcript.0);
+        assert!(reader.shown(&alive(), fixture_now()).iter().any(|r| r.id == "test" && r.running()));
+        transcript.append(retry);
         reader.read(&transcript.0);
         let listed = reader.shown(&alive(), fixture_now());
         assert_eq!(listed.len(), 3);

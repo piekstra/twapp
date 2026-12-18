@@ -150,7 +150,7 @@ In Codex, Page Up on an empty prompt also scrolls a completed reply. In inline m
 
 New Claude and Codex processes in the window request the selected model, weekly allowance left and context left. Claude uses a local command that reads the status data provided by Claude Code. A dash means unavailable or expired. Codex draws its own fields and can omit a missing limit or show full context before measuring it. Check `/status` for available window details. No account lookup is made by twapp.
 
-To keep your own provider footer, set `native_footer: true` at the top level in `~/.config/twapp/config.yaml`. To use the terminal's scrollback for Codex, set `codex_inline: true` there. Each setting applies at the next agent launch, including resume and wake. Neither changes standalone CLI settings. A model specified with `twapp work --model` is reapplied on subsequent launches with that provider. The provider's model picker controls the current process.
+To keep your own provider footer, set `native_footer: true` at the top level in `~/.config/twapp/config.yaml`. To use the terminal's scrollback for Codex, set `codex_inline: true` there. Each setting applies at the next agent launch, including resume and wake. Neither changes standalone CLI settings. A model specified with `twapp work --model` is reapplied on subsequent launches with that provider. Use a name of up to 256 bytes without control characters. The provider's model picker controls the current process.
 
 ### Keyboard
 
@@ -164,7 +164,9 @@ To keep your own provider footer, set `native_footer: true` at the top level in 
 | `⌥⌘↑` / `⌥⌘↓` | Previous or next session |
 | `⌘0` | Overview, or back to the session you were viewing |
 | `⌘N` / `⌘⇧N` | New session / fork the current one |
-| `⌘T` / `⌘W` | New shell tab / close the shell tab |
+| `⌘T` | New shell tab |
+| `⌘⇧F` | Search saved Claude or Codex dialogue |
+| `⌘W` | Close the transcript viewer if open, otherwise close the shell tab |
 | `⌘⇧[` / `⌘⇧]` | Previous or next tab |
 | `⌘\` | Collapse the sidebar to a thin bar, or expand it |
 | `⌘⇧\` | In the split layout, collapse or expand the session list |

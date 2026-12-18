@@ -1305,7 +1305,9 @@ Keyboard:
 | `⌥⌘↑`, `⌥⌘↓` | Previous or next session in the rail. |
 | `⌘0` | Overview. |
 | `⌘N`, `⌘⇧N` | New session, fork the selected session. |
-| `⌘T`, `⌘W` | New shell tab, close the shell tab. `⌘W` never closes the window. |
+| `⌘T` | New shell tab |
+| `⌘⇧F` | Search saved Claude or Codex dialogue |
+| `⌘W` | Close the transcript viewer if open, otherwise close the shell tab |
 | `⌘⇧[`, `⌘⇧]` | Previous or next tab. |
 | `⌘\` | Collapse the sidebar to a thin bar or expand it (`⌘⇧\` for the session list in `split`). |
 | `⌘,` | Settings. |
