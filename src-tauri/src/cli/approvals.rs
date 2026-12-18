@@ -283,7 +283,7 @@ pub enum ApprovalCommands {
         /// Minutes until the request expires, at most 1440
         #[arg(long, visible_alias = "timeout", default_value_t = DEFAULT_MINUTES)]
         expires: u64,
-        /// The session to ask for (default: the one this runs in)
+        /// The session to ask for (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -293,17 +293,16 @@ pub enum ApprovalCommands {
         all: bool,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
 }
 
 /// The session a command runs for: named, or the one whose terminal it runs
-/// in, whatever directory it is in by now.
+/// in, whatever directory it is in by now (`cli::session_dir`).
 fn session_dir(dir: Option<String>) -> PathBuf {
-    dir.or_else(|| std::env::var("TWAPP_SESSION_KEY").ok().filter(|k| !k.is_empty()))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    super::session_dir(dir.as_deref())
 }
 
 pub fn run_command(command: ApprovalCommands) -> i32 {

@@ -175,7 +175,7 @@ pub enum Commands {
         /// Print JSON
         #[arg(long)]
         json: bool,
-        /// The session asking (default: the current directory)
+        /// The session asking (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -201,7 +201,7 @@ pub enum Commands {
         /// The pull request URL, ticket key or repository (owner/repo) it is about
         #[arg(long, required = true)]
         on: Vec<String>,
-        /// The reporting session (default: the current directory)
+        /// The reporting session (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -218,7 +218,7 @@ pub enum Commands {
         /// Update Claude's working directory
         #[arg(long)]
         cwd: Option<String>,
-        /// Target session directory
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -236,6 +236,7 @@ pub enum Commands {
     Yaks {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
         /// Report across every session in the work directory instead
@@ -272,7 +273,7 @@ pub enum Commands {
     #[command(name = "install-skill")]
     InstallSkill,
     /// Rename the current session
-    #[command(after_help = "Examples:\n  twapp rename \"ABC-5678 Better Name\"    Rename session in current directory\n  twapp rename --suggested                Take the name the window suggests")]
+    #[command(after_help = "Examples:\n  twapp rename \"ABC-5678 Better Name\"    Rename this terminal's session\n  twapp rename --suggested                Take the name the window suggests")]
     Rename {
         /// New session name
         #[arg(required_unless_present = "suggested")]
@@ -285,7 +286,7 @@ pub enum Commands {
     #[command(after_help = "Examples:\n  twapp lane                 Show this session's lane\n  twapp lane blocked         Mark it blocked (waiting on someone else)\n  twapp lane priority --dir ~/work/ABC-12")]
     Lane {
         lane: Option<LaneArg>,
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -313,6 +314,7 @@ pub enum Commands {
         /// Take the session out of its effort
         #[arg(long, conflicts_with = "name")]
         clear: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -330,14 +332,14 @@ pub enum Commands {
         /// With --backfill, make the changes it lists
         #[arg(long, conflicts_with = "under")]
         yes: bool,
-        /// With --under: the session to list (default: current directory)
+        /// With --under: the session to list (default: this terminal's session, else the current directory)
         #[arg(long, value_name = "DIR", conflicts_with = "backfill")]
         dir: Option<String>,
     },
     /// List the session in its own lane instead of under the session that
     /// started it
     Ungroup {
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -373,7 +375,7 @@ pub enum Commands {
         /// Clear the done mark, so the session stays
         #[arg(long, conflicts_with = "summary")]
         undo: bool,
-        /// Target session directory (default: current directory)
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -487,7 +489,7 @@ pub enum TicketCommands {
     Link {
         /// Ticket key (e.g. ABC-1234)
         ticket_key: String,
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
         /// Force GitHub issue lookup
@@ -498,7 +500,7 @@ pub enum TicketCommands {
     Create {
         /// Ticket summary
         summary: String,
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
         /// Issue type (default: defaults.jira_issue_type in config.yaml, else Task)
@@ -507,7 +509,7 @@ pub enum TicketCommands {
     },
     /// Re-fetch ticket details from Jira/GitHub
     Refresh {
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -573,6 +575,7 @@ pub enum PrCommands {
     List {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -581,12 +584,14 @@ pub enum PrCommands {
     Add {
         /// The pull request's URL
         url: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Stop showing a pull request; later mentions do not bring it back
     Remove {
         url: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -594,6 +599,7 @@ pub enum PrCommands {
     Marker {
         #[arg(long)]
         trailer: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -605,13 +611,13 @@ pub enum NoteCommands {
     Add {
         /// Note text
         text: String,
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// List all notes
     List {
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -619,7 +625,7 @@ pub enum NoteCommands {
     Remove {
         /// Note ID (or unique prefix)
         note_id: String,
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -651,6 +657,7 @@ pub enum BlockerCommands {
         /// A first note: context the user will want when the answer comes
         #[arg(long)]
         note: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -658,6 +665,7 @@ pub enum BlockerCommands {
     Note {
         id: String,
         text: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -666,6 +674,7 @@ pub enum BlockerCommands {
         id: String,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -676,6 +685,7 @@ pub enum BlockerCommands {
         all: bool,
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -698,12 +708,14 @@ pub enum BlockerCommands {
         /// An external item to watch instead of running a check, `<source>:<id>`
         #[arg(long)]
         watch: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Run check commands now (all open blockers, or one) and record the result
     Check {
         id: Option<String>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -718,6 +730,7 @@ pub enum BlockerCommands {
         /// Stop waiting after this many minutes
         #[arg(long)]
         timeout: Option<u64>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -730,6 +743,7 @@ pub enum BlockerCommands {
         /// Approve the check of every open blocker in the session directory
         #[arg(long, conflicts_with = "id")]
         all: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -739,18 +753,21 @@ pub enum BlockerCommands {
         /// The newest watched change the session was shown (the number `wait` prints); later ones stay unseen
         #[arg(long)]
         through: Option<u64>,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Mark a blocker resolved
     Resolve {
         id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
     /// Delete a blocker
     Remove {
         id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -791,7 +808,7 @@ pub enum PermissionCommands {
     },
     /// Apply default permissions to session directory
     Sync {
-        /// Target directory
+        /// Target directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -2153,11 +2170,7 @@ fn cmd_ticket_link(ticket_key: &str, dir: Option<&str>, github: bool) -> i32 {
         }
     };
 
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(ticket::TICKET_FILE);
     if let Err(e) = ticket::write_linked(&target_dir, &ti) {
@@ -2206,11 +2219,7 @@ fn cmd_ticket_create(summary: &str, dir: Option<&str>, issue_type: &str) -> i32 
         }
     };
 
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(".twapp-ticket.json");
     let previous = ticket::read_linked(&target_dir);
@@ -2226,11 +2235,7 @@ fn cmd_ticket_create(summary: &str, dir: Option<&str>, issue_type: &str) -> i32 
 }
 
 fn cmd_ticket_refresh(dir: Option<&str>) -> i32 {
-    let target_dir = if let Some(d) = dir {
-        std::path::PathBuf::from(d)
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+    let target_dir = session_dir(dir);
 
     let ticket_file = target_dir.join(".twapp-ticket.json");
     if !ticket_file.exists() {
@@ -2279,11 +2284,9 @@ fn cmd_ticket_refresh(dir: Option<&str>) -> i32 {
 }
 
 fn cmd_set_session(session_id: &str, cwd: Option<&str>, dir: Option<&str>) -> i32 {
-    let target_dir = if let Some(d) = dir {
-        let p = std::path::PathBuf::from(d);
+    let target_dir = {
+        let p = session_dir(dir);
         p.canonicalize().unwrap_or(p)
-    } else {
-        std::env::current_dir().unwrap_or_default()
     };
 
     let session_file = target_dir.join(".twapp-session.json");
@@ -2377,15 +2380,42 @@ impl From<LaneArg> for crate::gui::hub::Lane {
     }
 }
 
-pub(crate) fn target_dir(dir: Option<&str>) -> String {
-    let path = dir
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+/// The session a command acts on: `--dir`; else the session whose terminal
+/// runs the command (`TWAPP_SESSION_KEY`, set in every tab twapp starts), so an
+/// agent that moved into a worktree or another checkout still reaches its own
+/// session; else the working directory. Commands that close, stop, wake or
+/// delete a session use `target_dir` instead.
+pub(crate) fn session_dir(dir: Option<&str>) -> std::path::PathBuf {
+    session_dir_from(dir, std::env::current_dir().unwrap_or_default(), std::env::var("TWAPP_SESSION_KEY").ok())
+}
+
+fn session_dir_from(dir: Option<&str>, cwd: std::path::PathBuf, running_in: Option<String>) -> std::path::PathBuf {
+    dir.map(std::path::PathBuf::from)
+        .or_else(|| running_in.filter(|k| !k.is_empty()).map(std::path::PathBuf::from))
+        .unwrap_or(cwd)
+}
+
+/// The session key `session_dir` resolves to, falling back to the running
+/// session. A command that closes, stops, wakes or deletes a session uses
+/// `target_dir`, so a run from a worktree cannot reach the agent's own.
+pub(crate) fn session_target_dir(dir: Option<&str>) -> String {
+    let path = session_dir(dir);
     crate::gui::hub::session_key(&path.to_string_lossy())
 }
 
+/// The session `--dir` or the working directory names, never the running
+/// session by default: for closing, stopping, waking and deleting, where
+/// reaching the agent's own session from a worktree would act on the wrong one.
+pub(crate) fn target_dir(dir: Option<&str>) -> String {
+    crate::gui::hub::session_key(&target_dir_from(dir, std::env::current_dir().unwrap_or_default()).to_string_lossy())
+}
+
+fn target_dir_from(dir: Option<&str>, cwd: std::path::PathBuf) -> std::path::PathBuf {
+    dir.map(std::path::PathBuf::from).unwrap_or(cwd)
+}
+
 fn cmd_lane(lane: Option<LaneArg>, dir: Option<&str>) -> i32 {
-    let key = target_dir(dir);
+    let key = session_target_dir(dir);
     if let Some(lane) = lane {
         return match hub_link::set_lane(&key, lane.into()) {
             Ok(()) => 0,
@@ -2445,7 +2475,7 @@ fn hosted_effort(dir: &std::path::Path) -> Option<String> {
 }
 
 fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
-    let key = target_dir(dir);
+    let key = session_target_dir(dir);
     if name.is_some() || clear {
         return match hub_link::set_effort(&key, name) {
             Ok(()) => 0,
@@ -2474,8 +2504,8 @@ fn cmd_effort(name: Option<String>, clear: bool, dir: Option<&str>) -> i32 {
 }
 
 fn cmd_group_under(under: &str, dir: Option<&str>) -> i32 {
-    let session = target_dir(dir);
-    let starter = target_dir(Some(under));
+    let session = session_target_dir(dir);
+    let starter = session_target_dir(Some(under));
     if starter == session {
         eprintln!("Error: a session cannot be listed under itself.");
         return 1;
@@ -2583,7 +2613,7 @@ fn cmd_group_backfill(write: bool) -> i32 {
 
 fn cmd_ungroup(dir: Option<&str>) -> i32 {
     let kept = "It stays on its own: 'twapp group --backfill' leaves it alone, and 'twapp group --under <dir>' lists it under a session again.";
-    match session::ungroup(std::path::Path::new(&target_dir(dir))) {
+    match session::ungroup(std::path::Path::new(&session_target_dir(dir))) {
         Ok(true) => {
             hub_link::notify_changed();
             println!("Listed on its own; it no longer shows under the session that started it.");
@@ -2817,7 +2847,7 @@ fn cmd_delete(dir: Option<&str>, everything: bool, yes: bool) -> i32 {
 }
 
 fn cmd_rename_suggested() -> i32 {
-    let key = target_dir(None);
+    let key = session_target_dir(None);
     let view = match hub_link::hosted(&key) {
         Ok(view) => view,
         Err(e) => {
@@ -2899,7 +2929,7 @@ fn cmd_install_skill() -> i32 {
 }
 
 fn cmd_rename(new_name: &str) -> i32 {
-    let work_dir = std::env::current_dir().unwrap_or_default();
+    let work_dir = session_dir(None);
     let mut data = match session::read_session(&work_dir) {
         Ok(d) => d,
         Err(e) => {
@@ -3673,5 +3703,59 @@ mod starter_tests {
         assert!(crate::Cli::try_parse_from(["twapp", "group", "--under", "/w", "--yes"]).is_err());
         let cli = crate::Cli::try_parse_from(["twapp", "ungroup", "--dir", "/w"]).unwrap();
         assert!(matches!(cli.command, Some(super::Commands::Ungroup { dir: Some(ref d) }) if d == "/w"));
+    }
+}
+
+#[cfg(test)]
+mod session_dir_tests {
+    use super::{target_dir_from, session_dir_from};
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_command_reaches_the_session_running_it_from_any_directory() {
+        let elsewhere = PathBuf::from("/w/worktree");
+        assert_eq!(session_dir_from(None, elsewhere.clone(), Some("/s/main".into())), PathBuf::from("/s/main"));
+        assert_eq!(session_dir_from(Some("/s/given"), elsewhere.clone(), Some("/s/main".into())), PathBuf::from("/s/given"));
+    }
+
+    #[test]
+    fn outside_a_session_terminal_the_working_directory_is_the_session() {
+        let here = PathBuf::from("/w/here");
+        assert_eq!(session_dir_from(None, here.clone(), None), here);
+        assert_eq!(session_dir_from(None, here.clone(), Some(String::new())), here);
+    }
+
+    #[test]
+    fn closing_and_deleting_take_only_the_named_directory() {
+        let worktree = PathBuf::from("/w/worktree");
+        assert_eq!(target_dir_from(None, worktree.clone()), worktree);
+        assert_eq!(target_dir_from(Some("/s/given"), worktree), PathBuf::from("/s/given"));
+    }
+
+    /// Every `--dir` says which rule its command follows, so a new command
+    /// has to pick one: the commands that close, stop, wake or delete a
+    /// session take only the named directory (`target_dir`); the rest reach
+    /// the running session (`session_dir`).
+    #[test]
+    fn every_dir_flag_names_the_rule_its_command_follows() {
+        use clap::CommandFactory;
+        const NAMED_ONLY: &[&str] = &["twapp close", "twapp suspend", "twapp wake", "twapp archive", "twapp unarchive", "twapp delete"];
+        fn walk(cmd: &clap::Command, path: &str, seen: &mut Vec<String>) {
+            for arg in cmd.get_arguments().filter(|a| a.get_id() == "dir") {
+                let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+                let named_only = NAMED_ONLY.contains(&path);
+                let want = if named_only { "(default: current directory)" } else { "(default: this terminal's session, else the current directory)" };
+                assert!(help.contains(want), "{} --dir: {:?} should say {:?}", path, help, want);
+                seen.push(path.to_string());
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{} {}", path, sub.get_name()), seen);
+            }
+        }
+        let mut seen = Vec::new();
+        walk(&crate::Cli::command(), "twapp", &mut seen);
+        for name in NAMED_ONLY {
+            assert!(seen.iter().any(|p| p == name), "{} has a --dir", name);
+        }
     }
 }

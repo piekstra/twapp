@@ -342,6 +342,8 @@ The window shows a note with **Try again** while a route is stopped. Other route
 
 ## CLI reference
 
+A command about a session acts on `--dir`, else on the session whose terminal runs it (`TWAPP_SESSION_KEY`, so an agent that moved into a worktree still reaches its own session), else on the session in the current directory. `close`, `suspend`, `wake`, `archive`, `unarchive` and `delete` act only on `--dir` or the current directory, and `resume` only on the current directory.
+
 | Command | Description |
 |---------|-------------|
 | `twapp` | Open the window |
@@ -351,7 +353,7 @@ The window shows a note with **Try again** while a route is stopped. Other route
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
 | `twapp progress "<what it does>" [--match <regex>] [--total <n>] -- <command>` | Run a command and show how far it is in the window, read from the lines it prints (`8,500 of 22,303`, `[3/12]`, `42%`) or with `--match`. Its output and exit code pass through, and a signal to stop reaches it |
 | `twapp sessions` | List every session on disk |
-| `twapp rename <name>`, `twapp rename --suggested` | Rename the session in the current directory, or take the window's suggestion |
+| `twapp rename <name>`, `twapp rename --suggested` | Rename the session, or take the window's suggestion |
 | `twapp lane [priority\|background\|blocked\|parked]` | Show or set the session's lane |
 | `twapp suspend [--force]` | Stop the session's agent to free its memory; it stays in the window with its asks and blockers |
 | `twapp wake --last-active [--dry-run] [--json]` | Wake every session whose agent the last restart of the Mac stopped, or list them and how far waking them is |

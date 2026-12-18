@@ -638,8 +638,7 @@ pub fn wait(dir: &Path, id: &str, every: Duration, timeout: Option<Duration>) ->
 // --- CLI ---------------------------------------------------------------------
 
 fn session_dir(dir: Option<&str>) -> PathBuf {
-    dir.map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+    super::session_dir(dir)
 }
 
 fn print_blocker(b: &Blocker, dir: &Path) {

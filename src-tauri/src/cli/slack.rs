@@ -2801,6 +2801,7 @@ pub enum SlackCommands {
     Route {
         #[arg(long)]
         json: bool,
+        /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
@@ -2892,7 +2893,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
     };
     match command {
         SlackCommands::Route { json, dir } => {
-            let dir = dir.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let dir = super::session_dir(dir.as_deref());
             let (route, also) = if routes.is_empty() { (None, Vec::new()) } else { route_of_dir(&routes, &dir, effort(&dir).as_deref()) };
             if json {
                 let value = route.as_ref().map(|r| RouteJson { also: also.clone(), ..route_json(r, &state) });
