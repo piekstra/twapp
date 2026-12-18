@@ -283,7 +283,7 @@ pub enum ApprovalCommands {
         /// Minutes until the request expires, at most 1440
         #[arg(long, visible_alias = "timeout", default_value_t = DEFAULT_MINUTES)]
         expires: u64,
-        /// The session to ask for (default: the one this runs in)
+        /// The session to ask for (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
     },
