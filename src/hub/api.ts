@@ -816,3 +816,59 @@ export async function sendToSession(key: string, id: string, onSelect?: (key: st
   onSelect?.(key);
   window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
 }
+
+/** One pull request as the review view shows it (`pull_view::PullView`). */
+export interface PullView {
+  url: string;
+  forge: string;
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  state: "open" | "draft" | "merged" | "closed";
+  author: string;
+  created_at: string;
+  updated_at: string;
+  base: string;
+  head: string;
+  labels: string[];
+  review: "approved" | "changes_requested" | "review_required" | null;
+  mergeable: "mergeable" | "conflicting" | null;
+  additions: number;
+  deletions: number;
+  checks: { name: string; state: "success" | "failure" | "pending" | "skipped" | "neutral"; url: string | null }[];
+  commits: { sha: string; title: string; author: string; at: string }[];
+  commit_count: number;
+  files: PullFile[];
+  file_count: number;
+  timeline: PullEvent[];
+  threads: PullThread[];
+  truncated: string[];
+}
+
+export interface PullFile {
+  path: string;
+  previous_path: string | null;
+  status: "added" | "removed" | "modified" | "renamed";
+  additions: number;
+  deletions: number;
+  patch: string | null;
+}
+
+export type PullEvent =
+  | { kind: "comment"; author: string; at: string; body: string; url: string }
+  | { kind: "review"; author: string; at: string; state: "approved" | "changes_requested" | "commented" | "dismissed"; body: string; url: string };
+
+export interface PullThread {
+  path: string;
+  line: number | null;
+  original_line: number | null;
+  resolved: boolean;
+  outdated: boolean;
+  diff_hunk: string;
+  comments: { author: string; at: string; body: string; url: string }[];
+}
+
+export const pullViewApi = {
+  fetch: (url: string) => invoke<PullView>("hub_pull_view", { url }),
+};

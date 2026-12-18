@@ -1501,6 +1501,29 @@ window asks for every session's on each change, and descriptions are most of
 the log. The Pull requests tab reads them with `hub_pull_bodies` when it
 opens and when one was found or fetched since.
 
+### Review view
+
+A pull request link anywhere in the window (a pull request card, a note or
+summary, the Board, a terminal) opens the review view (`hub/PullView.tsx`)
+instead of the browser: `openLink` in `hub/pullLinks.ts` sends a URL that
+`pullUrl` recognizes there and any other URL to the browser. A link into the
+pull request already on screen, such as a comment's anchor, goes to the
+browser, which can scroll to it.
+
+The view reads the whole pull request when it opens, with `hub_pull_view`,
+and keeps nothing: `gui/pull_view/` builds one provider-neutral `PullView`
+(description, comments and reviews in time order, review threads, changed
+files with their patches, the latest commit's checks, commits) and each forge
+has an adapter that fills it. GitHub's (`github.rs`) runs one GraphQL query
+(`github.graphql`) and the REST file list, which carries the patches, both
+through `gh api`. Lists past the query's page of 100 (comments, reviews,
+threads, commits) and files GitHub leaves out are named in `truncated`, and
+the view says so. A review with no text of its own is left out of the
+timeline, since its thread comments are in the threads. In the Files tab a
+thread sits under its line when that line is still in the diff; an outdated
+thread, or one on a removed line, sits above the file's diff with the code it
+was written on. Diffs over 400 lines are folded until asked for.
+
 A session's marker is a random id kept in `.twapp-pulls.json` (`marker`),
 created by the first `twapp pr marker`. Agents end pull request bodies with
 `<!-- twapp-session: <id> -->` and add a `Twapp-Session: <id>` commit

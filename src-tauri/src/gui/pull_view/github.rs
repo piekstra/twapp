@@ -266,6 +266,19 @@ mod tests {
         let view = super::super::fetch("https://github.com/cli/cli/pull/15365").unwrap();
         println!("{} files={} threads={} timeline={} checks={} commits={} truncated={:?}", view.title, view.files.len(), view.threads.len(), view.timeline.len(), view.checks.len(), view.commits.len(), view.truncated);
         assert!(!view.files.is_empty() && !view.threads.is_empty() && !view.checks.is_empty());
+        if let Ok(out) = std::env::var("PULL_VIEW_DUMP") {
+            std::fs::write(out, serde_json::to_string_pretty(&view).unwrap()).unwrap();
+        }
+    }
+
+    /// Writes the fixture's view for the window's UI check
+    /// (`scripts/fixtures/pull-view.json`).
+    #[test]
+    #[ignore]
+    fn dump_fixture_view() {
+        let view = parse("https://github.com/acme/web/pull/7", "acme/web", 7, &fixture("github-graphql.json"), &fixture("github-files.json")).unwrap();
+        let out = format!("{}/../scripts/fixtures/pull-view.json", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(out, serde_json::to_string_pretty(&view).unwrap() + "\n").unwrap();
     }
 
     #[test]

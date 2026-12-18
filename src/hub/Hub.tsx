@@ -15,6 +15,8 @@ import { getDarkTheme, getLightTheme } from "../types";
 import { isCodexImagePaste } from "./imagePaste";
 import { isNewerVersion } from "../utils/version";
 import FilePreviewOverlay, { type FilePreviewHandle } from "../components/FilePreview/FilePreviewOverlay";
+import PullView, { type PullViewHandle } from "./PullView";
+import { setPullOpener } from "./pullLinks";
 import { markdownComponents } from "../components/markdown";
 import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
@@ -120,6 +122,16 @@ export default function Hub() {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<FilePreviewHandle>(null);
+  const pullViewRef = useRef<PullViewHandle>(null);
+  useEffect(() => {
+    // A link into the pull request already on screen (a comment's anchor)
+    // goes to the forge, which can scroll to it.
+    setPullOpener((pull, link) => {
+      if (link !== pull && pullViewRef.current?.current() === pull) openUrl(link).catch(console.error);
+      else pullViewRef.current?.open(pull);
+    });
+    return () => setPullOpener(null);
+  }, []);
   const managerRef = useRef<TerminalManager | null>(null);
   if (!managerRef.current) managerRef.current = new TerminalManager(getLightTheme());
   const manager = managerRef.current;
@@ -1391,6 +1403,7 @@ export default function Hub() {
         />
       )}
 
+      <PullView ref={pullViewRef} onPreview={(path) => previewRef.current?.open(path, null)} />
       <FilePreviewOverlay ref={previewRef} />
       {imageHover && <ImageHover hover={imageHover} />}
     </div>
