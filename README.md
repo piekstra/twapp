@@ -274,6 +274,7 @@ relays:                  # optional; chat channels shared with other people's ag
     instructions: read and post with slck --profile work --as-bot   # optional; how to reach it with your tools
 restart:
   wake_sessions: auto    # auto | ask | off; sessions whose agent a restart of the Mac stopped
+  min_free_memory: 25    # percent of memory that must be available before the next one is woken
 slack_asks:              # optional; decisions and approval requests posted to Slack and answered there
   permission_dialogs: false   # also ask there about Claude Code's permission dialogs; a route can set its own
   routes:                # the first route that matches a session wins
@@ -298,7 +299,7 @@ Settings (`⌘,`) edits the same file, and also manages default Claude permissio
 
 ### After the Mac restarts
 
-When the window opens after a restart, it wakes the sessions whose agent was running when the Mac went down, two at a time and without switching to them. Each one waits until macOS reports no memory pressure and at least a quarter of memory available, since a resumed agent takes about a gigabyte, so a Mac with many sessions wakes as many as it has room for and the rest once memory frees up. It starts with those that were in the middle of a turn or had commands running in the background; once each of these waits for input, twapp sends it one message naming the restart and what ended, so it can start its watchers again and check its work. The others are woken without a message, which would cost a turn each. A session you suspended, closed or archived, or whose agent had exited, stays as it was.
+When the window opens after a restart, it wakes the sessions whose agent was running when the Mac went down, two at a time and without switching to them. Each one waits until macOS reports no memory pressure and at least `restart.min_free_memory` percent of memory available (25 by default), since a resumed agent takes about a gigabyte, so a Mac with many sessions wakes as many as it has room for and the rest once memory frees up. It starts with those that were in the middle of a turn or had commands running in the background; once each of these waits for input, twapp sends it one message naming the restart and what ended, so it can start its watchers again and check its work. The others are woken without a message, which would cost a turn each. A session you suspended, closed or archived, or whose agent had exited, stays as it was.
 
 A note at the top of the window says how many sessions are awake, which did not start, and when the next one is waiting for memory. With `restart.wake_sessions: ask` it offers to wake them instead, and with `off` nothing happens until `twapp wake --last-active`. Any other value, or a `config.yaml` that cannot be read, asks. The same applies when twapp's terminal host stops.
 

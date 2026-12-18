@@ -240,6 +240,21 @@ fn wake_after_restart_in(content: &str) -> Result<WakeAfterRestart, String> {
     }
 }
 
+/// The share of memory, in percent, macOS must count as available before
+/// the window wakes the next session a restart stopped.
+pub const DEFAULT_MIN_FREE_MEMORY: u32 = 25;
+
+/// `restart.min_free_memory` from `config.yaml`: a percentage from 0 to 100.
+/// Anything else, or no setting, is the default.
+pub fn get_min_free_memory() -> u32 {
+    std::fs::read_to_string(config_file()).ok().and_then(|c| min_free_memory_in(&c)).unwrap_or(DEFAULT_MIN_FREE_MEMORY)
+}
+
+fn min_free_memory_in(content: &str) -> Option<u32> {
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(content).ok()?;
+    yaml.get("restart")?.get("min_free_memory")?.as_u64().filter(|n| *n <= 100).map(|n| n as u32)
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -669,6 +684,19 @@ mod agent_provider_tests {
             ("restart: [", None),
         ] {
             assert_eq!(wake_after_restart_in(yaml).ok(), expected, "{}", yaml);
+        }
+    }
+
+    #[test]
+    fn the_memory_a_wake_waits_for_is_a_percentage() {
+        for (yaml, expected) in [
+            ("restart:\n  min_free_memory: 40", Some(40)),
+            ("restart:\n  min_free_memory: 0", Some(0)),
+            ("restart:\n  min_free_memory: 101", None),
+            ("restart:\n  min_free_memory: half", None),
+            ("restart:\n  wake_sessions: auto", None),
+        ] {
+            assert_eq!(min_free_memory_in(yaml), expected, "{}", yaml);
         }
     }
 

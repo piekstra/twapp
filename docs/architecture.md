@@ -1589,8 +1589,9 @@ are woken (below); the rest resume only when selected.
   under way first. Before each start it reads the kernel's memory status
   (`kern.memorystatus_vm_pressure_level` and `kern.memorystatus_level`) and
   holds the next one while pressure is above normal or less than
-  `MIN_FREE_PERCENT` of memory is available; the reason is kept as the
-  restart's `held` for the note and `--dry-run`. An agent that has not started within `START_WITHIN`, or
+  `restart.min_free_memory` percent of memory is available (`admit`); the
+  hold is kept as the restart's `held` (`reason`, `free_percent`,
+  `min_free_percent`) for the note and `--dry-run`. An agent that has not started within `START_WITHIN`, or
   that stops again, is marked failed; it may show no agent for `GONE_FOR`
   first, and a failed one that turns out to run counts as awake. Each step is written before it is
   taken, so a window that quits midway goes on from there.
