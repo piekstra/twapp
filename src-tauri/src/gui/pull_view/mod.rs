@@ -182,14 +182,16 @@ pub struct Picture {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Deploy {
     pub environment: String,
-    /// The latest deployment's outcome.
+    /// The shown deployment's outcome: what runs there (the environment's
+    /// active deployment, else the last that went out), or an attempt after
+    /// it that is still going or failed.
     pub state: Outcome,
-    /// When the latest deployment was made.
+    /// When the shown deployment was made.
     pub at: String,
-    /// Whether the latest good deployment has the change; none when there is
-    /// no good deployment or it could not be told.
+    /// Whether what runs there has the change; none when nothing went out or
+    /// it could not be told.
     pub includes: Option<bool>,
-    /// When the latest good deployment was made, when that is not the latest.
+    /// When what runs there went out, when that is not the shown deployment.
     pub deployed_at: Option<String>,
     /// A deployment of the pull request's own commit, rather than of an
     /// environment it is merged toward.

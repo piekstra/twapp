@@ -1552,11 +1552,24 @@ removed from its allowed tags; each one's pictures show under it instead.
 
 Deployments are the pull request's last commit's (its previews), and, once
 merged, the environments deployed most recently across the repository, less
-previews: for each, its latest deployment and whether its latest good one has
-the change, from GitHub's compare of the merge commit with the deployed
-commit (one call per environment, run side by side). A good deployment made
-before the merge cannot have it and is not compared, and an environment last
-deployed long before the pull request opened is left out.
+previews: for each, what runs there and whether it has the change, from
+GitHub's compare of the merge commit with the deployed commit (one call per
+environment, run side by side). What runs there is the environment's active
+deployment, which is not always its newest record (a deploy tool can record
+its run after the deployment it made); a newer attempt still going or failed
+is shown instead, with when the active one went out. A good deployment made
+before the merge cannot have the change and is not compared, and an
+environment last deployed long before the pull request opened is left out.
+
+Environments that are an Actions job's are left out too. GitHub records a
+deployment for every job that names an environment, and workflows name one
+just to reach its secrets or a cloud role (a build's registry login, a publish
+step). Such an environment names no URL in any deployment, runs from branches
+other than the default one (a deleted branch counts), and its latest
+deployment was recorded by GitHub Actions (`performed_via_github_app`, from
+the REST API: one call per environment that fits the rest, side by side). A
+deploy tool records its own deployments, and a deploy job runs from the
+default branch or a tag or gives a URL.
 
 A session's marker is a random id kept in `.twapp-pulls.json` (`marker`),
 created by the first `twapp pr marker`. Agents end pull request bodies with
