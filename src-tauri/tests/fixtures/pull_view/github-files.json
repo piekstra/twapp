@@ -1,0 +1,9 @@
+[
+  [
+    { "filename": "src/cache.rs", "status": "added", "additions": 20, "deletions": 0, "patch": "@@ -0,0 +1,20 @@\n+use std::time::Duration;\n+\n+const TTL: Duration = Duration::from_secs(60);\n+\n+pub struct Cache {\n+    map: HashMap<String, Entry>,\n+}\n+\n+impl Cache {\n+    pub fn get(&self, key: &str) -> Option<&Entry> {\n+        self.map.get(key).filter(|e| e.fresh())\n+    }\n+\n+    pub fn sweep(&mut self) {\n+        self.map.retain(|_, e| e.fresh());\n+    }\n+}\n+\n+// One sweep a minute keeps the map small.\n+pub const SWEEP: Duration = TTL;" },
+    { "filename": "src/page_cache.rs", "previous_filename": "src/old_cache.rs", "status": "renamed", "additions": 4, "deletions": 8, "patch": "@@ -1,12 +1,8 @@\n use crate::cache::Cache;\n-use std::collections::HashMap;\n-\n-pub struct OldCache {\n-    pages: HashMap<String, String>,\n-}\n+pub struct PageCache(Cache);\n \n-impl OldCache {\n-    pub fn new() -> Self { Self { pages: HashMap::new() } }\n+impl PageCache {\n+    pub fn new() -> Self { Self(Cache::default()) }\n }\n \n fn unchanged() {}\n-fn removed() {}" }
+  ],
+  [
+    { "filename": "assets/logo.png", "status": "modified", "additions": 0, "deletions": 0 }
+  ]
+]

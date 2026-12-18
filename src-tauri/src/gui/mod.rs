@@ -9,6 +9,7 @@ pub mod hub;
 pub mod import;
 pub mod last_active;
 pub mod notes;
+pub mod pull_view;
 pub mod pulls;
 pub mod sessions;
 pub mod shell_env;
@@ -161,6 +162,7 @@ pub fn run(args: GuiArgs) {
             hub::hub_watch_resume,
             hub::hub_pulls_refresh,
             hub::hub_pull_bodies,
+            hub::hub_pull_view,
             hub::hub_pull_hide,
             hub::hub_blocker_set,
             hub::hub_blocker_note,

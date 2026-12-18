@@ -3502,6 +3502,12 @@ pub async fn hub_pull_bodies(key: String) -> Result<std::collections::BTreeMap<S
         .map_err(|e| e.to_string())
 }
 
+/// The whole of one pull request, for the review view.
+#[tauri::command]
+pub async fn hub_pull_view(url: String) -> Result<super::pull_view::PullView, String> {
+    tauri::async_runtime::spawn_blocking(move || super::pull_view::fetch(&url)).await.map_err(|e| e.to_string())?
+}
+
 /// Stop showing one of the session's pull requests.
 #[tauri::command]
 pub fn hub_pull_hide(key: String, url: String) -> Result<(), String> {
