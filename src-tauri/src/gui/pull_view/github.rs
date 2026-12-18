@@ -91,16 +91,21 @@ fn environment_candidates(data: &Value) -> Vec<(String, u64)> {
     let own = nodes(data, "/data/repository/pullRequest/lastCommit/nodes/0/commit/deployments/nodes");
     let recent = nodes(data, "/data/repository/recentDeployments/nodes");
     let mut names: Vec<String> = Vec::new();
-    for d in own.iter().rev().chain(recent.iter().rev()) {
+    for d in own.iter().rev() {
         let name = s(d, "/environment");
         if !name.is_empty() && !names.contains(&name) {
             names.push(name);
         }
     }
-    let considered = own.iter().map(|d| s(d, "/environment")).collect::<std::collections::HashSet<_>>().len() + 2 * ENVIRONMENTS;
+    // Enough of the environments `environment_deploys` draws from to fill
+    // its list once jobs are left out.
+    for name in lasting_environments(data).into_iter().take(2 * ENVIRONMENTS) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     names
         .into_iter()
-        .take(considered)
         .filter_map(|name| {
             let of: Vec<&Value> = own.iter().chain(recent).filter(|d| s(d, "/environment") == name).collect();
             let has_url = of.iter().any(|d| !s(d, "/latestStatus/environmentUrl").is_empty());
@@ -130,6 +135,8 @@ fn job_environments(candidates: &[(String, u64)], recorded_for_a_job: impl Fn(u6
 }
 
 /// Whether GitHub Actions recorded deployment `id` for a job's `environment`.
+/// When GitHub does not answer (a token without deployment access, a rate
+/// limit), the environment counts as a place and keeps showing.
 fn recorded_for_a_job(owner: &str, repo: &str, id: u64) -> bool {
     run_tool_sync(&TOOL_GH, &["api", &format!("repos/{owner}/{repo}/deployments/{id}"), "--jq", ".performed_via_github_app.slug // \"\""])
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "github-actions")
