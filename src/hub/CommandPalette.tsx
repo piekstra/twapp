@@ -51,6 +51,7 @@ export default function CommandPalette({ hosted, commands, onSelect, onOpen, onC
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -130,7 +131,14 @@ export default function CommandPalette({ hosted, commands, onSelect, onOpen, onC
             <div
               key={item.kind === "command" ? `c-${item.command.id}` : `${item.kind}-${item.kind === "hosted" ? item.session.key : item.session.directory}`}
               className={`palette-item${i === index ? " active" : ""}`}
-              onMouseEnter={() => setIndex(i)}
+              onMouseMove={(e) => {
+                // Only a pointer that moved picks an item: the list redraws
+                // under a pointer at rest as the query changes, which would
+                // otherwise take Enter away from the top match.
+                const last = pointer.current;
+                pointer.current = { x: e.clientX, y: e.clientY };
+                if (last && (last.x !== e.clientX || last.y !== e.clientY) && i !== index) setIndex(i);
+              }}
               onClick={() => activate(item)}
             >
               {item.kind === "hosted" && (
