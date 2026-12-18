@@ -1,9 +1,11 @@
 // Headless UI check of the pull request review view: opened from a pull
 // request card's title and Review button, and from a link in the card's
-// description, with each tab shown in both themes. Native commands use
-// synthetic data (`fixtures/pull-view.json`, the Rust parser's output for its
-// GitHub fixtures). PULL_VIEW_FIXTURE swaps in another view, such as a real
-// one, for screenshots.
+// description; its overview (where it stands, deployments, the description,
+// the pictures, which open full size) and each other tab, in both themes and
+// two window widths. Native commands use synthetic data
+// (`fixtures/pull-view.json`, the Rust parser's output for its GitHub
+// fixture). PULL_VIEW_FIXTURE swaps in another view, such as a real one, for
+// screenshots; pictures are drawn locally, so nothing loads from the network.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,13 +24,20 @@ for (const s of snapshot.sessions) s.pulls = [{
   info: { title: view.title, state: view.state, head: view.head, author: view.author, updated_at: view.updated_at },
 }];
 const bodies = { [view.url]: `Follows ${view.url}/files#diff-1 and https://example.com/notes` };
+const picture = (label) => `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700"><rect width="1200" height="700" fill="#e8eefc"/><rect x="60" y="60" width="1080" height="580" rx="24" fill="#fff" stroke="#3867f5" stroke-width="4"/><text x="600" y="370" font-family="sans-serif" font-size="56" text-anchor="middle" fill="#2a55d8">${label}</text></svg>`;
 
 const browser = await chromium.launch({ headless: true });
 const results = [];
 try {
   for (const theme of ['light', 'dark']) for (const viewport of [{ width: 1280, height: 900 }, { width: 820, height: 700 }]) {
     const page = await browser.newPage({ viewport, colorScheme: theme });
-    await page.route('https://api.github.com/**', r => r.abort());
+    const outside = [];
+    await page.route((u) => u.protocol === 'https:', (r) => {
+      const url = r.request().url();
+      if (/\.githubusercontent\.com\//.test(url)) return r.fulfill({ contentType: 'image/svg+xml', body: picture(decodeURIComponent(url.split('/').pop().split('?')[0])) });
+      if (!url.startsWith('http://localhost')) outside.push(url);
+      return r.abort();
+    });
     await page.addInitScript(({ theme, snapshot, bodies, view }) => {
       localStorage.setItem('twapp-layout', JSON.stringify({ mode: 'right', sidebarWidth: 340, switcherCollapsedLanes: [] }));
       window.__THEME = theme;
@@ -55,7 +64,7 @@ try {
         },
       };
     }, { theme, snapshot, bodies, view });
-    await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
+    await page.goto(process.env.TWAPP_URL || 'http://localhost:1420');
     const row = page.locator('.panel-row', { has: page.locator('.panel-row-label', { hasText: 'PRs' }) });
     await row.waitFor();
     await row.click();
@@ -63,41 +72,72 @@ try {
     await card.locator('.pull-body').waitFor();
     const tag = `${theme}-${viewport.width}`;
 
-    // The title opens the view; Escape closes it.
+    // The title opens the view on its overview, with focus inside it.
     await card.locator('button.pull-title').click();
-    const dialog = page.getByRole('dialog', { name: 'Pull request' });
+    const dialog = page.locator('.pull-view[role="dialog"]');
     await dialog.locator('.pull-view-title', { hasText: view.title }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.__fetches), [view.url]);
-    await page.screenshot({ path: path.join(dir, `conversation-${tag}.png`) });
-    for (const tab of ['Files', 'Checks', 'Commits']) {
+    // The dev server runs effects twice, so the view may read it twice.
+    assert.deepEqual([...new Set(await page.evaluate(() => window.__fetches))], [view.url]);
+    assert.equal(await dialog.getByRole('tab', { selected: true }).textContent(), 'Overview');
+    assert.ok(await page.evaluate(() => document.querySelector('.pull-view').contains(document.activeElement)), 'focus moves into the view');
+    if (view.pictures.length > 0) {
+      await dialog.locator('.pull-view-overview .pull-view-picture img').first().evaluate((img) => img.decode());
+      assert.equal(await dialog.locator('.pull-view-overview .pull-view-picture').count(), view.pictures.length);
+    }
+    // Nothing in the description loads a picture of its own.
+    assert.equal(await dialog.locator('.pull-view-markdown img').count(), 0);
+    await page.screenshot({ path: path.join(dir, `overview-${tag}.png`) });
+    for (const tab of ['Conversation', 'Checks', 'Commits']) {
       await dialog.getByRole('tab', { name: new RegExp(`^${tab}`) }).click();
       await page.screenshot({ path: path.join(dir, `${tab.toLowerCase()}-${tag}.png`) });
     }
-    // Nothing in the view is wider than its panel.
+    // Arrow keys move between tabs.
+    await dialog.getByRole('tab', { name: /^Commits/ }).press('ArrowRight');
+    assert.equal(await dialog.getByRole('tab', { selected: true }).textContent(), 'Overview');
+    // Nothing in the view shows past its panel: an element that runs on is
+    // cut off by a parent that clips it (an ellipsis, a scrolling table).
     const overflow = await page.evaluate(() => {
-      const panel = document.querySelector('.pull-view').getBoundingClientRect();
-      return [...document.querySelectorAll('.pull-view *')].filter((el) => {
+      const panelEl = document.querySelector('.pull-view');
+      const panel = panelEl.getBoundingClientRect();
+      const clipped = (el) => {
+        for (let p = el.parentElement; p && p !== panelEl; p = p.parentElement) {
+          if (getComputedStyle(p).overflowX !== 'visible' && p.getBoundingClientRect().right <= panel.right + 1) return true;
+        }
+        return false;
+      };
+      return [...panelEl.querySelectorAll('*')].filter((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.right > panel.right + 1 && !el.closest('.pull-view-file-body, .pull-view-tabs, .pull-view-markdown pre, .pull-view-markdown table');
+        return r.width > 0 && r.right > panel.right + 1 && !clipped(el);
       }).map((el) => el.className).slice(0, 5);
     });
     assert.deepEqual(overflow, [], `elements wider than the view at ${tag}`);
+    // A picture opens full size above the view; Escape closes it first, then the view.
+    if (view.pictures.length > 0) {
+      await dialog.locator('.pull-view-overview .pull-view-picture-open').first().click();
+      await page.locator('.file-preview-overlay:not(.pull-view-overlay) img').waitFor();
+      await page.screenshot({ path: path.join(dir, `picture-${tag}.png`) });
+      await page.keyboard.press('Escape');
+      await page.locator('.file-preview-overlay:not(.pull-view-overlay)').waitFor({ state: 'detached' });
+      assert.equal(await dialog.count(), 1, 'the view stays open under the picture');
+      await dialog.focus();
+    }
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
 
     // So does Review, and a link to the pull request in the description;
     // "Open on GitHub" and other links still go to the browser.
-    await card.getByRole('button', { name: 'Review' }).click();
+    await card.getByRole('button', { name: 'Review', exact: true }).click();
     await dialog.waitFor();
     await page.keyboard.press('Escape');
     await card.locator('.pull-body a', { hasText: '/files#diff-1' }).click();
     await dialog.waitFor();
     await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
     await card.locator('.pull-body a', { hasText: 'example.com' }).click();
     await card.getByText('Open on GitHub').click();
     assert.equal(await dialog.count(), 0, 'other links leave the view closed');
     assert.deepEqual(await page.evaluate(() => window.__opened), ['https://example.com/notes', view.url]);
-    assert.equal((await page.evaluate(() => window.__fetches)).length, 3);
+    assert.deepEqual(outside.filter((u) => !u.includes('api.github.com')), [], 'nothing loads from outside the forge');
     results.push({ tag });
     await page.close();
   }

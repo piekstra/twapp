@@ -117,8 +117,9 @@ interface Props {
 export default function SessionDetails({ session, tab, onTab, notes, ticket, composing: startComposing, now, onPreview, onSend, onClose }: Props) {
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      // A blocker's own details dialog opens on top of this one and closes first.
-      if (e.key === "Escape" && document.querySelectorAll(".config-overlay").length === 1) onClose();
+      // A blocker's own details dialog, a file or picture preview and the
+      // pull request view open on top of this one and close first.
+      if (e.key === "Escape" && document.querySelectorAll(".config-overlay").length === 1 && !document.querySelector(".file-preview-overlay")) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

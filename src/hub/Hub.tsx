@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
@@ -14,9 +14,11 @@ import type { AgentProvider, GlobalConfig, ThemeMode } from "../types";
 import { getDarkTheme, getLightTheme } from "../types";
 import { isCodexImagePaste } from "./imagePaste";
 import { isNewerVersion } from "../utils/version";
-import FilePreviewOverlay, { type FilePreviewHandle } from "../components/FilePreview/FilePreviewOverlay";
-import PullView, { type PullViewHandle } from "./PullView";
+import FilePreviewOverlay, { type FilePreviewHandle, type GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
 import { setPullOpener } from "./pullLinks";
+
+// The review view carries an HTML parser; it loads the first time a pull request opens.
+const PullView = lazy(() => import("./PullView"));
 import { markdownComponents } from "../components/markdown";
 import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
@@ -122,16 +124,21 @@ export default function Hub() {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<FilePreviewHandle>(null);
-  const pullViewRef = useRef<PullViewHandle>(null);
+  const [pullOpen, setPullOpen] = useState<string | null>(null);
+  const pullOpenRef = useRef<string | null>(null);
+  pullOpenRef.current = pullOpen;
   useEffect(() => {
     // A link into the pull request already on screen (a comment's anchor)
     // goes to the forge, which can scroll to it.
     setPullOpener((pull, link) => {
-      if (link !== pull && pullViewRef.current?.current() === pull) openUrl(link).catch(console.error);
-      else pullViewRef.current?.open(pull);
+      if (link !== pull && pullOpenRef.current === pull) openUrl(link).catch(console.error);
+      else setPullOpen(pull);
     });
     return () => setPullOpener(null);
   }, []);
+  const closePull = useCallback(() => setPullOpen(null), []);
+  const previewFromPull = useCallback((path: string) => previewRef.current?.open(path, null), []);
+  const galleryFromPull = useCallback((items: GalleryItem[], index: number) => previewRef.current?.openGallery(items, index), []);
   const managerRef = useRef<TerminalManager | null>(null);
   if (!managerRef.current) managerRef.current = new TerminalManager(getLightTheme());
   const manager = managerRef.current;
@@ -1403,7 +1410,11 @@ export default function Hub() {
         />
       )}
 
-      <PullView ref={pullViewRef} onPreview={(path) => previewRef.current?.open(path, null)} />
+      {pullOpen && (
+        <Suspense fallback={null}>
+          <PullView key={pullOpen} url={pullOpen} onClose={closePull} onPreview={previewFromPull} onGallery={galleryFromPull} />
+        </Suspense>
+      )}
       <FilePreviewOverlay ref={previewRef} />
       {imageHover && <ImageHover hover={imageHover} />}
     </div>
