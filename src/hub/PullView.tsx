@@ -20,7 +20,7 @@ type Tab = "conversation" | "files" | "checks" | "commits";
 /** A diff longer than this is folded until asked for, so a large change opens quickly. */
 const FOLDED_LINES = 400;
 const CHECK_ORDER = { failure: 0, pending: 1, success: 2, neutral: 3, skipped: 4 } as const;
-const CHECK_MARK = { failure: "✕", pending: "●", success: "✓", neutral: "–", skipped: "–" } as const;
+const CHECK_MARK = { failure: "✕", pending: "●", success: "✓", neutral: "○", skipped: "○" } as const;
 const REVIEW_STATE = { approved: "approved", changes_requested: "requested changes", commented: "commented", dismissed: "review dismissed" } as const;
 
 /**
