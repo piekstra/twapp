@@ -475,6 +475,7 @@ mod tests {
             last_resumed: last_resumed.map(String::from),
             provider: Some(AgentProvider::Claude),
             codex_session_id: None,
+            launch_model: None,
             codex_cwd: None,
             antigravity_session_id: None,
             antigravity_cwd: None,

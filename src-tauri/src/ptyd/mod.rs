@@ -1,6 +1,7 @@
 //! ptyd: the headless PTY host that keeps sessions alive across GUI restarts.
 //! See docs/architecture.md ("ptyd protocol").
 
+mod modes;
 pub mod client;
 pub mod protocol;
 pub mod server;

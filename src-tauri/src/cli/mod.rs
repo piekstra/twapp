@@ -8,6 +8,7 @@ pub mod yaks;
 pub mod config;
 pub mod fsutil;
 pub mod group;
+pub mod footer;
 pub mod fork;
 pub mod harness;
 pub mod hub_link;
@@ -54,8 +55,8 @@ pub enum Commands {
         #[arg(long)]
         run: Option<String>,
         /// Model name passed through to the provider CLI (Claude: `--model`,
-        /// Codex: `-c model='<name>'`, Antigravity: `--model`). twapp does not
-        /// validate the name; the provider CLI rejects unknown models.
+        /// Codex: `-c model='<name>'`, Antigravity: `--model`). Use up to 256
+        /// bytes without control characters. The provider checks availability.
         #[arg(long)]
         model: Option<String>,
         /// Harness to use for this session. When omitted, interactive launches
@@ -142,6 +143,8 @@ pub enum Commands {
     /// Claude Code's PermissionRequest hook: asks about a dialog in Slack
     #[command(hide = true)]
     PermissionHook,
+    #[command(hide = true)]
+    PromptFooter,
     /// Something only the user can do: run a command, approve, delete a secret
     Action {
         #[command(subcommand)]
@@ -881,6 +884,7 @@ pub fn run(cmd: Commands) -> i32 {
         Commands::Blocker { command } => blockers::run_command(command),
         Commands::Decision { command } => asks::run_command(asks::AskKind::Decision, command),
         Commands::Approval { command } => approvals::run_command(command),
+        Commands::PromptFooter => footer::print(),
         Commands::PermissionHook => approvals::run_hook(|dir| {
             let routes = config::get_slack_routes();
             let effort = hosted_effort(dir);
@@ -1065,7 +1069,7 @@ pub fn format_session_name(key: &str, title: &str) -> String {
 ///
 /// `model`, when set, is pass-through inserted into the spawned provider
 /// invocation (Claude: `--model`, Codex: `-c model=`, Antigravity: `--model`).
-/// twapp does not validate the name.
+/// The provider validates availability. twapp checks terminal safety.
 pub fn create_session_core(
     ticket_id: Option<String>,
     session_name: Option<String>,
@@ -1080,6 +1084,9 @@ pub fn create_session_core(
 ) -> Result<SessionCreationResult, String> {
     if ticket_id.is_none() && session_name.is_none() {
         return Err("Provide a ticket or session name".to_string());
+    }
+    if let Some(name) = model.as_deref() {
+        session::check_model(name)?;
     }
     let brief = new.brief.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
 
@@ -1132,7 +1139,7 @@ pub fn create_session_core(
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
     }
 
-    session::run_health_checks(&work_dir, None);
+    session::run_health_checks(&work_dir, None, provider);
 
     let created_at = chrono::Utc::now().to_rfc3339();
     let session_id = if provider == AgentProvider::Claude {
@@ -1169,6 +1176,7 @@ pub fn create_session_core(
         last_resumed: None,
         provider: Some(provider),
         codex_session_id: None,
+        launch_model: model.clone().filter(|v| !v.is_empty() && run_command.is_none()).map(|v| (provider, v)),
         codex_cwd: if provider == AgentProvider::Codex {
             Some(work_dir.to_string_lossy().to_string())
         } else {
@@ -1482,7 +1490,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
         session_data.color.clone()
     };
 
-    session::run_health_checks(&work_dir, Some(&session_data));
+    session::run_health_checks(&work_dir, Some(&session_data), session_data.last_provider());
 
     // Claude stores sessions scoped to the directory they were started in.
     // If the session was created elsewhere, cd there before resuming.
@@ -1530,7 +1538,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             &command,
             chrome,
             provider,
-            Some(chrono::Utc::now().to_rfc3339()),
+            session_data.codex_session_id.is_none().then(|| chrono::Utc::now().to_rfc3339()),
             None,
             None,
         )
@@ -1590,6 +1598,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             last_resumed: None,
             provider: Some(AgentProvider::Claude),
             codex_session_id: None,
+            launch_model: session_data.launch_model,
             codex_cwd: None,
             antigravity_session_id: None,
             antigravity_cwd: None,

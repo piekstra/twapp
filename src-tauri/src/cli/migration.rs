@@ -322,21 +322,36 @@ fn export_dialogue(
 fn visit_dialogue(
     snapshot: &Path,
     source: AgentProvider,
+    on_message: impl FnMut(&str, &str, &str) -> std::io::Result<()>,
+) -> std::io::Result<usize> {
+    read_records(snapshot, source, false, on_message)
+}
+
+fn read_records(
+    snapshot: &Path,
+    source: AgentProvider,
+    live: bool,
     mut on_message: impl FnMut(&str, &str, &str) -> std::io::Result<()>,
 ) -> std::io::Result<usize> {
     // Codex emits adjacent event and response records for the same message.
     // Only collapse such pairs; older event-only exchanges must remain intact.
     let mut previous: Option<(String, String, String)> = None;
     let mut messages = 0;
-    for (index, line) in BufReader::new(super::fsutil::open_regular_file(snapshot)?)
-        .lines()
-        .enumerate()
-    {
-        let line = line?;
-        if line.trim().is_empty() {
+    let mut reader = BufReader::new(super::fsutil::open_regular_file(snapshot)?);
+    let mut line = Vec::new();
+    for index in 0usize.. {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let v: Value = serde_json::from_str(&line).map_err(|error| {
+        let record = serde_json::from_slice(&line);
+        if live && !line.ends_with(b"\n") && record.as_ref().is_err_and(|e| e.is_eof()) {
+            break;
+        }
+        let v: Value = record.map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
@@ -987,5 +1002,67 @@ mod tests {
             "custom\n"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// An on-demand view of the selected conversation. Keep only dialogue in
+/// memory, with an explicit gap if old turns fall outside the IPC budget.
+#[derive(serde::Serialize)]
+pub struct Transcript {
+    messages: std::collections::VecDeque<(String, String)>,
+    omitted: bool,
+}
+
+pub fn transcript(dir: &Path, provider: AgentProvider, id: &str) -> Result<Transcript, String> {
+    let data = super::session::read_session(dir)?;
+    if data.last_provider() != provider || data.native_session_id(provider) != Some(id) {
+        return Err("Conversation changed. Reopen the transcript.".into());
+    }
+    let path = source_transcript_with_ancestry(&data, dir, provider, &TranscriptRoots::from_home(), false)
+        .ok_or("No saved conversation found for this session.")?;
+    read_dialogue(&path, provider)
+}
+
+fn read_dialogue(path: &Path, provider: AgentProvider) -> Result<Transcript, String> {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut transcript = Transcript { messages: Default::default(), omitted: false };
+    let mut bytes = 0;
+    read_records(path, provider, true, |role, _, text| {
+        let mut start = text.len().saturating_sub(LIMIT);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        transcript.omitted |= start > 0;
+        bytes += text.len() - start;
+        transcript.messages.push_back((role.to_owned(), text[start..].to_owned()));
+        while bytes > LIMIT || transcript.messages.len() > 2000 {
+            if let Some((_, old)) = transcript.messages.pop_front() {
+                bytes -= old.len();
+                transcript.omitted = true;
+            }
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?;
+    Ok(transcript)
+}
+
+#[test]
+fn only_the_live_view_tolerates_a_record_in_progress() {
+    let provider = AgentProvider::Claude;
+    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::write(&path, b"{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n{\"type\":").unwrap();
+    assert_eq!(read_dialogue(&path, provider).unwrap().messages.len(), 1);
+    assert!(visit_dialogue(&path, provider, |_, _, _| Ok(())).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn transcript_excludes_tool_records_and_deduplicates_codex_echoes() {
+    for provider in [AgentProvider::Claude, AgentProvider::Codex] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/migration/{provider}.jsonl"));
+        let view = read_dialogue(&path, provider).unwrap();
+        assert!(!view.omitted);
+        assert!(view.messages.iter().any(|(role, _)| role == "assistant"));
+        assert!(view.messages.iter().all(|(_, text)| !text.contains("git status --short")));
     }
 }

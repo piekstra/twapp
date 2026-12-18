@@ -293,7 +293,7 @@ fn create_calls(line: &str) -> Vec<String> {
 
 /// A shell call's command as one string: Codex passes it as a string or an
 /// argv array, alone or under `command` or `cmd`.
-fn command_text(v: &Value) -> String {
+pub(crate) fn command_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),

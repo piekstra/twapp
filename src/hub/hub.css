@@ -5793,3 +5793,34 @@ html:not(.dark) .menu-item.danger {
   object-fit: contain;
   image-rendering: pixelated;
 }
+
+.hub .transcript {
+  margin: auto;
+  width: min(780px, 94vw);
+  height: 84vh;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  color: var(--text-1);
+  background: var(--surface-0);
+  box-shadow: 0 18px 60px #0003;
+}
+.hub .transcript[open] { display: flex; flex-direction: column; }
+.transcript::backdrop { background: #10132366; }
+.transcript header, .transcript label { display: flex; align-items: center; gap: 12px; }
+.transcript > header, .transcript label { padding: 14px 20px; }
+.transcript > header { font-size: 16px; }
+.transcript span { color: var(--text-2); font-size: 13px; white-space: nowrap; }
+.transcript header span { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.transcript label { background: var(--surface-1); }
+.transcript input {
+  flex: 1; min-width: 0; font: inherit; color: inherit;
+  background: var(--surface-0); border: 1px solid #808080;
+  padding: 8px 10px; border-radius: 7px;
+}
+.transcript button { background: transparent; color: var(--text-2); border: 0; padding: 4px; cursor: pointer; }
+.transcript button:hover { color: var(--text-1); text-decoration: underline; }
+.transcript-body { overflow: auto; flex: 1; padding: 12px 20px; user-select: text; -webkit-user-select: text; }
+.transcript article { padding: 14px 0; border-bottom: 1px solid var(--line-strong); }
+.transcript article header { justify-content: space-between; margin-bottom: 6px; }
+.transcript article div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }

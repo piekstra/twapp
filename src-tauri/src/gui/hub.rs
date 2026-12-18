@@ -18,6 +18,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
 
 use crate::cli::session::{read_session, AgentProvider};
+use crate::cli::config::TerminalOptions;
 use crate::gui::types::GuiArgs;
 use crate::ptyd::{ClientEvent, PtydClient, SpawnRequest};
 use crate::status::proctree::Resources;
@@ -379,25 +380,41 @@ const CLAUDE_SETTINGS_VAR: &str = "TWAPP_CLAUDE_SETTINGS";
 /// A harness command with twapp's session context added: Claude takes it as
 /// an appended system prompt, Codex as developer instructions. Other
 /// harnesses have no such option and run unchanged.
-fn with_session_context(command: &str, dialogs: bool) -> String {
-    let insert = |command: &str, program: &str, args: &str| -> Option<String> {
-        // The program starts the command or follows the `cd ... && ` prefix
-        // a conversation begun elsewhere resumes with.
-        let at = if command.starts_with(program) {
-            0
-        } else {
-            command.find(&format!("&& {}", program)).map(|i| i + 3)?
-        };
-        let end = at + program.len();
-        Some(format!("{}{}{}", &command[..end], args, &command[end..]))
+fn with_session_context(command: &str, settings: bool, options: TerminalOptions, model: Option<&str>) -> String {
+    // Only match the generated launcher, never a mention in the prompt.
+    let launch = command.strip_prefix("cd '")
+        .and_then(|rest| rest.split_once("' && "))
+        .map_or(command, |(_, program)| program);
+    let insert = |program: &str, args: &str| -> Option<String> {
+        let rest = launch.strip_prefix(program)?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        Some(format!("{}{args}{rest}", &command[..command.len() - rest.len()]))
     };
     let mut claude = format!(" --append-system-prompt \"${}\"", SESSION_CONTEXT_VAR);
-    if dialogs {
+    if settings {
         claude.push_str(&format!(" --settings \"${}\"", CLAUDE_SETTINGS_VAR));
     }
-    let codex = format!(" -c \"developer_instructions=\\\"${}\\\"\"", SESSION_CONTEXT_VAR);
-    insert(command, "claude", &claude)
-        .or_else(|| insert(command, "codex", &codex))
+    let mut codex = format!(" -c \"developer_instructions=\\\"${}\\\"\"", SESSION_CONTEXT_VAR);
+    if !options.native_footer {
+        codex.push_str(r#" -c 'tui.status_line=["model","weekly-limit","context-remaining"]'"#);
+    }
+    if options.codex_inline {
+        codex.push_str(" --no-alt-screen");
+    }
+    if let Some(model) = model {
+        let model = crate::cli::session::shell_escape_single(model);
+        // A new session already carries its pin. Restarts rebuild the command.
+        if !launch.starts_with("claude --model ") {
+            claude.push_str(&format!(" --model '{model}'"));
+        }
+        if !launch.starts_with("codex -c model=") {
+            codex.push_str(&format!(" -c model='{model}'"));
+        }
+    }
+    insert("claude", &claude)
+        .or_else(|| insert("codex", &codex))
         .unwrap_or_else(|| command.to_string())
 }
 
@@ -1198,6 +1215,10 @@ impl Hub {
         }
     }
 
+    pub(super) fn has_main_pty(&self, key: &str, id: u64) -> bool {
+        self.inner.lock().tab(key, MAIN_TAB).is_some_and(|t| t.pty == Some(id))
+    }
+
     pub fn is_hosted(&self, key: &str) -> bool {
         self.inner.lock().sessions.iter().any(|s| s.key == key)
     }
@@ -1669,6 +1690,8 @@ impl Hub {
                 provider,
                 started_at,
                 previous,
+                info.id,
+                info.shell_pid,
             );
         }
         self.emit_changed();
@@ -1716,17 +1739,42 @@ impl Hub {
         let mut env = agent_env(key, args.brief.as_deref());
         // Every session gets the hook while any route takes dialogs; it asks
         // only where its session's own route does.
-        let hook = crate::cli::config::get_slack_routes().iter().any(|r| r.permission_dialogs).then(std::env::current_exe).and_then(Result::ok);
-        let dialogs = hook.is_some();
-        if let Some(twapp) = hook {
-            env.push((CLAUDE_SETTINGS_VAR.to_string(), crate::cli::approvals::claude_settings(&twapp)));
+        let options = crate::cli::config::terminal_options();
+        let dialogs = crate::cli::config::get_slack_routes().iter().any(|r| r.permission_dialogs);
+        let settings = args.provider == AgentProvider::Claude && (dialogs || !options.native_footer);
+        if settings {
+            let twapp = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut value = if dialogs {
+                serde_json::from_str(&crate::cli::approvals::claude_settings(&twapp)).map_err(|e| e.to_string())?
+            } else {
+                serde_json::json!({})
+            };
+            if !options.native_footer {
+                let path = crate::cli::session::shell_escape_single(&twapp.to_string_lossy());
+                value["statusLine"] = serde_json::json!({
+                    "type": "command", "command": format!("'{path}' prompt-footer"), "padding": 0
+                });
+            }
+            env.push((CLAUDE_SETTINGS_VAR.to_string(), value.to_string()));
         }
+        let model = current.as_ref().and_then(|data| data.launch_model.as_ref())
+            .filter(|(provider, _)| *provider == args.provider)
+            .map(|(_, name)| name.as_str());
         Ok((
             SpawnRequest {
                 session_key: key.to_string(),
                 tab: MAIN_TAB.to_string(),
                 cwd: key.to_string(),
-                command: args.command.as_deref().map(|c| with_session_context(c, dialogs)),
+                command: args.command.as_deref().map(|c| {
+                    let command = with_session_context(c, settings, options, model);
+                    // Only a local writer can prove the new thread belongs to this PTY.
+                    if args.provider == AgentProvider::Codex && args.capture_started_at.is_some() {
+                        if let Some(rest) = command.strip_prefix("codex ") {
+                            return format!("codex --no-daemon {rest}");
+                        }
+                    }
+                    command
+                }),
                 prefill: args.prefill.clone(),
                 env,
                 rows,
@@ -4235,29 +4283,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn native_command(command: &str, settings: bool) -> String {
+        with_session_context(command, settings, TerminalOptions { native_footer: true, codex_inline: false }, None)
+    }
+
+    #[test]
+    fn terminal_preferences_follow_every_agent_start() {
+        let opts = TerminalOptions { codex_inline: true, ..Default::default() };
+        for cmd in ["codex", "codex resume thread", "codex fork thread"] {
+            let command = with_session_context(cmd, false, opts, Some("example"));
+            assert!(command.contains("--no-alt-screen"));
+            assert!(command.contains(r#"["model","weekly-limit","context-remaining"]"#));
+            assert!(command.contains("-c model='example'"));
+        }
+        let pinned = with_session_context("claude --model 'example'", true, opts, Some("example"));
+        assert_eq!(pinned.matches("--model").count(), 1);
+        let fork = with_session_context("cd '/work' && claude --model 'm'", true, opts, Some("m"));
+        assert_eq!(fork.matches("--model").count(), 1);
+        assert_eq!(native_command("codex-helper", true), "codex-helper");
+        assert!(!native_command("codex 'explain && claude'", true).contains("--settings"));
+        assert!(pinned.contains("--settings"));
+        assert!(!pinned.contains("tui."));
+    }
+
     #[test]
     fn harness_commands_carry_the_session_context() {
         assert_eq!(
-            with_session_context("cd '/w' && claude --resume abc --chrome", false),
+            native_command("cd '/w' && claude --resume abc --chrome", false),
             "cd '/w' && claude --append-system-prompt \"$TWAPP_SESSION_CONTEXT\" --resume abc --chrome"
         );
         assert_eq!(
-            with_session_context("codex resume t1 -C '/w'", false),
+            native_command("codex resume t1 -C '/w'", false),
             "codex -c \"developer_instructions=\\\"$TWAPP_SESSION_CONTEXT\\\"\" resume t1 -C '/w'"
         );
-        assert_eq!(with_session_context("agy --workspace /w", false), "agy --workspace /w");
+        assert_eq!(native_command("agy --workspace /w", false), "agy --workspace /w");
         assert_eq!(
-            with_session_context("claude --resume abc", true),
+            native_command("claude --resume abc", true),
             "claude --append-system-prompt \"$TWAPP_SESSION_CONTEXT\" --settings \"$TWAPP_CLAUDE_SETTINGS\" --resume abc"
         );
-        assert!(!with_session_context("codex resume t1", true).contains("--settings"));
+        assert!(!native_command("codex resume t1", true).contains("--settings"));
         assert!(!SESSION_CONTEXT.contains('"') && !SESSION_CONTEXT.contains('\\'));
     }
 
     #[test]
     fn the_shell_hands_the_harness_the_whole_session_context() {
         let argv = |program: &str, command: &str| {
-            let script = format!("{}() {{ printf '%s\\n' \"$@\"; }}; {}", program, with_session_context(command, false));
+            let script = format!("{}() {{ printf '%s\\n' \"$@\"; }}; {}", program, native_command(command, false));
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", &script])
                 .env(SESSION_CONTEXT_VAR, SESSION_CONTEXT)

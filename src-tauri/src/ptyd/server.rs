@@ -159,6 +159,7 @@ struct Ring {
     len: usize,
     capacity: usize,
     wrapped: bool,
+    modes: super::modes::Modes,
 }
 
 impl Ring {
@@ -168,6 +169,7 @@ impl Ring {
             len: 0,
             capacity,
             wrapped: false,
+            modes: Default::default(),
         }
     }
 
@@ -177,21 +179,20 @@ impl Ring {
         while self.len > self.capacity && self.chunks.len() > 1 {
             let dropped = self.chunks.pop_front().unwrap();
             self.len -= dropped.len();
+            self.modes.feed(&dropped);
             self.wrapped = true;
         }
     }
 
-    /// The buffered output. Once older output has been dropped the buffer
-    /// starts mid-stream, so replay begins after the first newline instead.
+    /// Return buffered output, restoring modes at a safe replay boundary
+    /// when the ring has dropped older output.
     fn snapshot(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len);
         for c in &self.chunks {
             out.extend_from_slice(c);
         }
         if self.wrapped {
-            if let Some(pos) = out.iter().position(|&b| b == b'\n') {
-                out.drain(..=pos);
-            }
+            return self.modes.clone().replay(&out);
         }
         out
     }
@@ -748,5 +749,32 @@ mod tests {
         let mut r = Ring::new(4);
         r.push(b"0123456789");
         assert_eq!(r.snapshot(), b"0123456789");
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::Ring;
+
+    #[test]
+    fn wrapped_replay_recovers_the_modes_at_the_start_of_the_visible_frame() {
+        let mut ring = Ring::new(12);
+        ring.push(b"\x1b[?1049h\x1b[?10");
+        ring.push(b"03;1006;2004h\x1b[?1004h");
+        ring.push(b"redraw");
+        let restored = b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004hredraw";
+        assert_eq!(ring.snapshot(), restored);
+        assert_eq!(ring.snapshot(), restored);
+        ring.push(b"\x1b[?1049;1003;1006;2004;1004l\n");
+        ring.push(b"shell");
+        assert_eq!(ring.snapshot(), b"shell");
+    }
+
+    #[test]
+    fn a_control_string_cannot_enable_mouse_on_replay() {
+        let mut ring = Ring::new(14);
+        ring.push(b"\x1b]0;\x1b[?1003h title");
+        ring.push(b"end\x07hello");
+        assert_eq!(ring.snapshot(), b"hello");
     }
 }
