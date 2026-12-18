@@ -1,8 +1,21 @@
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
+    recentDeployments: deployments(last: 100, orderBy: {field: CREATED_AT, direction: ASC}) { nodes { environment } }
     pullRequest(number: $number) {
-      title body state isDraft createdAt updatedAt
+      title body bodyHTML state isDraft createdAt updatedAt
       author { login }
+      mergedAt mergeCommit { oid }
+      lastCommit: commits(last: 1) { nodes { commit {
+        deployments(last: 20) { nodes {
+          environment state createdAt
+          latestStatus { state environmentUrl logUrl }
+        } }
+        statusCheckRollup { contexts(first: 100) { totalCount nodes {
+          __typename
+          ... on CheckRun { name status conclusion detailsUrl }
+          ... on StatusContext { context state targetUrl }
+        } } }
+      } } }
       baseRefName headRefName additions deletions changedFiles mergeable reviewDecision
       labels(first: 20) { nodes { name } }
       commits(last: 100) {
@@ -10,18 +23,13 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { commit {
           oid messageHeadline committedDate
           author { name user { login } }
-          statusCheckRollup { contexts(first: 100) { nodes {
-            __typename
-            ... on CheckRun { name status conclusion detailsUrl }
-            ... on StatusContext { context state targetUrl }
-          } } }
         } }
       }
-      comments(first: 100) { totalCount nodes { author { login } createdAt body url } }
-      reviews(first: 100) { totalCount nodes { author { login } submittedAt state body url } }
+      comments(first: 100) { totalCount nodes { author { login } createdAt body bodyHTML url } }
+      reviews(first: 100) { totalCount nodes { author { login } submittedAt state body bodyHTML url } }
       reviewThreads(first: 100) { totalCount nodes {
         isResolved isOutdated path line originalLine diffSide
-        comments(first: 50) { nodes { author { login } createdAt body url diffHunk } }
+        comments(first: 50) { totalCount nodes { author { login } createdAt body url diffHunk } }
       } }
     }
   }

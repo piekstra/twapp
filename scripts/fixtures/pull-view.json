@@ -15,9 +15,10 @@
     "performance"
   ],
   "review": "changes_requested",
-  "mergeable": "mergeable",
+  "conflicts": false,
   "additions": 120,
   "deletions": 8,
+  "file_count": 3,
   "checks": [
     {
       "name": "test",
@@ -31,7 +32,7 @@
     },
     {
       "name": "label",
-      "state": "skipped",
+      "state": "inactive",
       "url": null
     },
     {
@@ -55,33 +56,6 @@
     }
   ],
   "commit_count": 2,
-  "files": [
-    {
-      "path": "src/cache.rs",
-      "previous_path": null,
-      "status": "added",
-      "additions": 20,
-      "deletions": 0,
-      "patch": "@@ -0,0 +1,20 @@\n+use std::time::Duration;\n+\n+const TTL: Duration = Duration::from_secs(60);\n+\n+pub struct Cache {\n+    map: HashMap<String, Entry>,\n+}\n+\n+impl Cache {\n+    pub fn get(&self, key: &str) -> Option<&Entry> {\n+        self.map.get(key).filter(|e| e.fresh())\n+    }\n+\n+    pub fn sweep(&mut self) {\n+        self.map.retain(|_, e| e.fresh());\n+    }\n+}\n+\n+// One sweep a minute keeps the map small.\n+pub const SWEEP: Duration = TTL;"
-    },
-    {
-      "path": "src/page_cache.rs",
-      "previous_path": "src/old_cache.rs",
-      "status": "renamed",
-      "additions": 4,
-      "deletions": 8,
-      "patch": "@@ -1,12 +1,8 @@\n use crate::cache::Cache;\n-use std::collections::HashMap;\n-\n-pub struct OldCache {\n-    pages: HashMap<String, String>,\n-}\n+pub struct PageCache(Cache);\n \n-impl OldCache {\n-    pub fn new() -> Self { Self { pages: HashMap::new() } }\n+impl PageCache {\n+    pub fn new() -> Self { Self(Cache::default()) }\n }\n \n fn unchanged() {}\n-fn removed() {}"
-    },
-    {
-      "path": "assets/logo.png",
-      "previous_path": null,
-      "status": "modified",
-      "additions": 0,
-      "deletions": 0,
-      "patch": null
-    }
-  ],
-  "file_count": 3,
   "timeline": [
     {
       "kind": "comment",
@@ -137,9 +111,64 @@
           "url": "https://github.com/acme/web/pull/7#discussion_r3"
         }
       ]
+    },
+    {
+      "path": "src/page_cache.rs",
+      "line": null,
+      "original_line": 12,
+      "resolved": false,
+      "outdated": false,
+      "diff_hunk": "@@ -10,3 +10,2 @@\n fn unchanged() {}\n-fn removed() {}",
+      "comments": [
+        {
+          "author": "riley-example",
+          "at": "2030-01-02T11:01:00Z",
+          "body": "Why remove this?",
+          "url": "https://github.com/acme/web/pull/7#discussion_r4"
+        }
+      ]
+    }
+  ],
+  "pictures": [
+    {
+      "src": "https://private-user-images.githubusercontent.com/1/map.png?jwt=a&x=1",
+      "alt": "Change map: who sees what",
+      "author": null,
+      "at": "2030-01-02T09:00:00Z",
+      "url": null
+    },
+    {
+      "src": "https://private-user-images.githubusercontent.com/2/timing.png?jwt=b",
+      "alt": "Hit rate over an hour",
+      "author": "riley-example",
+      "at": "2030-01-02T11:00:00Z",
+      "url": "https://github.com/acme/web/pull/7#pullrequestreview-1"
+    }
+  ],
+  "deploys": [
+    {
+      "environment": "Storybook",
+      "state": "failure",
+      "at": "2030-01-03T09:53:00Z",
+      "includes": null,
+      "deployed_at": null,
+      "preview": true,
+      "url": null,
+      "log_url": "https://ci.example.com/8"
+    },
+    {
+      "environment": "Preview – web",
+      "state": "success",
+      "at": "2030-01-03T09:52:00Z",
+      "includes": true,
+      "deployed_at": null,
+      "preview": true,
+      "url": "https://web-7.example.com",
+      "log_url": "https://ci.example.com/7"
     }
   ],
   "truncated": [
-    "only the first 100 of 140 comments"
+    "only the first 100 of 140 comments",
+    "only the first 50 comments of 1 long thread"
   ]
 }
