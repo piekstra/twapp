@@ -1035,7 +1035,7 @@ export default function Hub() {
         ))}
       {!split && sidebarSide === "left" && (layout.sidebarThin ? thin("left", "sidebar", toggleSidebar) : sidebar(false))}
 
-      <main className="hub-main">
+      <main className="hub-main" tabIndex={-1}>
         <DiskAnnouncer disk={hub.disk} />
         {(restartError || opening || hub.restart || slackStopped.length > 0 || showDiskNote) && (
           <div className="window-banners">

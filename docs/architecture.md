@@ -1673,10 +1673,17 @@ are woken (below); the rest resume only when selected.
   `kern.memorystatus_level`) and the one-minute load average, and holds the
   next one while free disk is under `restart.min_free_disk` GB, memory
   pressure is above normal, less than `restart.min_free_memory` percent of
-  memory is available, or the load is above `restart.max_load` (`admit`); the
-  hold is kept as the restart's `held` (`reason`, and `free_percent` and
-  `min_free_percent` for memory or `value` and `limit` for disk and load) for
-  the note and `--dry-run`. An agent that has not started within `START_WITHIN`, or
+  memory is available, or the load is above `restart.max_load` (`admit`). The
+  hold is kept with the restart for the note and `--dry-run`, read and written
+  only through `Restart::hold` and `set_hold`: `held` carries only the two
+  original memory reasons (`pressure`, `low_memory`, with `free_percent` and
+  `min_free_percent`), and the later ones (`low_disk`, `load`, with `value`
+  and `limit`) go in `held_for`. A release that does not know a reason fails
+  to read the whole record and sets it aside, losing the sessions still to
+  wake, so a release that rolls back must find only reasons it knows in
+  `held`: a new reason goes in `held_for`, never in `held`.
+  `twapp wake --last-active --json` reports the hold as `held` with
+  `reason` and only its own pair of fields. An agent that has not started within `START_WITHIN`, or
   that stops again, is marked failed; it may show no agent for `GONE_FOR`
   first, and a failed one that turns out to run counts as awake. Each step is written before it is
   taken, so a window that quits midway goes on from there.

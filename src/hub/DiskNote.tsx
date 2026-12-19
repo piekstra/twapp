@@ -57,13 +57,23 @@ export function dismissAt(before: Level | null, level: Level): Level {
 
 /** Free disk space, next to the version in the panel footer; focus or hover shows the details. */
 export function DiskFree({ disk }: { disk: DiskState }) {
-  const details = diskTitle(disk, Date.now());
   return (
-    <span className={`disk-free level-${disk.level}`} title={details} tabIndex={0}>
+    <span className={`disk-free level-${disk.level}`} tabIndex={0} aria-describedby="disk-free-details">
       {footerText(disk)}
-      <span className="sr-only"> {details}</span>
+      <span className="disk-free-details" id="disk-free-details" role="tooltip">
+        {diskTitle(disk, Date.now())}
+      </span>
     </span>
   );
+}
+
+/** After the note's button is gone: the terminal when one shows, else the main region. */
+function focusAfterDismiss() {
+  window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
+  requestAnimationFrame(() => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    document.querySelector<HTMLElement>("main.hub-main")?.focus({ preventScroll: true });
+  });
 }
 
 /** Announces a change of level to screen readers; stays mounted so the first warning is heard. */
@@ -92,8 +102,8 @@ export default function DiskNote({ disk, onDismiss }: { disk: DiskState; onDismi
           className="button ghost small"
           onClick={() => {
             onDismiss(disk.level);
-            // The button goes with the note: give focus back to the terminal.
-            window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
+            // The button goes with the note: focus must not fall to the page.
+            focusAfterDismiss();
           }}
         >
           Dismiss

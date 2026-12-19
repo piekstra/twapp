@@ -53,13 +53,22 @@ try {
         const reading = page.locator('.disk-free');
         await reading.waitFor();
         assert.equal(await reading.evaluate((el) => el.firstChild.textContent), level === 'ok' ? `${free} GB free` : `${free} GB free · ${level}`);
-        // The details are reachable by keyboard and read out, not only in a tooltip.
-        assert.equal(await reading.getAttribute('tabindex'), '0');
-        assert.ok((await reading.locator('.sr-only').innerText()).includes('none is woken after a restart below 40 GB'));
+        // The details show on keyboard focus, inside the window, and are its description.
+        const details = page.locator('#disk-free-details');
+        assert.equal(await details.isVisible(), false);
+        // Focus after a key press: :focus-visible applies as for a keyboard user.
+        await page.keyboard.press('Shift');
+        await reading.focus();
+        assert.ok(await reading.evaluate((el) => el.matches(':focus-visible')));
+        assert.ok(await details.isVisible(), 'details show on keyboard focus');
+        assert.ok((await details.innerText()).includes('none is woken after a restart below 40 GB'));
+        const db = await details.boundingBox();
+        assert.ok(db.x >= 0 && db.x + db.width <= 1280 && db.y >= 0, `details off screen at ${width}`);
+        if (width === 260) await page.screenshot({ path: path.join(dir, `disk-details-${level}-${theme}.png`) });
+        await reading.evaluate((el) => el.blur());
         assert.equal(await page.locator('.disk-announcer').innerText(), { ok: '', low: 'Disk low', critical: 'Disk critically low' }[level]);
         assert.ok((await reading.getAttribute('class')).includes(`level-${level}`));
-        const title = await reading.getAttribute('title');
-        assert.ok(title.includes('removed 12 items, 4 GB'), title);
+        assert.ok((await page.locator('#disk-free-details').textContent()).includes('removed 12 items, 4 GB'));
         // Footer items stay inside the sidebar.
         const footer = await page.locator('.panel-footer').boundingBox();
         for (const el of await page.locator('.panel-footer > *').all()) {
@@ -78,8 +87,11 @@ try {
           await page.screenshot({ path: path.join(dir, `disk-${level}-${theme}.png`) });
         }
         if (level !== 'ok') {
-          await note.getByRole('button', { name: 'Dismiss' }).click();
+          await note.getByRole('button', { name: 'Dismiss' }).focus();
+          await page.keyboard.press('Enter');
           assert.equal(await note.count(), 0);
+          await page.waitForTimeout(50);
+          assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'BODY', 'focus fell to the page');
           // Light-theme contrast of the low reading: at least 4.5:1 on its surface.
           if (level === 'low' && theme === 'light') {
             const ratio = await reading.evaluate((el) => {

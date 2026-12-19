@@ -79,8 +79,9 @@ impl DiskWatch {
             let (tell, told) = crossing(inner.told, s);
             if tell {
                 log::info!("disk: {} free, under a threshold; telling the sessions at work", disk::gb(s.free_bytes));
+                // The two hours run from the latest crossing.
                 for key in working() {
-                    inner.pending.entry(key).or_insert_with(Instant::now);
+                    inner.pending.insert(key, Instant::now());
                 }
             }
             if told == Some(Level::Ok) {
@@ -228,6 +229,18 @@ mod tests {
         assert_eq!(w.due(&["/a".into()]).len(), 1);
         assert_eq!(deliver(&w, &["/a"]).len(), 1);
         assert!(deliver(&w, &["/a"]).is_empty());
+    }
+
+    #[test]
+    fn a_worse_crossing_restarts_the_delivery_window() {
+        let w = watch();
+        w.read(at(70), working);
+        let old = Instant::now().checked_sub(DELIVER_WITHIN - Duration::from_secs(60)).unwrap();
+        w.inner.lock().pending.insert("/a".into(), old);
+        w.read(at(30), working);
+        assert!(w.inner.lock().pending["/a"].elapsed() < Duration::from_secs(60));
+        let due = deliver(&w, &["/a"]);
+        assert!(due[0].1.contains("stop writing large files now"));
     }
 
     #[test]

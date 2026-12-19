@@ -431,8 +431,36 @@ struct ReportRestart {
     booted_at: Option<String>,
     started: bool,
     settled: bool,
-    held: Option<Hold>,
+    held: Option<ReportHold>,
     sessions: Vec<ReportSession>,
+}
+
+/// A hold as `--json` reports it: the reason and only its own fields, zero
+/// included.
+#[derive(Debug, PartialEq, Serialize)]
+struct ReportHold {
+    reason: HoldReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_free_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<u64>,
+}
+
+impl From<Hold> for ReportHold {
+    fn from(h: Hold) -> Self {
+        let memory = h.first_reasons();
+        Self {
+            reason: h.reason,
+            free_percent: memory.then_some(h.free_percent),
+            min_free_percent: memory.then_some(h.min_free_percent),
+            value: (!memory).then_some(h.value),
+            limit: (!memory).then_some(h.limit),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -453,7 +481,7 @@ impl From<&Restart> for ReportRestart {
             booted_at: r.booted_at.clone(),
             started: r.started,
             settled: r.settled(),
-            held: r.hold(),
+            held: r.hold().map(Into::into),
             sessions: r
                 .sessions
                 .iter()
@@ -530,6 +558,16 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_reported_hold_carries_only_its_own_fields() {
+        let disk = Hold { reason: HoldReason::LowDisk, value: 0, limit: 40, ..Default::default() };
+        let v = serde_json::to_value(ReportHold::from(disk)).unwrap();
+        assert_eq!(v, serde_json::json!({"reason": "low_disk", "value": 0, "limit": 40}));
+        let memory = Hold { reason: HoldReason::LowMemory, free_percent: 20, min_free_percent: 25, ..Default::default() };
+        let v = serde_json::to_value(ReportHold::from(memory)).unwrap();
+        assert_eq!(v, serde_json::json!({"reason": "low_memory", "free_percent": 20, "min_free_percent": 25}));
+    }
     use super::*;
 
     fn agent(name: &str, since: &str, background: &[&str]) -> Agent {
