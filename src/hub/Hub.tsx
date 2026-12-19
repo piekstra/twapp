@@ -24,6 +24,7 @@ import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
 import type { LauncherView } from "../types";
 import RestartNote from "./RestartNote";
+import DiskNote, { DiskAnnouncer, DiskFree, dismissAt, keptDismissal, noteShown } from "./DiskNote";
 import SlackNote, { stoppedRoutes } from "./SlackNote";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
@@ -851,6 +852,13 @@ export default function Hub() {
   };
   const needingCount = sessions.filter((s) => s.attention).length;
   const slackStopped = stoppedRoutes(hub.sessions);
+  // Kept here, not in the note, so it lasts while the banners unmount.
+  const [diskDismissed, setDiskDismissed] = useState<"ok" | "low" | "critical" | null>(null);
+  const keptDiskDismissal = keptDismissal(diskDismissed, hub.disk);
+  useEffect(() => {
+    if (keptDiskDismissal !== diskDismissed) setDiskDismissed(keptDiskDismissal);
+  }, [keptDiskDismissal, diskDismissed]);
+  const showDiskNote = noteShown(hub.disk, keptDiskDismissal);
   const split = layout.mode === "split";
   const sidebarSide: "left" | "right" = layout.mode === "left" ? "left" : "right";
 
@@ -940,6 +948,7 @@ export default function Hub() {
           <span className="footer-back-key">⌘[</span>
         </button>
       )}
+      {hub.disk && <DiskFree disk={hub.disk} />}
       <button
         className={`version-button${updateInfo ? " has-update" : ""}`}
         onClick={() => {
@@ -1026,10 +1035,14 @@ export default function Hub() {
         ))}
       {!split && sidebarSide === "left" && (layout.sidebarThin ? thin("left", "sidebar", toggleSidebar) : sidebar(false))}
 
-      <main className="hub-main">
-        {(restartError || opening || hub.restart || slackStopped.length > 0) && (
+      <main className="hub-main" tabIndex={-1}>
+        <DiskAnnouncer disk={hub.disk} />
+        {(restartError || opening || hub.restart || slackStopped.length > 0 || showDiskNote) && (
           <div className="window-banners">
             {hub.restart && <RestartNote restart={hub.restart} onSelect={hub.select} />}
+            {hub.disk && showDiskNote && (
+              <DiskNote disk={hub.disk} onDismiss={(level) => setDiskDismissed((before) => dismissAt(before, level))} />
+            )}
             {slackStopped.map((r) => <SlackNote key={`${r.route} ${r.error}`} route={r} />)}
             {restartError && (
               <div className="opening-banner error" role="alert">

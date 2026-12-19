@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { hubApi, type CompletedTask, type HubSnapshot, type RestartReport, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
+import { hubApi, type CompletedTask, type DiskState, type HubSnapshot, type RestartReport, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
 
 export interface HubState {
   sessions: SessionView[];
@@ -16,6 +16,8 @@ export interface HubState {
   completed: CompletedTask[];
   /** The last restart that stopped agents, until dismissed. */
   restart: RestartReport | null;
+  /** Free disk space, once read. */
+  disk: DiskState | null;
 }
 
 /**
@@ -32,6 +34,7 @@ export function useHub() {
     resources: {},
     completed: [],
     restart: null,
+    disk: null,
   });
   const refetching = useRef(false);
   const pendingRefetch = useRef(false);
@@ -55,6 +58,7 @@ export function useHub() {
           resources: Object.fromEntries(snap.sessions.map((s) => [s.key, s.resources ?? null])),
           completed: snap.completed ?? [],
           restart: snap.restart ?? null,
+          disk: snap.disk ?? null,
         };
       });
     } catch (error) {

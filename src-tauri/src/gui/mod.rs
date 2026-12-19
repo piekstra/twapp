@@ -3,6 +3,7 @@ pub mod watch;
 mod codex_capture;
 pub mod config;
 pub mod disk;
+mod disk_watch;
 pub mod files;
 pub mod efforts;
 pub mod gh_runs;

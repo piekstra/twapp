@@ -133,6 +133,18 @@ twapp progress "Load rows" --total 5000 --match 'processed=(\d+)' -- python load
 - Give every background command a description, also one that only waits ("Wait for the 15:18 sync"): without one the window names only a loop that sleeps until a time or a condition, and shows the shell text of anything else, from its first command after any `cd` and variables.
 - Commands that write a status feed themselves already show their progress; do not wrap them. `twapp progress` wraps a command as it starts and cannot pick up one already running.
 
+## Disk: keeping free space
+
+A nearly full disk can crash the Mac, so every session keeps the disk in mind. `twapp disk` prints the free space and the thresholds, and what a disk guard last removed when one is installed; it exits 1 below the warning threshold.
+
+- Before work that writes gigabytes (renders, video, datasets, large builds), run `twapp disk --need <GB>` with about what it will write. Exit 1 means it would leave the disk under the threshold: write less, clean up first, or record a `twapp decision` when only the user can free the space.
+- Keep the intermediates of one job in one scratch folder and empty it when the step ends; keep the final and what is needed to make it again, never several copies of the same output. In the session's notes, say where large files are and how big.
+- When work merges or finishes, remove what it made that can be rebuilt: its worktree, `target/`, `node_modules/`, caches, test output.
+- When free space falls under a threshold, the window sends the sessions working at that moment one message once their turn ends. Act on it: stop or shrink large writes and remove rebuildable output you made.
+- After a restart, the window wakes sessions one at a time with a pause, and wakes none while free space is under `restart.min_free_disk`.
+
+When `twapp disk` reports a disk guard's last pass, a job outside twapp removes some rebuildable output on its own; what it removes is the user's setup, so clean up after your own work all the same.
+
 ## Notes
 
 `twapp note add "<text>"` adds a note the user sees in the session's panel; `twapp note list`, `twapp note remove <id>`. Notes are for the user: decisions to make, things to verify later.

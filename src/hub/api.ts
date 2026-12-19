@@ -399,6 +399,20 @@ export interface HubSnapshot {
   completed?: CompletedTask[];
   /** The last restart that stopped agents, until the user dismisses its note. */
   restart?: RestartReport | null;
+  /** Free disk space and its thresholds, once the window has read them. */
+  disk?: DiskState | null;
+}
+
+export interface DiskState {
+  free_bytes: number;
+  total_bytes: number;
+  /** Sessions at work are told below this (`disk.warn_below`). */
+  warn_below_bytes: number;
+  /** Below this no session a restart stopped is woken (`restart.min_free_disk`). */
+  min_free_bytes: number;
+  level: "ok" | "low" | "critical";
+  /** The disk guard's last pass. */
+  guard?: { at: number; freed_kib: number; removed: number } | null;
 }
 
 export interface RestartReport {
@@ -408,7 +422,7 @@ export interface RestartReport {
   started: boolean;
   /** None of them is waiting or starting. */
   settled: boolean;
-  /** Why the next one is not started yet, while the Mac is short of memory. */
+  /** Why the next one is not started yet, while the Mac is short of memory or disk, or busy. */
   held?: string | null;
   sessions: { key: string; name: string; outcome: "waiting" | "starting" | "woken" | "told" | "failed"; error: string | null }[];
 }

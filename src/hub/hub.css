@@ -37,6 +37,8 @@
   /* The state reds are tuned for dots; small text on a light surface needs
      a darker one to keep 4.5:1. */
   --state-alert-text: #c62a2f;
+  /* The same for the yellow, which is about 2:1 on white. */
+  --state-your-turn-text: #8a5d00;
   --state-quiet: #b4b4bd;
   --done: #1b6e40;
   --done-soft: rgba(27, 110, 64, 0.1);
@@ -77,6 +79,7 @@
   --state-your-turn: #f5b83d;
   --state-error: #ff6b6b;
   --state-alert-text: #ff6b6b;
+  --state-your-turn-text: #f5b83d;
   --state-quiet: #555563;
   --done: #4cc38a;
   --done-soft: rgba(76, 195, 138, 0.14);
@@ -424,6 +427,7 @@ kbd {
 }
 
 .panel-footer {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3420,6 +3424,77 @@ html:not(.dark) .menu-item.danger {
 
 .restart-note.error {
   border-color: var(--state-error);
+}
+
+.restart-note.warn {
+  border-color: var(--state-your-turn);
+}
+
+.disk-free {
+  color: var(--text-3);
+  font: 11px var(--font-mono);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.disk-free.level-low {
+  color: var(--state-your-turn-text);
+}
+
+/* The details, shown on hover and on keyboard focus (a title shows on hover
+   only). Placed against the footer, so they stay inside the sidebar on
+   either side of the window. */
+.disk-free-details {
+  display: none;
+  position: absolute;
+  right: 8px;
+  bottom: calc(100% + 6px);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+  color: var(--text-1);
+  font: 11px/1.4 var(--font-ui);
+  font-weight: 400;
+  white-space: pre-line;
+  z-index: 20;
+}
+
+/* Covers the gap down to the reading, so the pointer can move onto them. */
+.disk-free-details::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 16px;
+}
+
+.disk-free:hover .disk-free-details,
+.disk-free:focus-visible .disk-free-details {
+  display: block;
+}
+
+.disk-free.details-closed .disk-free-details {
+  display: none;
+}
+
+.hub-main:focus {
+  outline: none;
+}
+
+.disk-free:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.disk-free.level-critical {
+  color: var(--state-alert-text);
+  font-weight: 600;
 }
 
 .restart-note-line {
