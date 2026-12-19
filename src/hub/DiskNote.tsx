@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DiskState } from "./api";
 
 const GB = 1_000_000_000;
@@ -57,8 +58,22 @@ export function dismissAt(before: Level | null, level: Level): Level {
 
 /** Free disk space, next to the version in the panel footer; focus or hover shows the details. */
 export function DiskFree({ disk }: { disk: DiskState }) {
+  // Escape closes the details until the next focus or pointer entry.
+  const [closed, setClosed] = useState(false);
   return (
-    <span className={`disk-free level-${disk.level}`} tabIndex={0} aria-describedby="disk-free-details">
+    <span
+      className={`disk-free level-${disk.level}${closed ? " details-closed" : ""}`}
+      tabIndex={0}
+      aria-describedby="disk-free-details"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !closed) {
+          e.stopPropagation();
+          setClosed(true);
+        }
+      }}
+      onFocus={() => setClosed(false)}
+      onMouseEnter={() => setClosed(false)}
+    >
       {footerText(disk)}
       <span className="disk-free-details" id="disk-free-details" role="tooltip">
         {diskTitle(disk, Date.now())}

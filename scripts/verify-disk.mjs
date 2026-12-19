@@ -18,15 +18,15 @@ const disk = (free, level) => ({
 const browser = await chromium.launch({ headless: true });
 const results = [];
 try {
-  for (const theme of ['light', 'dark']) {
+  for (const [theme, side] of [['light', 'right'], ['dark', 'right'], ['light', 'left'], ['dark', 'left']]) {
     for (const width of [260, 340, 480]) {
       for (const [free, level] of [[200, 'ok'], [66, 'low'], [31, 'critical']]) {
         const snapshot = { ...base, selected: base.sessions[0].key, disk: disk(free, level) };
         const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
         const page = await context.newPage();
         await page.route('https://api.github.com/**', r => r.abort());
-        await page.addInitScript(({ theme, snapshot, width }) => {
-          localStorage.setItem('twapp-layout', JSON.stringify({ mode: 'right', sidebarWidth: width, switcherCollapsedLanes: [] }));
+        await page.addInitScript(({ theme, snapshot, width, side }) => {
+          localStorage.setItem('twapp-layout', JSON.stringify({ mode: side, sidebarWidth: width, switcherCollapsedLanes: [] }));
           window.__THEME = theme;
           let counter = 0;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -48,7 +48,7 @@ try {
               return null;
             },
           };
-        }, { theme, snapshot, width });
+        }, { theme, snapshot, width, side });
         await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
         const reading = page.locator('.disk-free');
         await reading.waitFor();
@@ -63,8 +63,21 @@ try {
         assert.ok(await details.isVisible(), 'details show on keyboard focus');
         assert.ok((await details.innerText()).includes('none is woken after a restart below 40 GB'));
         const db = await details.boundingBox();
-        assert.ok(db.x >= 0 && db.x + db.width <= 1280 && db.y >= 0, `details off screen at ${width}`);
-        if (width === 260) await page.screenshot({ path: path.join(dir, `disk-details-${level}-${theme}.png`) });
+        const fb = await page.locator('.panel-footer').boundingBox();
+        assert.ok(db.x >= fb.x && db.x + db.width <= fb.x + fb.width + 0.5 && db.y >= 0, `details outside the sidebar at ${side} ${width}`);
+        // The pointer can move from the reading onto them without closing them.
+        const rb = await reading.boundingBox();
+        await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
+        await page.mouse.move(rb.x + rb.width / 2, db.y + db.height - 2, { steps: 8 });
+        assert.ok(await details.isVisible(), 'details close on the way to them');
+        // Escape closes them, and focus or pointer entry brings them back.
+        await reading.focus();
+        await page.keyboard.press('Escape');
+        assert.equal(await details.isVisible(), false, 'Escape closes the details');
+        await page.mouse.move(0, 0);
+        await reading.hover();
+        assert.ok(await details.isVisible());
+        if (width === 260) await page.screenshot({ path: path.join(dir, `disk-details-${level}-${theme}-${side}.png`) });
         await reading.evaluate((el) => el.blur());
         assert.equal(await page.locator('.disk-announcer').innerText(), { ok: '', low: 'Disk low', critical: 'Disk critically low' }[level]);
         assert.ok((await reading.getAttribute('class')).includes(`level-${level}`));
@@ -83,7 +96,7 @@ try {
           assert.ok(text.includes(level === 'low' ? 'Disk low: 66 GB free, under 80 GB' : 'Disk critically low: 31 GB free'), text);
           assert.ok(text.includes('The disk guard last ran 10 min ago'), text);
         }
-        if (width === 340) {
+        if (width === 340 && side === 'right') {
           await page.screenshot({ path: path.join(dir, `disk-${level}-${theme}.png`) });
         }
         if (level !== 'ok') {
@@ -105,7 +118,7 @@ try {
             assert.ok(ratio >= 4.5, `low reading contrast ${ratio.toFixed(2)}`);
           }
         }
-        results.push({ theme, width, level });
+        results.push({ theme, side, width, level });
         await context.close();
       }
     }
