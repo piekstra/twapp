@@ -76,6 +76,21 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// What writing `--need` GB would leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Need {
+    pub need_bytes: u64,
+    pub free_after_bytes: u64,
+    /// It leaves at least `disk.warn_below` free.
+    pub fits: bool,
+}
+
+pub fn need(s: &DiskState, need_gb: u64) -> Need {
+    let need_bytes = need_gb.saturating_mul(GB);
+    let free_after_bytes = s.free_bytes.saturating_sub(need_bytes);
+    Need { need_bytes, free_after_bytes, fits: free_after_bytes >= s.warn_below_bytes }
+}
+
 pub fn guard_path() -> PathBuf {
     home().join(".local/state/disk-guard/last-run.json")
 }
@@ -89,8 +104,17 @@ pub fn read_guard(path: &Path) -> Option<GuardRun> {
         #[serde(default)]
         removed: Vec<serde_json::Value>,
     }
-    let raw: Raw = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    Some(GuardRun { at: raw.at, freed_kib: raw.freed_kib, removed: raw.removed.len() })
+    // The guard is optional: no file is no guard. A file of another shape is
+    // logged once, so a change on its side does not go unnoticed.
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str::<Raw>(&text) {
+        Ok(raw) => Some(GuardRun { at: raw.at, freed_kib: raw.freed_kib, removed: raw.removed.len() }),
+        Err(e) => {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| log::warn!("disk: {} is not a disk guard pass twapp reads: {}", path.display(), e));
+            None
+        }
+    }
 }
 
 /// The disk now, with the thresholds from `config.yaml`.
@@ -135,8 +159,8 @@ pub fn report(s: &DiskState, need_gb: Option<u64>, now: i64) -> (String, i32) {
         }
     }
     if let Some(n) = need_gb {
-        let after = s.free_bytes.saturating_sub(n * GB);
-        if after < s.warn_below_bytes {
+        let after = need(s, n).free_after_bytes;
+        if !need(s, n).fits {
             out.push_str(&format!(
                 "Writing {} GB would leave {} free, under {}: write less, or free space first.\n",
                 n,
@@ -168,7 +192,14 @@ pub fn cmd_disk(need_gb: Option<u64>, json: bool) -> i32 {
     };
     let (text, code) = report(&s, need_gb, chrono::Utc::now().timestamp());
     if json {
-        match serde_json::to_string_pretty(&s) {
+        #[derive(Serialize)]
+        struct Out<'a> {
+            #[serde(flatten)]
+            state: &'a DiskState,
+            #[serde(flatten, skip_serializing_if = "Option::is_none")]
+            need: Option<Need>,
+        }
+        match serde_json::to_string_pretty(&Out { state: &s, need: need_gb.map(|n| need(&s, n)) }) {
             Ok(j) => println!("{}", j),
             Err(e) => {
                 eprintln!("twapp: {}", e);
@@ -232,6 +263,22 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_need_does_not_overflow() {
+        let (_, code) = report(&at(200), Some(u64::MAX), 0);
+        assert_eq!(code, 1);
+        let n = need(&at(200), u64::MAX);
+        assert_eq!((n.need_bytes, n.free_after_bytes, n.fits), (u64::MAX, 0, false));
+    }
+
+    #[test]
+    fn the_json_carries_the_answer_to_need() {
+        let n = need(&at(200), 50);
+        let v = serde_json::to_value(n).unwrap();
+        assert_eq!(v["free_after_bytes"], 150 * GB);
+        assert_eq!(v["fits"], true);
+    }
+
+    #[test]
     fn the_guards_last_run_is_read_and_shown() {
         let dir = std::env::temp_dir().join(format!("twapp-disk-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -243,6 +290,8 @@ mod tests {
         let (text, _) = report(&s, None, 1000 + 600);
         assert!(text.contains("last ran 10 min ago and removed 2 item(s), 4 GB"), "{}", text);
         assert!(read_guard(&dir.join("none.json")).is_none());
+        std::fs::write(&path, r#"{"when": "yesterday"}"#).unwrap();
+        assert!(read_guard(&path).is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 

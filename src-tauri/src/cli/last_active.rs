@@ -78,9 +78,15 @@ pub struct Restart {
     /// The user closed the window's note about it.
     #[serde(default)]
     pub dismissed: bool,
-    /// Why the next agent is not started yet, while the Mac is short of memory.
+    /// Why the next agent is not started yet, while the Mac is short of
+    /// memory. Only the reasons every release knows are written here: a
+    /// release that does not know a reason would set the whole record aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held: Option<Hold>,
+    held: Option<Hold>,
+    /// The same for the reasons added later (disk, load), which older
+    /// releases ignore. Read and set both through `hold()` and `set_hold()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_for: Option<Hold>,
     pub sessions: Vec<Stopped>,
 }
 
@@ -97,9 +103,9 @@ pub struct Hold {
     /// For `LowDisk`, the GB free and the GB the next agent waits for
     /// (`restart.min_free_disk`); for `Load`, the one-minute load average and
     /// the load it waits to fall under (`restart.max_load`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub value: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub limit: u64,
 }
 
@@ -117,7 +123,16 @@ pub enum HoldReason {
     Load,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Hold {
+    /// Whether every release since holds were recorded knows its reason.
+    fn first_reasons(&self) -> bool {
+        matches!(self.reason, HoldReason::Pressure | HoldReason::LowMemory)
+    }
+
     pub fn text(&self) -> String {
         match self.reason {
             HoldReason::Pressure => "waiting while macOS reports memory pressure".to_string(),
@@ -129,6 +144,20 @@ impl Hold {
 }
 
 impl Restart {
+    pub fn hold(&self) -> Option<Hold> {
+        self.held.or(self.held_for)
+    }
+
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        let (first, later) = match hold {
+            Some(h) if h.first_reasons() => (Some(h), None),
+            Some(h) => (None, Some(h)),
+            None => (None, None),
+        };
+        self.held = first;
+        self.held_for = later;
+    }
+
     pub fn settled(&self) -> bool {
         self.sessions.iter().all(|s| !matches!(s.outcome, Outcome::Waiting | Outcome::Starting))
     }
@@ -329,6 +358,7 @@ impl Record {
             started: false,
             dismissed: false,
             held: None,
+            held_for: None,
             sessions,
         });
         true
@@ -423,7 +453,7 @@ impl From<&Restart> for ReportRestart {
             booted_at: r.booted_at.clone(),
             started: r.started,
             settled: r.settled(),
-            held: r.held,
+            held: r.hold(),
             sessions: r
                 .sessions
                 .iter()
@@ -460,7 +490,7 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
     } else {
         let started = super::hub_link::wake_last_active()?;
         if !json {
-            println!("{}", if started { "Waking them in the window, a few at a time. `twapp wake --last-active --dry-run` shows how far it is." } else { "Nothing to wake." });
+            println!("{}", if started { "Waking them in the window, one at a time. `twapp wake --last-active --dry-run` shows how far it is." } else { "Nothing to wake." });
         }
         record = read(&path())?;
     }
@@ -478,7 +508,7 @@ fn list(dry_run: bool, json: bool) -> Result<i32, String> {
         return Ok(0);
     };
     println!("{}; {} sessions had a running agent:", restart.cause(), restart.sessions.len());
-    if let Some(hold) = restart.held.filter(|_| !restart.settled()) {
+    if let Some(hold) = restart.hold().filter(|_| !restart.settled()) {
         println!("  Not starting the next one yet: {}.", hold.text());
     }
     for s in &restart.sessions {

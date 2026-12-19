@@ -289,6 +289,11 @@ relays:                  # optional; chat channels shared with other people's ag
 restart:
   wake_sessions: auto    # auto | ask | off; sessions whose agent a restart of the Mac stopped
   min_free_memory: 25    # percent of memory that must be available before the next one is woken
+  min_free_disk: 40      # GB of disk that must be free before the next one is woken
+  wake_pause: 30         # seconds between one session's start and the next
+  max_load: 16           # the one-minute load average must be under this; default twice the CPUs
+disk:
+  warn_below: 80         # GB free under which the window warns, and tells the sessions at work
 slack_asks:              # optional; decisions and approval requests posted to Slack and answered there
   permission_dialogs: false   # also ask there about Claude Code's permission dialogs; a route can set its own
   routes:                # the first route that matches a session wins
@@ -313,9 +318,9 @@ Settings (`⌘,`) edits the same file, and also manages default Claude permissio
 
 ### After the Mac restarts
 
-When the window opens after a restart, it wakes the sessions whose agent was running when the Mac went down, two at a time and without switching to them. Each one waits until macOS reports no memory pressure and at least `restart.min_free_memory` percent of memory available (25 by default), since a resumed agent takes about a gigabyte, so a Mac with many sessions wakes as many as it has room for and the rest once memory frees up. It starts with those that were in the middle of a turn or had commands running in the background; once each of these waits for input, twapp sends it one message naming the restart and what ended, so it can start its watchers again and check its work. The others are woken without a message, which would cost a turn each. A session you suspended, closed or archived, or whose agent had exited, stays as it was.
+When the window opens after a restart, it wakes the sessions whose agent was running when the Mac went down, one at a time, `restart.wake_pause` seconds apart (30 by default), without switching to them. The next one waits while free disk is under `restart.min_free_disk` GB (40 by default), while macOS reports memory pressure or less than `restart.min_free_memory` percent of memory is available (25 by default), and while the one-minute load is above `restart.max_load` (twice the CPUs by default). A resumed agent takes about a gigabyte of memory and works hard as it starts, so a Mac with many sessions wakes as many as it has room for and the rest once it calms down, and a nearly full disk wakes none until space is freed. It starts with those that were in the middle of a turn or had commands running in the background; once each of these waits for input, twapp sends it one message naming the restart and what ended, so it can start its watchers again and check its work. The others are woken without a message, which would cost a turn each. A session you suspended, closed or archived, or whose agent had exited, stays as it was.
 
-A note at the top of the window says how many sessions are awake, which did not start, and when the next one is waiting for memory. With `restart.wake_sessions: ask` it offers to wake them instead, and with `off` nothing happens until `twapp wake --last-active`. Any other value, or a `config.yaml` that cannot be read, asks. The same applies when twapp's terminal host stops.
+A note at the top of the window says how many sessions are awake, which did not start, and why the next one is waiting (disk, memory or load). With `restart.wake_sessions: ask` it offers to wake them instead, and with `off` nothing happens until `twapp wake --last-active`. Any other value, or a `config.yaml` that cannot be read, asks. The same applies when twapp's terminal host stops.
 
 twapp does not open itself at login: macOS reopens it when it was open at shutdown and **Reopen windows when logging back in** is on. Add twapp under System Settings, General, Login Items to open it always.
 
@@ -365,6 +370,7 @@ A command about a session acts on `--dir`, else on the session whose terminal ru
 | `twapp work <ticket\|--name>` | Start a new session (`--provider`, `--model`, `--background`, `-s` to fork, `--quick` for a quick task, `--brief` for the agent's first message, `--effort` to name the larger effort it shares with the session that started it, or its own with `--separate` or outside a session, `--separate` so it is not listed under it) |
 | `twapp done --summary <text>`, `twapp done --undo` | Mark a quick task done, so the window archives it once its turn ends; or clear the mark |
 | `twapp resume [--fork]` | Open or fork the session in the current directory |
+| `twapp disk [--need <GB>] [--json]` | Show free disk space, the thresholds the window warns at (`disk.warn_below`) and holds waking at (`restart.min_free_disk`), and the last pass of the disk guard if one is installed. Exit 1 when free space is under the warning threshold, or writing `--need` GB would take it there |
 | `twapp status [--json]` | Show the open sessions by lane, their state, memory, blocked time and name suggestions |
 | `twapp progress "<what it does>" [--match <regex>] [--total <n>] -- <command>` | Run a command and show how far it is in the window, read from the lines it prints (`8,500 of 22,303`, `[3/12]`, `42%`) or with `--match`. Its output and exit code pass through, and a signal to stop reaches it |
 | `twapp sessions` | List every session on disk |

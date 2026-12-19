@@ -1,11 +1,15 @@
-import { useState } from "react";
 import type { DiskState } from "./api";
 
 const GB = 1_000_000_000;
+/** Free space must climb this far over the warning threshold before a dismissed note can come back (as the window's warnings to sessions). */
+const REARM_MARGIN = 5 * GB;
+
+type Level = DiskState["level"];
+const RANK: Record<Level, number> = { ok: 0, low: 1, critical: 2 };
 
 export const gb = (bytes: number) => `${Math.round(bytes / GB)} GB`;
 
-/** When the disk guard last ran and what it removed, for a tooltip. */
+/** When the disk guard last ran and what it removed. */
 export function guardText(disk: DiskState, nowMs: number): string | null {
   const g = disk.guard;
   if (!g) return null;
@@ -14,7 +18,7 @@ export function guardText(disk: DiskState, nowMs: number): string | null {
   return `The disk guard last ran ${when} and removed ${g.removed} item${g.removed === 1 ? "" : "s"}, ${gb(g.freed_kib * 1024)}.`;
 }
 
-/** The footer's reading, and its tooltip. */
+/** The footer's details: the reading, both thresholds and the guard's last pass. */
 export function diskTitle(disk: DiskState, nowMs: number): string {
   const lines = [
     `${gb(disk.free_bytes)} free of ${gb(disk.total_bytes)}.`,
@@ -25,33 +29,77 @@ export function diskTitle(disk: DiskState, nowMs: number): string {
   return lines.join("\n");
 }
 
-/** Free disk space, next to the version in the panel footer. */
+/** The footer's text: the level is in the words, not only the color. */
+export function footerText(disk: DiskState): string {
+  return disk.level === "ok" ? `${gb(disk.free_bytes)} free` : `${gb(disk.free_bytes)} free · ${disk.level}`;
+}
+
+/**
+ * The worst level the user dismissed the note at, kept until free space is
+ * back past the warning threshold with room to spare, so hovering around a
+ * threshold does not bring a dismissed note back.
+ */
+export function keptDismissal(dismissed: Level | null, disk: DiskState | null): Level | null {
+  if (!dismissed || !disk) return dismissed;
+  return disk.free_bytes >= disk.warn_below_bytes + REARM_MARGIN ? null : dismissed;
+}
+
+/** Whether the note shows: under a threshold, and worse than what was dismissed. */
+export function noteShown(disk: DiskState | null, dismissed: Level | null): boolean {
+  if (!disk || disk.level === "ok") return false;
+  return !dismissed || RANK[disk.level] > RANK[dismissed];
+}
+
+/** A dismissal at `level`, keeping the worse of it and the one before. */
+export function dismissAt(before: Level | null, level: Level): Level {
+  return before && RANK[before] > RANK[level] ? before : level;
+}
+
+/** Free disk space, next to the version in the panel footer; focus or hover shows the details. */
 export function DiskFree({ disk }: { disk: DiskState }) {
+  const details = diskTitle(disk, Date.now());
   return (
-    <span className={`disk-free level-${disk.level}`} title={diskTitle(disk, Date.now())}>
-      {gb(disk.free_bytes)} free
+    <span className={`disk-free level-${disk.level}`} title={details} tabIndex={0}>
+      {footerText(disk)}
+      <span className="sr-only"> {details}</span>
     </span>
   );
 }
 
-/** The note shown while free space is under a threshold; dismissed, it comes back at the next level. */
-export default function DiskNote({ disk }: { disk: DiskState }) {
-  const [dismissed, setDismissed] = useState<DiskState["level"] | null>(null);
-  if (disk.level === "ok" || dismissed === disk.level) return null;
-  const critical = disk.level === "critical";
+/** Announces a change of level to screen readers; stays mounted so the first warning is heard. */
+export function DiskAnnouncer({ disk }: { disk: DiskState | null }) {
+  const text = disk?.level === "critical" ? "Disk critically low" : disk?.level === "low" ? "Disk low" : "";
   return (
-    <div className={`restart-note${critical ? " error" : " warn"}`} role="status">
+    <span className="sr-only disk-announcer" role="status">
+      {text}
+    </span>
+  );
+}
+
+/** The note shown while free space is under a threshold. */
+export default function DiskNote({ disk, onDismiss }: { disk: DiskState; onDismiss: (level: Level) => void }) {
+  const critical = disk.level === "critical";
+  const guard = guardText(disk, Date.now());
+  return (
+    <div className={`restart-note${critical ? " error" : " warn"}`}>
       <div className="restart-note-line">
         <span className="restart-note-text">
           {critical
             ? `Disk critically low: ${gb(disk.free_bytes)} free. Sessions stopped by a restart stay stopped until ${gb(disk.min_free_bytes)} is free.`
             : `Disk low: ${gb(disk.free_bytes)} free, under ${gb(disk.warn_below_bytes)}. Sessions at work are told when their turn ends.`}
         </span>
-        <button className="button ghost small" onClick={() => setDismissed(disk.level)}>
+        <button
+          className="button ghost small"
+          onClick={() => {
+            onDismiss(disk.level);
+            // The button goes with the note: give focus back to the terminal.
+            window.dispatchEvent(new CustomEvent("twapp:focus-terminal"));
+          }}
+        >
           Dismiss
         </button>
       </div>
-      {guardText(disk, Date.now()) && <div className="slack-note-why">{guardText(disk, Date.now())}</div>}
+      {guard && <div className="slack-note-why">{guard}</div>}
     </div>
   );
 }

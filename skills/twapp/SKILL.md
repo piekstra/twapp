@@ -135,7 +135,7 @@ twapp progress "Load rows" --total 5000 --match 'processed=(\d+)' -- python load
 
 ## Disk: keeping free space
 
-The Mac has crashed with its disk nearly full, so every session keeps the disk in mind. `twapp disk` prints the free space, the thresholds and what the disk guard last removed; it exits 1 below the warning threshold.
+A nearly full disk can crash the Mac, so every session keeps the disk in mind. `twapp disk` prints the free space and the thresholds, and what a disk guard last removed when one is installed; it exits 1 below the warning threshold.
 
 - Before work that writes gigabytes (renders, video, datasets, large builds), run `twapp disk --need <GB>` with about what it will write. Exit 1 means it would leave the disk under the threshold: write less, clean up first, or record a `twapp decision` when only the user can free the space.
 - Keep the intermediates of one job in one scratch folder and empty it when the step ends; keep the final and what is needed to make it again, never several copies of the same output. In the session's notes, say where large files are and how big.
@@ -143,7 +143,7 @@ The Mac has crashed with its disk nearly full, so every session keeps the disk i
 - When free space falls under a threshold, the window sends the sessions working at that moment one message once their turn ends. Act on it: stop or shrink large writes and remove rebuildable output you made.
 - After a restart, the window wakes sessions one at a time with a pause, and wakes none while free space is under `restart.min_free_disk`.
 
-The disk guard (`~/.local/share/disk-guard/disk_guard.py`, hourly) removes build output untouched for a day, worktrees whose branch is merged or gone, and stale temp files. `python3 ~/.local/share/disk-guard/disk_guard.py --report` lists the biggest folders.
+When `twapp disk` reports a disk guard's last pass, a job outside twapp removes some rebuildable output on its own; what it removes is the user's setup, so clean up after your own work all the same.
 
 ## Notes
 

@@ -2748,6 +2748,7 @@ impl Hub {
             self.archive_done_tasks();
         }
         self.update_badge();
+        self.disk_watch.statuses_known();
     }
 
     /// Keep how programs ended for the journal, each once. One that could not

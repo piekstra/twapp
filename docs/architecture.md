@@ -1705,16 +1705,24 @@ step from what the window sees of it.
 `statvfs` (`cli/disk.rs`) and keeps it for the snapshot's `disk`: free and
 total bytes, the thresholds (`disk.warn_below`, `restart.min_free_disk`),
 the level (`ok`, `low`, `critical`) and the disk guard's last pass from
-`~/.local/state/disk-guard/last-run.json`. It tells the frontend only when the
+`~/.local/state/disk-guard/last-run.json`. The disk guard is an optional
+cleanup job outside this repository (the user's own, run by launchd); twapp
+only reads its file, using `at` (Unix seconds), `freed_kib` and the length of
+`removed`, and shows nothing of it when the file is missing or has another
+shape (logged once). It tells the frontend only when the
 whole GB, the level or the guard's pass changes. The panel footer shows the
 free space; below `disk.warn_below` a note says so (`DiskNote.tsx`).
 
 When free space falls under a threshold, the sessions working at that moment
 (`Hub::working_sessions`) each get one message, sent once the session waits
 for input out of view, as a blocker update is. Idle sessions are left alone.
-A level is told once; free space must climb 5 GB past the threshold before a
-new fall counts again, and a message not delivered within two hours, or
-when space recovers, is dropped.
+Crossings count only after the hub's first status poll, so a window that
+starts with the disk already low tells the sessions found working then. A
+level is told once; free space must climb 5 GB past the threshold before a
+new fall counts again, and only then are undelivered messages dropped. A
+message is written when it is sent, from the reading then (a recovery from
+critical to low sends the low one; nothing is sent while the level reads
+ok), stays queued until it is sent, and is dropped after two hours.
 
 ## CLI hand-off
 

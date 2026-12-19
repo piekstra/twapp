@@ -30,10 +30,14 @@ pub struct DiskWatch {
 #[derive(Default)]
 struct Inner {
     state: Option<DiskState>,
+    /// The hub has polled the sessions' states once: until then none reads
+    /// as working, and a crossing would tell no one.
+    known: bool,
     /// The worst level the sessions were told of since it last recovered.
     told: Option<Level>,
-    /// Warnings waiting for each session's turn to end.
-    pending: HashMap<String, (Instant, String)>,
+    /// Sessions to tell, and since when, until it is sent or space recovers
+    /// past the margin. The message is written when it is sent.
+    pending: HashMap<String, Instant>,
 }
 
 /// Whether a reading is a new crossing to tell the working sessions of, and
@@ -62,20 +66,24 @@ impl DiskWatch {
         self.inner.lock().state.clone()
     }
 
+    /// The hub finished a status poll.
+    pub fn statuses_known(&self) {
+        self.inner.lock().known = true;
+    }
+
     /// Take a reading; returns whether what the window shows changed.
     fn read(&self, s: Option<DiskState>, working: impl FnOnce() -> Vec<String>) -> bool {
         let mut inner = self.inner.lock();
         let changed = shown(&inner.state) != shown(&s);
-        if let Some(s) = &s {
+        if let (Some(s), true) = (&s, inner.known) {
             let (tell, told) = crossing(inner.told, s);
             if tell {
-                let message = disk::warning(s);
                 log::info!("disk: {} free, under a threshold; telling the sessions at work", disk::gb(s.free_bytes));
                 for key in working() {
-                    inner.pending.insert(key, (Instant::now(), message.clone()));
+                    inner.pending.entry(key).or_insert_with(Instant::now);
                 }
             }
-            if s.level == Level::Ok {
+            if told == Some(Level::Ok) {
                 inner.pending.clear();
             }
             inner.told = told;
@@ -84,13 +92,22 @@ impl DiskWatch {
         changed
     }
 
-    /// The warnings to send now: each pending one whose session waits for
-    /// input out of view.
+    /// The warnings to send now: one for each pending session that waits for
+    /// input out of view, written from the reading now. Nothing while the
+    /// level reads ok (it may be hovering at the threshold). They stay
+    /// pending until `sent`.
     fn due(&self, idle: &[String]) -> Vec<(String, String)> {
         let mut inner = self.inner.lock();
-        inner.pending.retain(|_, (at, _)| at.elapsed() < DELIVER_WITHIN);
-        let keys: Vec<String> = inner.pending.keys().filter(|k| idle.contains(k)).cloned().collect();
-        keys.into_iter().filter_map(|k| inner.pending.remove(&k).map(|(_, m)| (k, m))).collect()
+        inner.pending.retain(|_, at| at.elapsed() < DELIVER_WITHIN);
+        let Some(s) = inner.state.as_ref().filter(|s| s.level != Level::Ok) else {
+            return Vec::new();
+        };
+        let message = disk::warning(s);
+        inner.pending.keys().filter(|k| idle.contains(k)).map(|k| (k.clone(), message.clone())).collect()
+    }
+
+    fn sent(&self, key: &str) {
+        self.inner.lock().pending.remove(key);
     }
 }
 
@@ -99,11 +116,12 @@ pub fn watch_loop(hub: Arc<Hub>) {
         if hub.disk_watch.read(disk::state(), || hub.working_sessions()) {
             hub.emit_changed();
         }
-        let idle = hub.idle_out_of_view();
-        for (key, message) in hub.disk_watch.due(&idle) {
-            // The user may have switched to it or typed since.
+        for (key, message) in hub.disk_watch.due(&hub.idle_out_of_view()) {
+            // The user may have switched to it or typed since: it stays
+            // pending for the next tick.
             if hub.idle_out_of_view().contains(&key) {
                 hub.send_blocker_update(&key, &message, true);
+                hub.disk_watch.sent(&key);
             }
         }
         std::thread::sleep(TICK);
@@ -131,14 +149,29 @@ mod tests {
         vec!["/a".into(), "/b".into()]
     }
 
+    fn watch() -> DiskWatch {
+        let w = DiskWatch::default();
+        w.statuses_known();
+        w
+    }
+
+    fn deliver(w: &DiskWatch, idle: &[&str]) -> Vec<(String, String)> {
+        let idle: Vec<String> = idle.iter().map(|s| s.to_string()).collect();
+        let due = w.due(&idle);
+        for (k, _) in &due {
+            w.sent(k);
+        }
+        due
+    }
+
     #[test]
     fn each_crossing_tells_the_working_sessions_once() {
-        let w = DiskWatch::default();
+        let w = watch();
         assert!(w.read(at(200), working));
-        assert!(w.due(&["/a".into()]).is_empty());
+        assert!(deliver(&w, &["/a"]).is_empty());
         w.read(at(70), working);
         // Delivered only to a session that waits for input out of view.
-        let due = w.due(&["/a".into(), "/c".into()]);
+        let due = deliver(&w, &["/a", "/c"]);
         assert_eq!(due.len(), 1);
         assert!(due[0].1.contains("70 GB free, under 80 GB"));
         // Hovering under the threshold tells no one again.
@@ -147,26 +180,69 @@ mod tests {
         w.read(at(75), || panic!("not re-armed yet"));
         // Falling under the next threshold is a new crossing.
         w.read(at(35), working);
-        let due = w.due(&["/a".into(), "/b".into()]);
+        let due = deliver(&w, &["/a", "/b"]);
         assert_eq!(due.len(), 2);
         assert!(due.iter().all(|(_, m)| m.contains("35 GB free, under 40 GB")));
         // Recovered with room to spare: the next fall counts again.
         w.read(at(90), || panic!("no fall"));
         w.read(at(70), || vec!["/c".into()]);
-        assert_eq!(w.due(&["/c".into()]).len(), 1);
+        assert_eq!(deliver(&w, &["/c"]).len(), 1);
     }
 
     #[test]
-    fn a_recovery_drops_what_was_not_delivered() {
-        let w = DiskWatch::default();
+    fn a_recovery_past_the_margin_drops_what_was_not_delivered() {
+        let w = watch();
         w.read(at(70), working);
         w.read(at(200), Vec::new);
-        assert!(w.due(&["/a".into(), "/b".into()]).is_empty());
+        assert!(deliver(&w, &["/a", "/b"]).is_empty());
+    }
+
+    #[test]
+    fn hovering_at_the_threshold_keeps_the_warning_queued() {
+        let w = watch();
+        w.read(at(79), working);
+        // Mid-turn while it reads 80 GB: nothing is sent, nothing is dropped.
+        w.read(at(80), || panic!("not a new crossing"));
+        assert!(deliver(&w, &["/a"]).is_empty());
+        w.read(at(79), || panic!("not re-armed"));
+        let due = deliver(&w, &["/a", "/b"]);
+        assert_eq!(due.len(), 2);
+        assert!(due[0].1.contains("79 GB free"));
+    }
+
+    #[test]
+    fn a_warning_is_written_from_the_reading_when_it_is_sent() {
+        let w = watch();
+        w.read(at(30), working);
+        w.read(at(60), || panic!("no fall"));
+        let due = deliver(&w, &["/a"]);
+        assert!(due[0].1.contains("60 GB free, under 80 GB"));
+        assert!(!due[0].1.contains("stop writing large files now"));
+    }
+
+    #[test]
+    fn a_warning_not_sent_stays_queued() {
+        let w = watch();
+        w.read(at(70), working);
+        // due() without sent(): the session was busy again by then.
+        assert_eq!(w.due(&["/a".into()]).len(), 1);
+        assert_eq!(deliver(&w, &["/a"]).len(), 1);
+        assert!(deliver(&w, &["/a"]).is_empty());
+    }
+
+    #[test]
+    fn readings_before_the_first_status_poll_tell_no_one_and_count_later() {
+        let w = DiskWatch::default();
+        assert!(w.read(at(70), || panic!("statuses are not known yet")));
+        assert!(w.state().is_some());
+        w.statuses_known();
+        w.read(at(70), working);
+        assert_eq!(deliver(&w, &["/a", "/b"]).len(), 2);
     }
 
     #[test]
     fn the_window_is_told_only_of_a_change_it_shows() {
-        let w = DiskWatch::default();
+        let w = watch();
         assert!(w.read(at(200), Vec::new));
         let mut same = at(200).unwrap();
         same.free_bytes += GB / 3;

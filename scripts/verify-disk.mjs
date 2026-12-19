@@ -52,7 +52,11 @@ try {
         await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
         const reading = page.locator('.disk-free');
         await reading.waitFor();
-        assert.equal(await reading.innerText(), `${free} GB free`);
+        assert.equal(await reading.evaluate((el) => el.firstChild.textContent), level === 'ok' ? `${free} GB free` : `${free} GB free · ${level}`);
+        // The details are reachable by keyboard and read out, not only in a tooltip.
+        assert.equal(await reading.getAttribute('tabindex'), '0');
+        assert.ok((await reading.locator('.sr-only').innerText()).includes('none is woken after a restart below 40 GB'));
+        assert.equal(await page.locator('.disk-announcer').innerText(), { ok: '', low: 'Disk low', critical: 'Disk critically low' }[level]);
         assert.ok((await reading.getAttribute('class')).includes(`level-${level}`));
         const title = await reading.getAttribute('title');
         assert.ok(title.includes('removed 12 items, 4 GB'), title);
@@ -76,6 +80,18 @@ try {
         if (level !== 'ok') {
           await note.getByRole('button', { name: 'Dismiss' }).click();
           assert.equal(await note.count(), 0);
+          // Light-theme contrast of the low reading: at least 4.5:1 on its surface.
+          if (level === 'low' && theme === 'light') {
+            const ratio = await reading.evaluate((el) => {
+              const rgb = (c) => c.match(/\d+/g).slice(0, 3).map(Number);
+              const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+              let bg = el; let color = 'rgba(0, 0, 0, 0)';
+              while (bg && (color = getComputedStyle(bg).backgroundColor).endsWith(', 0)')) bg = bg.parentElement;
+              const [a, b] = [lum(rgb(getComputedStyle(el).color)), lum(rgb(color))].sort((x, y) => y - x);
+              return (a + 0.05) / (b + 0.05);
+            });
+            assert.ok(ratio >= 4.5, `low reading contrast ${ratio.toFixed(2)}`);
+          }
         }
         results.push({ theme, width, level });
         await context.close();

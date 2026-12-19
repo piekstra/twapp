@@ -1,6 +1,6 @@
 //! Waking the sessions a restart stopped: the window keeps the record of
 //! running agents (`cli::last_active`) and, once it finds that a restart of
-//! the Mac or of the terminal host ended them, wakes them a few at a time and
+//! the Mac or of the terminal host ended them, wakes them one at a time and
 //! tells each one that had work under way what ended.
 
 use std::collections::HashMap;
@@ -213,7 +213,7 @@ impl LastActive {
     fn hold(&self, why: Option<Hold>) {
         self.change(|i| {
             if let Some(r) = i.record.restart.as_mut() {
-                r.held = why;
+                r.set_hold(why);
             }
         });
     }
@@ -248,7 +248,7 @@ impl LastActive {
             cause: restart.cause(),
             started: restart.started,
             settled: restart.settled(),
-            held: restart.held.map(|h| h.text()),
+            held: restart.hold().map(|h| h.text()),
             sessions: restart
                 .sessions
                 .into_iter()
@@ -417,9 +417,9 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
         changed = true;
     }
     let (room, held) = admit(to_wake.len(), starting, timers.last_start.map(|t| t.elapsed()), conditions, Limits::from_config());
-    if held != restart.held {
+    if held != restart.hold() {
         // Logged when the reason changes, not with each percent.
-        match (held.map(|h| h.reason), restart.held.map(|h| h.reason)) {
+        match (held.map(|h| h.reason), restart.hold().map(|h| h.reason)) {
             (Some(now), before) if Some(now) != before => log::info!("waking after a restart: {}, {} not started", held.map(|h| h.text()).unwrap_or_default(), to_wake.len()),
             (None, Some(_)) if to_wake.is_empty() => log::info!("waking after a restart: none left waiting, so no longer holding for memory"),
             (None, Some(_)) => log::info!("waking after a restart: the hold is over, going on with {} not started", to_wake.len()),
@@ -525,6 +525,50 @@ mod tests {
     fn an_old_record_without_the_new_fields_reads() {
         let hold: Hold = serde_json::from_str(r#"{"reason":"low_memory","free_percent":20,"min_free_percent":25}"#).unwrap();
         assert_eq!(hold.text(), "waiting for memory: 20% available, the next starts at 25%");
+    }
+
+    #[test]
+    fn a_release_that_knows_only_the_memory_reasons_still_reads_the_record() {
+        // The shape of the release before disk and load holds.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        #[allow(dead_code)]
+        enum OldReason {
+            Pressure,
+            LowMemory,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldHold {
+            reason: OldReason,
+            free_percent: u32,
+            min_free_percent: u32,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldRestart {
+            found_at: String,
+            #[serde(default)]
+            held: Option<OldHold>,
+            sessions: Vec<serde_json::Value>,
+        }
+        let mut r = Restart::default();
+        let disk = Hold { reason: HoldReason::LowDisk, value: 30, limit: 40, ..Default::default() };
+        r.set_hold(Some(disk));
+        let json = serde_json::to_string(&r).unwrap();
+        let old: OldRestart = serde_json::from_str(&json).expect("the older release reads it");
+        assert!(old.held.is_none());
+        let back: Restart = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hold(), Some(disk));
+
+        let memory = Hold { reason: HoldReason::LowMemory, free_percent: 20, min_free_percent: 25, ..Default::default() };
+        r.set_hold(Some(memory));
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("\"value\""), "{}", json);
+        let old: OldRestart = serde_json::from_str(&json).unwrap();
+        assert!(old.held.is_some());
+        let back: Restart = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hold(), Some(memory));
     }
 
     #[cfg(target_os = "macos")]

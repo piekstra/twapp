@@ -37,6 +37,8 @@
   /* The state reds are tuned for dots; small text on a light surface needs
      a darker one to keep 4.5:1. */
   --state-alert-text: #c62a2f;
+  /* The same for the yellow, which is about 2:1 on white. */
+  --state-your-turn-text: #8a5d00;
   --state-quiet: #b4b4bd;
   --done: #1b6e40;
   --done-soft: rgba(27, 110, 64, 0.1);
@@ -77,6 +79,7 @@
   --state-your-turn: #f5b83d;
   --state-error: #ff6b6b;
   --state-alert-text: #ff6b6b;
+  --state-your-turn-text: #f5b83d;
   --state-quiet: #555563;
   --done: #4cc38a;
   --done-soft: rgba(76, 195, 138, 0.14);
@@ -3434,7 +3437,13 @@ html:not(.dark) .menu-item.danger {
 }
 
 .disk-free.level-low {
-  color: var(--state-your-turn);
+  color: var(--state-your-turn-text);
+}
+
+.disk-free:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .disk-free.level-critical {
