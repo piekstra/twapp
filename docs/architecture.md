@@ -1666,13 +1666,17 @@ are woken (below); the rest resume only when selected.
   does a boot session or a host the window cannot read. Sessions an
   earlier restart left unwoken within a day stay on the list.
 - **Waking.** `wake_loop` waits `SETTLE` after finding them, then starts
-  `AT_ONCE` at a time with `Hub::wake` without selecting them, those with work
-  under way first. Before each start it reads the kernel's memory status
-  (`kern.memorystatus_vm_pressure_level` and `kern.memorystatus_level`) and
-  holds the next one while pressure is above normal or less than
-  `restart.min_free_memory` percent of memory is available (`admit`); the
-  hold is kept as the restart's `held` (`reason`, `free_percent`,
-  `min_free_percent`) for the note and `--dry-run`. An agent that has not started within `START_WITHIN`, or
+  them one at a time (`AT_ONCE`) with `Hub::wake` without selecting them,
+  those with work under way first, with `restart.wake_pause` seconds between
+  starts. Before each start it reads the free space on the home folder's disk,
+  the kernel's memory status (`kern.memorystatus_vm_pressure_level` and
+  `kern.memorystatus_level`) and the one-minute load average, and holds the
+  next one while free disk is under `restart.min_free_disk` GB, memory
+  pressure is above normal, less than `restart.min_free_memory` percent of
+  memory is available, or the load is above `restart.max_load` (`admit`); the
+  hold is kept as the restart's `held` (`reason`, and `free_percent` and
+  `min_free_percent` for memory or `value` and `limit` for disk and load) for
+  the note and `--dry-run`. An agent that has not started within `START_WITHIN`, or
   that stops again, is marked failed; it may show no agent for `GONE_FOR`
   first, and a failed one that turns out to run counts as awake. Each step is written before it is
   taken, so a window that quits midway goes on from there.
@@ -1694,6 +1698,23 @@ are woken (below); the rest resume only when selected.
 `restart.wake_sessions` sets `auto`, `ask` or `off`; a value or a file that
 cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
 step from what the window sees of it.
+
+### Free disk space
+
+`gui/disk_watch.rs` reads the home folder's disk every 10 seconds with
+`statvfs` (`cli/disk.rs`) and keeps it for the snapshot's `disk`: free and
+total bytes, the thresholds (`disk.warn_below`, `restart.min_free_disk`),
+the level (`ok`, `low`, `critical`) and the disk guard's last pass from
+`~/.local/state/disk-guard/last-run.json`. It tells the frontend only when the
+whole GB, the level or the guard's pass changes. The panel footer shows the
+free space; below `disk.warn_below` a note says so (`DiskNote.tsx`).
+
+When free space falls under a threshold, the sessions working at that moment
+(`Hub::working_sessions`) each get one message, sent once the session waits
+for input out of view, as a blocker update is. Idle sessions are left alone.
+A level is told once; free space must climb 5 GB past the threshold before a
+new fall counts again, and a message not delivered within two hours, or
+when space recovers, is dropped.
 
 ## CLI hand-off
 

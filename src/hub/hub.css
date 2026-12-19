@@ -3422,6 +3422,26 @@ html:not(.dark) .menu-item.danger {
   border-color: var(--state-error);
 }
 
+.restart-note.warn {
+  border-color: var(--state-your-turn);
+}
+
+.disk-free {
+  color: var(--text-3);
+  font: 11px var(--font-mono);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.disk-free.level-low {
+  color: var(--state-your-turn);
+}
+
+.disk-free.level-critical {
+  color: var(--state-alert-text);
+  font-weight: 600;
+}
+
 .restart-note-line {
   display: flex;
   align-items: center;

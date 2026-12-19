@@ -275,6 +275,59 @@ fn min_free_memory_in(content: &str) -> Result<u32, String> {
     }
 }
 
+/// A whole number from `config.yaml` at `section.key`, at most `max`; no
+/// setting is `default`, and one that cannot be read is too, logged once per
+/// setting.
+fn number_setting(section: &str, key: &str, default: u64, max: u64) -> u64 {
+    static WARNED: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+    let Ok(content) = std::fs::read_to_string(config_file()) else { return default };
+    number_in(&content, section, key, default, max).unwrap_or_else(|e| {
+        let name = format!("{}.{}", section, key);
+        let mut warned = WARNED.lock();
+        if !warned.contains(&name) {
+            log::warn!("{} in config.yaml: {}; using {}", name, e, default);
+            warned.push(name);
+        }
+        default
+    })
+}
+
+fn number_in(content: &str, section: &str, key: &str, default: u64, max: u64) -> Result<u64, String> {
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(content).map_err(|e| e.to_string())?;
+    match yaml.get(section).and_then(|r| r.get(key)) {
+        None | Some(serde_yaml::Value::Null) => Ok(default),
+        Some(v) => v.as_u64().filter(|n| *n <= max).ok_or_else(|| format!("{:?} is not a whole number from 0 to {}", v, max)),
+    }
+}
+
+/// `disk.warn_below` from `config.yaml`, in GB: the window warns, and tells
+/// the sessions at work, below it.
+pub fn get_disk_warn_below_gb() -> u64 {
+    number_setting("disk", "warn_below", crate::cli::disk::DEFAULT_WARN_BELOW_GB, 100_000)
+}
+
+/// `restart.min_free_disk` from `config.yaml`, in GB: below it the window
+/// wakes none of the sessions a restart stopped.
+pub fn get_min_free_disk_gb() -> u64 {
+    number_setting("restart", "min_free_disk", crate::cli::disk::DEFAULT_MIN_FREE_DISK_GB, 100_000)
+}
+
+/// Seconds the window waits after starting one session a restart stopped
+/// before starting the next.
+pub const DEFAULT_WAKE_PAUSE: u64 = 30;
+
+/// `restart.wake_pause` from `config.yaml`, in seconds.
+pub fn get_wake_pause_secs() -> u64 {
+    number_setting("restart", "wake_pause", DEFAULT_WAKE_PAUSE, 3600)
+}
+
+/// `restart.max_load` from `config.yaml`: the one-minute load average above
+/// which the next session waits. Unset, it is twice the number of CPUs.
+pub fn get_max_load() -> u64 {
+    let cpus = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(8);
+    number_setting("restart", "max_load", 2 * cpus, 10_000)
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -705,6 +758,23 @@ mod agent_provider_tests {
         ] {
             assert_eq!(wake_after_restart_in(yaml).ok(), expected, "{}", yaml);
         }
+    }
+
+    #[test]
+    fn disk_and_pacing_settings_are_whole_numbers() {
+        for (yaml, expected) in [
+            ("restart:\n  min_free_disk: 60", Some(60)),
+            ("restart:\n  min_free_disk: 0", Some(0)),
+            ("restart:\n  wake_pause: 10", Some(7)),
+            ("", Some(7)),
+            ("restart:\n  min_free_disk: -1", None),
+            ("restart:\n  min_free_disk: 40GB", None),
+            ("restart:\n  min_free_disk: 100001", None),
+            ("restart: [", None),
+        ] {
+            assert_eq!(number_in(yaml, "restart", "min_free_disk", 7, 100_000).ok(), expected, "{}", yaml);
+        }
+        assert_eq!(number_in("disk:\n  warn_below: 120", "disk", "warn_below", 80, 100_000), Ok(120));
     }
 
     #[test]

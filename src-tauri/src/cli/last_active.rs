@@ -84,23 +84,37 @@ pub struct Restart {
     pub sessions: Vec<Stopped>,
 }
 
-/// Waking held back while the Mac is short of memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Waking held back while the Mac is short of memory or disk, or busy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
     pub reason: HoldReason,
     /// The share of memory macOS counted as available, in percent.
+    #[serde(default)]
     pub free_percent: u32,
     /// The share the next agent waits for (`restart.min_free_memory`).
+    #[serde(default)]
     pub min_free_percent: u32,
+    /// For `LowDisk`, the GB free and the GB the next agent waits for
+    /// (`restart.min_free_disk`); for `Load`, the one-minute load average and
+    /// the load it waits to fall under (`restart.max_load`).
+    #[serde(default)]
+    pub value: u64,
+    #[serde(default)]
+    pub limit: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldReason {
     /// macOS reports memory pressure above normal.
+    #[default]
     Pressure,
     /// Less than `min_free_percent` of memory is available.
     LowMemory,
+    /// Less than `restart.min_free_disk` GB of disk is free.
+    LowDisk,
+    /// The load average is above `restart.max_load`.
+    Load,
 }
 
 impl Hold {
@@ -108,6 +122,8 @@ impl Hold {
         match self.reason {
             HoldReason::Pressure => "waiting while macOS reports memory pressure".to_string(),
             HoldReason::LowMemory => format!("waiting for memory: {}% available, the next starts at {}%", self.free_percent, self.min_free_percent),
+            HoldReason::LowDisk => format!("waiting for disk space: {} GB free, the next starts at {} GB", self.value, self.limit),
+            HoldReason::Load => format!("waiting for the Mac to calm down: load {}, the next starts under {}", self.value, self.limit),
         }
     }
 }

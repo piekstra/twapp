@@ -6,6 +6,7 @@ pub mod blockers;
 pub mod who;
 pub mod yaks;
 pub mod config;
+pub mod disk;
 pub mod fsutil;
 pub mod group;
 pub mod footer;
@@ -181,6 +182,16 @@ pub enum Commands {
         /// The session asking (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
+    },
+    /// Free disk space, the thresholds the window warns and holds waking at, and what the disk guard last freed
+    #[command(after_help = "Exit code 1 when free space is under the warning threshold (disk.warn_below in config.yaml), or with --need when writing that much would leave it under.\n\nExamples:\n  twapp disk\n  twapp disk --need 50     # before a render or build that writes about 50 GB")]
+    Disk {
+        /// GB the work about to start will write: says whether that leaves enough free
+        #[arg(long, value_name = "GB")]
+        need: Option<u64>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Run a command and show how far it is in the window, read from what it prints
     #[command(after_help = "Progress is read from lines such as \"8,500 of 22,303\", \"[3/12]\" or \"42%\". Output passes through unchanged, and the command's exit code is kept. twapp's own codes: 2 bad arguments (nothing ran), 126 the command could not be run, 127 it was not found, 125 it ran and its end was lost. To stop it from another process, send SIGTERM.\n\nExamples:\n  twapp progress \"Backfill orders\" -- ./backfill --all\n  twapp progress \"Load rows\" --total 5000 --match 'processed=(\\d+)' -- python load.py\n  twapp progress \"Migrate\" -- sh -c './export && ./import'")]
@@ -923,6 +934,7 @@ pub fn run(cmd: Commands) -> i32 {
         }
         Commands::Report { text, on, dir } => who::cmd_report(&text, &on, dir.as_deref()),
         Commands::Who { refs, all, json, dir } => who::cmd_who(&refs, all, dir.as_deref(), json),
+        Commands::Disk { need, json } => disk::cmd_disk(need, json),
         Commands::Yaks { json, dir, all, days } => {
             if all {
                 yaks::cmd_yak_report(days, json)

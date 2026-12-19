@@ -240,6 +240,8 @@ pub struct HubSnapshot {
     pub completed: Vec<CompletedTask>,
     /// The last restart that stopped agents, until the user closes the note.
     pub restart: Option<super::last_active::RestartView>,
+    /// Free disk space and its thresholds, once read.
+    pub disk: Option<crate::cli::disk::DiskState>,
 }
 
 #[derive(Serialize, Clone)]
@@ -326,7 +328,8 @@ twapp decision or twapp action, when it needs the user's OK to run a command you
 release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
 and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Start a script or loop that works through many items, or runs \
 longer than about a minute, with twapp progress '<what it does>' -- <command>, and have it print how far it is, such as 120 of 4000, \
-so the user sees it. Follow the twapp \
+so the user sees it. Before work that writes gigabytes (renders, video, datasets, large builds), run twapp disk --need <GB>, \
+and remove what you made that can be rebuilt once a step ends. Follow the twapp \
 skill for these; twapp note adds a note the user sees in the session panel. twapp --help lists the commands. Before merging, \
 releasing or deploying, run twapp who on the pull requests, tickets or repository involved and message the other sessions \
 that hold them. When the work waits on work in another session, record a blocker with --on instead of polling; when you \
@@ -904,6 +907,8 @@ pub struct Hub {
     disk_running: std::sync::atomic::AtomicBool,
     /// The agents running now, kept for the next restart.
     pub(super) last_active: super::last_active::LastActive,
+    /// Free disk space, and the warnings owed to sessions.
+    pub(super) disk_watch: super::disk_watch::DiskWatch,
 }
 
 impl Hub {
@@ -937,6 +942,7 @@ impl Hub {
             disk: Mutex::new(HashMap::new()),
             disk_running: std::sync::atomic::AtomicBool::new(false),
             last_active: super::last_active::LastActive::open(),
+            disk_watch: Default::default(),
         });
         let _ = HUB.set(Arc::clone(&hub));
 
@@ -971,6 +977,8 @@ impl Hub {
         std::thread::spawn(move || listener.socket_loop());
         let waker = Arc::clone(&hub);
         std::thread::spawn(move || super::last_active::wake_loop(waker));
+        let disk = Arc::clone(&hub);
+        std::thread::spawn(move || super::disk_watch::watch_loop(disk));
         let checker = Arc::clone(&hub);
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
@@ -1205,6 +1213,7 @@ impl Hub {
 
     pub fn snapshot(&self) -> HubSnapshot {
         let restart = self.last_active.view();
+        let disk = self.disk_watch.state();
         let inner = self.inner.lock();
         HubSnapshot {
             sessions: inner.sessions.iter().map(|s| s.view()).collect(),
@@ -1212,6 +1221,7 @@ impl Hub {
             host_error: inner.host_error.clone(),
             completed: inner.completed.clone(),
             restart,
+            disk,
         }
     }
 
@@ -1271,6 +1281,18 @@ impl Hub {
             .filter(|s| inner.selected.as_deref() != Some(s.key.as_str()))
             .filter(|s| takes_messages(&s.status) && s.main_running() && !s.draft)
             .filter(|s| s.lane.lane != Lane::Parked)
+            .map(|s| s.key.clone())
+            .collect()
+    }
+
+    /// The sessions whose agent is working on a turn now, or waits on a
+    /// prompt in one: the ones that may be writing.
+    pub fn working_sessions(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .sessions
+            .iter()
+            .filter(|s| s.main_running() && matches!(s.status.state, State::Working | State::NeedsApproval))
             .map(|s| s.key.clone())
             .collect()
     }

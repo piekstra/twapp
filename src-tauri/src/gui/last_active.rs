@@ -21,8 +21,10 @@ const TICK: Duration = Duration::from_secs(2);
 /// Left after a restart is found before waking: the Mac is busy just after
 /// login, and the user may open a session first.
 const SETTLE: chrono::Duration = chrono::Duration::seconds(10);
-/// Agents starting at once.
-const AT_ONCE: usize = 2;
+/// Agents starting at once. After a crash every session coming back at once
+/// drove the load average past 160, so they come back one by one, with
+/// `restart.wake_pause` between starts.
+const AT_ONCE: usize = 1;
 /// How long an agent may take to start before the next one is let through.
 const START_WITHIN: Duration = Duration::from_secs(180);
 /// How long a woken agent must have waited for input before it is told.
@@ -61,30 +63,80 @@ fn memory() -> Option<Memory> {
     None
 }
 
-/// Whether the next agent waits for memory. An agent takes about a gigabyte
-/// once it has resumed a long conversation, so waking every session at once
-/// can push the Mac into swapping. A Mac that does not say lets it start.
-fn hold_for(memory: Option<Memory>, min_free_percent: u32) -> Option<Hold> {
-    let m = memory?;
-    let reason = if m.pressure > 1 {
-        HoldReason::Pressure
-    } else if m.free_percent < min_free_percent {
-        HoldReason::LowMemory
-    } else {
-        return None;
-    };
-    Some(Hold { reason, free_percent: m.free_percent, min_free_percent })
+/// What the next start is weighed against.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Conditions {
+    memory: Option<Memory>,
+    /// Free bytes on the home folder's disk.
+    free_disk: Option<u64>,
+    /// The one-minute load average.
+    load: Option<f64>,
 }
 
-/// How many agents to start now, and the hold to record.
-fn admit(waiting: usize, starting: usize, memory: impl FnOnce() -> Option<Memory>, min_free_percent: u32) -> (usize, Option<Hold>) {
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    min_free_percent: u32,
+    /// Bytes.
+    min_free_disk: u64,
+    max_load: u64,
+    /// Between one start and the next.
+    pause: Duration,
+}
+
+impl Limits {
+    fn from_config() -> Self {
+        Self {
+            min_free_percent: crate::cli::config::get_min_free_memory(),
+            min_free_disk: crate::cli::config::get_min_free_disk_gb() * 1_000_000_000,
+            max_load: crate::cli::config::get_max_load(),
+            pause: Duration::from_secs(crate::cli::config::get_wake_pause_secs()),
+        }
+    }
+}
+
+fn conditions() -> Conditions {
+    let mut avg = [0f64; 3];
+    // SAFETY: getloadavg writes at most the 3 elements it is given.
+    let load = (unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) } >= 1).then_some(avg[0]);
+    let free_disk = dirs::home_dir().and_then(|h| crate::cli::disk::space(&h)).map(|(free, _)| free);
+    Conditions { memory: memory(), free_disk, load }
+}
+
+/// Whether the next agent waits. An agent takes about a gigabyte of memory
+/// once it has resumed a long conversation, and writes as it works: waking
+/// every session at once can push the Mac into swapping, and onto a full
+/// disk it crashed on. What the Mac does not say lets it start.
+fn hold_for(c: Conditions, l: Limits) -> Option<Hold> {
+    if let Some(free) = c.free_disk.filter(|f| *f < l.min_free_disk) {
+        return Some(Hold { reason: HoldReason::LowDisk, value: free / 1_000_000_000, limit: l.min_free_disk / 1_000_000_000, ..Hold::default() });
+    }
+    if let Some(m) = c.memory {
+        if m.pressure > 1 {
+            return Some(Hold { reason: HoldReason::Pressure, free_percent: m.free_percent, min_free_percent: l.min_free_percent, ..Hold::default() });
+        }
+        if m.free_percent < l.min_free_percent {
+            return Some(Hold { reason: HoldReason::LowMemory, free_percent: m.free_percent, min_free_percent: l.min_free_percent, ..Hold::default() });
+        }
+    }
+    if let Some(load) = c.load.filter(|v| *v > l.max_load as f64) {
+        return Some(Hold { reason: HoldReason::Load, value: load.round() as u64, limit: l.max_load, ..Hold::default() });
+    }
+    None
+}
+
+/// How many agents to start now, and the hold to record. `since_start` is
+/// how long ago the last one was started.
+fn admit(waiting: usize, starting: usize, since_start: Option<Duration>, read: impl FnOnce() -> Conditions, limits: Limits) -> (usize, Option<Hold>) {
     if waiting == 0 {
         return (0, None);
     }
-    match hold_for(memory(), min_free_percent) {
-        Some(hold) => (0, Some(hold)),
-        None => (waiting.min(AT_ONCE.saturating_sub(starting)), None),
+    if let Some(hold) = hold_for(read(), limits) {
+        return (0, Some(hold));
     }
+    if since_start.is_some_and(|d| d < limits.pause) {
+        return (0, None);
+    }
+    (waiting.min(AT_ONCE.saturating_sub(starting)), None)
 }
 
 pub struct LastActive {
@@ -232,6 +284,8 @@ pub fn seen(name: impl FnOnce() -> String, running: bool, status: &SessionStatus
 #[derive(Default)]
 struct Timers {
     starting: HashMap<String, Instant>,
+    /// When this window last started one.
+    last_start: Option<Instant>,
     gone: HashMap<String, Instant>,
     /// Since when each has waited for input, and been ready for it too.
     waits: HashMap<String, Instant>,
@@ -362,13 +416,13 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
         }
         changed = true;
     }
-    let (room, held) = admit(to_wake.len(), starting, memory, crate::cli::config::get_min_free_memory());
+    let (room, held) = admit(to_wake.len(), starting, timers.last_start.map(|t| t.elapsed()), conditions, Limits::from_config());
     if held != restart.held {
         // Logged when the reason changes, not with each percent.
         match (held.map(|h| h.reason), restart.held.map(|h| h.reason)) {
             (Some(now), before) if Some(now) != before => log::info!("waking after a restart: {}, {} not started", held.map(|h| h.text()).unwrap_or_default(), to_wake.len()),
             (None, Some(_)) if to_wake.is_empty() => log::info!("waking after a restart: none left waiting, so no longer holding for memory"),
-            (None, Some(_)) => log::info!("waking after a restart: memory has room again, going on with {} not started", to_wake.len()),
+            (None, Some(_)) => log::info!("waking after a restart: the hold is over, going on with {} not started", to_wake.len()),
             _ => {}
         }
         last.hold(held);
@@ -377,6 +431,7 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
     for key in to_wake.into_iter().take(room) {
         last.set(key, Outcome::Starting, None);
         timers.starting.insert(key.clone(), Instant::now());
+        timers.last_start = Some(Instant::now());
         hub.emit_changed();
         // Starting one already running (the session in view starts by itself)
         // does nothing.
@@ -419,28 +474,57 @@ mod tests {
         assert!(matches!(seen(|| "Api".into(), true, &SessionStatus::in_state_now(State::YourTurn)), Seen::Running(a) if !a.mid_turn));
     }
 
+    const LIMITS: Limits = Limits { min_free_percent: 25, min_free_disk: 40_000_000_000, max_load: 24, pause: Duration::from_secs(30) };
+
+    fn fine() -> Conditions {
+        Conditions { memory: Some(Memory { pressure: 1, free_percent: 90 }), free_disk: Some(500_000_000_000), load: Some(3.0) }
+    }
+
     #[test]
     fn the_next_agent_waits_while_memory_is_short() {
-        let at = |pressure, free_percent| move || Some(Memory { pressure, free_percent });
-        let low = |free_percent| Some(Hold { reason: HoldReason::LowMemory, free_percent, min_free_percent: 25 });
-        let pressure = |free_percent| Some(Hold { reason: HoldReason::Pressure, free_percent, min_free_percent: 25 });
+        let at = |pressure, free_percent| move || Conditions { memory: Some(Memory { pressure, free_percent }), ..fine() };
+        let low = |free_percent| Some(Hold { reason: HoldReason::LowMemory, free_percent, min_free_percent: 25, ..Hold::default() });
+        let pressure = |free_percent| Some(Hold { reason: HoldReason::Pressure, free_percent, min_free_percent: 25, ..Hold::default() });
         for (waiting, starting, memory, expected) in [
-            (3, 0, at(1, 90), (2, None)),
-            (3, 1, at(1, 90), (1, None)),
-            (3, 2, at(1, 90), (0, None)),
+            (3, 0, at(1, 90), (1, None)),
+            (3, 1, at(1, 90), (0, None)),
             (1, 0, at(1, 25), (1, None)),
             (3, 0, at(1, 24), (0, low(24))),
             (3, 1, at(2, 60), (0, pressure(60))),
             (3, 0, at(4, 10), (0, pressure(10))),
             // Nothing left to wake: no hold, and memory is not read.
-            (0, 2, at(4, 10), (0, None)),
+            (0, 1, at(4, 10), (0, None)),
         ] {
-            assert_eq!(admit(waiting, starting, memory, 25), expected, "{} {}", waiting, starting);
+            assert_eq!(admit(waiting, starting, None, memory, LIMITS), expected, "{} {}", waiting, starting);
         }
-        assert_eq!(admit(3, 0, || None, 25), (2, None));
-        assert_eq!(admit(0, 0, || panic!("read with nothing to wake"), 25), (0, None));
+        assert_eq!(admit(3, 0, None, Conditions::default, LIMITS), (1, None));
+        assert_eq!(admit(0, 0, None, || panic!("read with nothing to wake"), LIMITS), (0, None));
         assert_eq!(low(24).unwrap().text(), "waiting for memory: 24% available, the next starts at 25%");
         assert_eq!(pressure(60).unwrap().text(), "waiting while macOS reports memory pressure");
+    }
+
+    #[test]
+    fn the_next_agent_waits_for_disk_load_and_its_turn() {
+        let disk = || Conditions { free_disk: Some(39_600_000_000), memory: Some(Memory { pressure: 4, free_percent: 5 }), ..fine() };
+        let (room, hold) = admit(3, 0, None, disk, LIMITS);
+        assert_eq!(room, 0);
+        let hold = hold.unwrap();
+        // Disk comes first: it is what the Mac crashed on.
+        assert_eq!(hold.reason, HoldReason::LowDisk);
+        assert_eq!(hold.text(), "waiting for disk space: 39 GB free, the next starts at 40 GB");
+        let busy = || Conditions { load: Some(160.4), ..fine() };
+        let (room, hold) = admit(3, 0, None, busy, LIMITS);
+        assert_eq!((room, hold.unwrap().text()), (0, "waiting for the Mac to calm down: load 160, the next starts under 24".to_string()));
+        // One at a time, with the pause between starts.
+        assert_eq!(admit(3, 0, Some(Duration::from_secs(10)), fine, LIMITS), (0, None));
+        assert_eq!(admit(3, 0, Some(Duration::from_secs(30)), fine, LIMITS), (1, None));
+        assert_eq!(admit(3, 1, Some(Duration::from_secs(300)), fine, LIMITS), (0, None));
+    }
+
+    #[test]
+    fn an_old_record_without_the_new_fields_reads() {
+        let hold: Hold = serde_json::from_str(r#"{"reason":"low_memory","free_percent":20,"min_free_percent":25}"#).unwrap();
+        assert_eq!(hold.text(), "waiting for memory: 20% available, the next starts at 25%");
     }
 
     #[cfg(target_os = "macos")]

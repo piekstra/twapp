@@ -1,0 +1,260 @@
+//! Free space on the disk that holds the home folder: how much is left, the
+//! thresholds the window warns and holds waking at (`disk.warn_below` and
+//! `restart.min_free_disk` in `config.yaml`), and what the disk guard last
+//! freed. `twapp disk` prints it for sessions; the window shows it and warns
+//! the sessions that are writing when it runs low (`gui/disk_watch.rs`).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const GB: u64 = 1_000_000_000;
+
+/// Below this many GB free the window warns, and the sessions at work are told.
+pub const DEFAULT_WARN_BELOW_GB: u64 = 80;
+/// Below this many GB free the window does not wake the sessions a restart
+/// stopped. The Mac has crashed with less than 30 GB free.
+pub const DEFAULT_MIN_FREE_DISK_GB: u64 = 40;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Ok,
+    /// Under `disk.warn_below`.
+    Low,
+    /// Under `restart.min_free_disk`: sessions are not woken after a restart.
+    Critical,
+}
+
+/// The disk guard's last pass (`~/.local/state/disk-guard/last-run.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardRun {
+    /// When it ran (Unix seconds).
+    pub at: i64,
+    /// What it removed, in KiB.
+    pub freed_kib: u64,
+    /// How many folders and files it removed.
+    pub removed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiskState {
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub warn_below_bytes: u64,
+    pub min_free_bytes: u64,
+    pub level: Level,
+    pub guard: Option<GuardRun>,
+}
+
+/// Free and total bytes of the volume holding `path`, as an unprivileged
+/// process may use them.
+pub fn space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: an all-zero statvfs is valid, and the call fills it for a
+    // NUL-terminated path.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let unit = s.f_frsize as u64;
+    Some((s.f_bavail as u64 * unit, s.f_blocks as u64 * unit))
+}
+
+pub fn level(free: u64, warn_below: u64, min_free: u64) -> Level {
+    if free < min_free {
+        Level::Critical
+    } else if free < warn_below {
+        Level::Low
+    } else {
+        Level::Ok
+    }
+}
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn guard_path() -> PathBuf {
+    home().join(".local/state/disk-guard/last-run.json")
+}
+
+pub fn read_guard(path: &Path) -> Option<GuardRun> {
+    #[derive(Deserialize)]
+    struct Raw {
+        at: i64,
+        #[serde(default)]
+        freed_kib: u64,
+        #[serde(default)]
+        removed: Vec<serde_json::Value>,
+    }
+    let raw: Raw = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(GuardRun { at: raw.at, freed_kib: raw.freed_kib, removed: raw.removed.len() })
+}
+
+/// The disk now, with the thresholds from `config.yaml`.
+pub fn state() -> Option<DiskState> {
+    let (free, total) = space(&home())?;
+    let warn_below = crate::cli::config::get_disk_warn_below_gb() * GB;
+    let min_free = crate::cli::config::get_min_free_disk_gb() * GB;
+    Some(DiskState {
+        free_bytes: free,
+        total_bytes: total,
+        warn_below_bytes: warn_below,
+        min_free_bytes: min_free,
+        level: level(free, warn_below, min_free),
+        guard: read_guard(&guard_path()),
+    })
+}
+
+pub fn gb(bytes: u64) -> String {
+    format!("{} GB", (bytes + GB / 2) / GB)
+}
+
+/// What `twapp disk` prints, and the exit code: 0 when there is room, 1 when
+/// free space is (or with `need` would be) under the warning threshold.
+pub fn report(s: &DiskState, need_gb: Option<u64>, now: i64) -> (String, i32) {
+    let mut out = format!(
+        "{} free of {}. The window warns below {} and wakes no session after a restart below {}.\n",
+        gb(s.free_bytes),
+        gb(s.total_bytes),
+        gb(s.warn_below_bytes),
+        gb(s.min_free_bytes)
+    );
+    let mut code = 0;
+    match s.level {
+        Level::Ok => {}
+        Level::Low => {
+            out.push_str("Disk is low: keep what you write small, and remove what you made that can be rebuilt.\n");
+            code = 1;
+        }
+        Level::Critical => {
+            out.push_str("Disk is critically low: stop writing large files now, and remove what you made that can be rebuilt.\n");
+            code = 1;
+        }
+    }
+    if let Some(n) = need_gb {
+        let after = s.free_bytes.saturating_sub(n * GB);
+        if after < s.warn_below_bytes {
+            out.push_str(&format!(
+                "Writing {} GB would leave {} free, under {}: write less, or free space first.\n",
+                n,
+                gb(after),
+                gb(s.warn_below_bytes)
+            ));
+            code = 1;
+        } else {
+            out.push_str(&format!("Writing {} GB leaves {} free.\n", n, gb(after)));
+        }
+    }
+    if let Some(g) = &s.guard {
+        let ago = (now - g.at).max(0) / 60;
+        let when = if ago < 120 { format!("{} min ago", ago) } else { format!("{} h ago", ago / 60) };
+        out.push_str(&format!(
+            "The disk guard last ran {} and removed {} item(s), {} of rebuildable output, merged worktrees and stale temp files.\n",
+            when,
+            g.removed,
+            gb(g.freed_kib * 1024)
+        ));
+    }
+    (out, code)
+}
+
+pub fn cmd_disk(need_gb: Option<u64>, json: bool) -> i32 {
+    let Some(s) = state() else {
+        eprintln!("twapp: could not read the disk's free space");
+        return 2;
+    };
+    let (text, code) = report(&s, need_gb, chrono::Utc::now().timestamp());
+    if json {
+        match serde_json::to_string_pretty(&s) {
+            Ok(j) => println!("{}", j),
+            Err(e) => {
+                eprintln!("twapp: {}", e);
+                return 2;
+            }
+        }
+    } else {
+        print!("{}", text);
+    }
+    code
+}
+
+/// The message the window sends a session at work when free space falls
+/// under a threshold.
+pub fn warning(s: &DiskState) -> String {
+    let critical = s.level == Level::Critical;
+    format!(
+        "Message from twapp, not typed by the user: the disk has {} free, under {}{}. Before writing anything large (renders, video, datasets, builds), run `twapp disk --need <GB>`. Remove what you made that can be rebuilt (build output, node_modules, intermediates of a finished step) and keep one scratch folder per job. Say in a note where your large files are and how big. Then carry on with your work.",
+        gb(s.free_bytes),
+        gb(if critical { s.min_free_bytes } else { s.warn_below_bytes }),
+        if critical { ", where the Mac is close to crashing; stop writing large files now" } else { "" }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(free_gb: u64) -> DiskState {
+        DiskState {
+            free_bytes: free_gb * GB,
+            total_bytes: 1000 * GB,
+            warn_below_bytes: 80 * GB,
+            min_free_bytes: 40 * GB,
+            level: level(free_gb * GB, 80 * GB, 40 * GB),
+            guard: None,
+        }
+    }
+
+    #[test]
+    fn levels_follow_the_thresholds() {
+        assert_eq!(at(80).level, Level::Ok);
+        assert_eq!(at(79).level, Level::Low);
+        assert_eq!(at(40).level, Level::Low);
+        assert_eq!(at(39).level, Level::Critical);
+        assert!(Level::Critical > Level::Low && Level::Low > Level::Ok);
+    }
+
+    #[test]
+    fn the_report_says_what_writing_would_leave() {
+        let (text, code) = report(&at(200), Some(50), 0);
+        assert_eq!(code, 0);
+        assert!(text.contains("Writing 50 GB leaves 150 GB free."), "{}", text);
+        let (text, code) = report(&at(100), Some(50), 0);
+        assert_eq!(code, 1);
+        assert!(text.contains("would leave 50 GB free, under 80 GB"), "{}", text);
+        let (text, code) = report(&at(60), None, 0);
+        assert_eq!(code, 1);
+        assert!(text.starts_with("60 GB free of 1000 GB."), "{}", text);
+        assert!(text.contains("Disk is low"), "{}", text);
+    }
+
+    #[test]
+    fn the_guards_last_run_is_read_and_shown() {
+        let dir = std::env::temp_dir().join(format!("twapp-disk-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("last-run.json");
+        std::fs::write(&path, r#"{"at": 1000, "freed_kib": 3906250, "removed": [{"kind": "output"}, {"kind": "cargo"}], "free_bytes": 1}"#).unwrap();
+        let guard = read_guard(&path).unwrap();
+        assert_eq!(guard, GuardRun { at: 1000, freed_kib: 3906250, removed: 2 });
+        let s = DiskState { guard: Some(guard), ..at(200) };
+        let (text, _) = report(&s, None, 1000 + 600);
+        assert!(text.contains("last ran 10 min ago and removed 2 item(s), 4 GB"), "{}", text);
+        assert!(read_guard(&dir.join("none.json")).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_warning_names_the_threshold_crossed() {
+        assert!(warning(&at(70)).contains("70 GB free, under 80 GB. Before"));
+        assert!(warning(&at(30)).contains("30 GB free, under 40 GB, where the Mac is close to crashing"));
+    }
+
+    #[test]
+    fn the_home_folders_disk_reads() {
+        let (free, total) = space(&home()).expect("statvfs reads");
+        assert!(total > 0 && free <= total);
+    }
+}
