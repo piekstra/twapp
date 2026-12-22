@@ -33,11 +33,30 @@ const DIALOG_GRACE: Duration = Duration::from_secs(15);
 const DIALOG_POLL: Duration = Duration::from_secs(3);
 /// The hook's timeout, in seconds, past the request's own expiry.
 const HOOK_TIMEOUT: u64 = DEFAULT_MINUTES * 60 + 120;
-/// The tools whose dialogs are asked in Slack. Not the file tools: their
-/// input is a file's contents, which must not leave the machine, and without
-/// them there is nothing to judge. Not connector (MCP) tools: one can spend
-/// money.
-const DIALOG_TOOLS: [&str; 2] = ["Bash", "WebFetch"];
+/// The tools whose dialogs are asked in Slack: the ones that run commands,
+/// read the web, start, message or stop agents, run skills, and set
+/// schedules, so a session does not wait on one while the user is away. Not
+/// the file tools: their input is a file's contents, which must not leave the
+/// machine, and without them there is nothing to judge. Not connector (MCP)
+/// tools: one can spend money. Not the tools whose dialog is a question to
+/// the user (AskUserQuestion, ExitPlanMode): allowing one answers nothing.
+const DIALOG_TOOLS: [&str; 15] = [
+    "Bash",
+    "WebFetch",
+    "WebSearch",
+    "SendMessage",
+    "Agent",
+    "Task",
+    "TaskStop",
+    "Workflow",
+    "Skill",
+    "Monitor",
+    "ScheduleWakeup",
+    "CronCreate",
+    "CronDelete",
+    "EnterWorktree",
+    "ExitWorktree",
+];
 
 /// Characters of a command in one block of a card, and blocks of it, at most.
 const BLOCK_CHARS: usize = 2800;
@@ -700,8 +719,20 @@ mod tests {
             dialog_request(&other)
         };
         assert!(of("WebFetch").unwrap().command.contains("\"dangerouslyDisableSandbox\": true"), "another tool's whole input is shown");
-        assert!(of("Write").is_none() && of("Edit").is_none(), "a file's contents never leave the machine");
-        assert!(of("mcp__bank__transfer").is_none() && of("AskUserQuestion").is_none());
+        assert!(of("Write").is_none() && of("Edit").is_none() && of("NotebookEdit").is_none(), "a file's contents never leave the machine");
+        assert!(of("mcp__bank__transfer").is_none() && of("AskUserQuestion").is_none() && of("ExitPlanMode").is_none());
+
+        let mut message = hook.clone();
+        message["tool_name"] = "SendMessage".into();
+        message["tool_input"] = serde_json::json!({"to": "a1", "summary": "Resume the pier", "message": "Finish the design."});
+        let asked = dialog_request(&message).unwrap();
+        assert_eq!((asked.title.as_str(), asked.context.as_deref()), ("Claude asks to use SendMessage", Some("")));
+        for part in ["\"to\": \"a1\"", "Resume the pier", "Finish the design."] {
+            assert!(asked.command.contains(part), "the whole message is shown: {}", asked.command);
+        }
+        let settings: serde_json::Value = serde_json::from_str(&claude_settings(Path::new("/bin/twapp"))).unwrap();
+        let matcher = settings["hooks"]["PermissionRequest"][0]["matcher"].as_str().unwrap().to_string();
+        assert!(matcher.split('|').any(|t| t == "SendMessage") && !matcher.contains("Edit") && !matcher.contains("mcp"), "{}", matcher);
 
         let said = |o: Outcome| decision(&o).map(|t| serde_json::from_str::<serde_json::Value>(&t).unwrap()["hookSpecificOutput"]["decision"].clone());
         assert_eq!(said(Outcome::Approved), Some(serde_json::json!({"behavior": "allow"})));

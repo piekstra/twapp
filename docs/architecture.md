@@ -665,9 +665,11 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   session, a request can outlive its own; an answer to it then does nothing.
   Such a request (`dialog`) is not listed in the window, where the session
   shows the dialog itself. It also ends when the harness that asked is gone.
-  The tools covered are `DIALOG_TOOLS`, Bash and WebFetch: a file tool's
-  input is the file's contents, which stay on the machine, and a connector
-  (MCP) tool can spend money. The hook prints a decision
+  The tools covered are `DIALOG_TOOLS`: Bash, the web tools, and those that
+  start, message or stop agents, run skills or set schedules, each shown with
+  its whole input. Left out are the file tools, whose input is the file's
+  contents and stays on the machine, connector (MCP) tools, which can spend
+  money, and the tools that ask the user a question. The hook prints a decision
   only for an answer and otherwise exits 0 with nothing, which leaves the
   dialog as it was.
 
