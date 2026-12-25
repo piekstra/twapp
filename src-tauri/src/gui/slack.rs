@@ -36,6 +36,10 @@ impl Host for Window<'_> {
         self.0.waits_for_input(session)
     }
 
+    fn runs(&self, session: &str) -> bool {
+        self.0.agent_runs(session)
+    }
+
     fn send(&self, session: &str, text: &str) {
         self.0.send_blocker_update(session, text, true);
     }

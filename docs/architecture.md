@@ -757,6 +757,30 @@ in `config.yaml` sets at least one route.
   sent in one message, so one that was busy for long does not take a turn for
   each. An approval's answer is not sent: the process that asked reads it. A post
   whose route was removed or changed is not read again.
+- **Replies after the answer.** An answered item's thread is read for 48
+  hours after its card closed (`LATE_FOR`), however it was answered: every
+  two minutes for an hour, then every ten. These reads take at most two of a
+  pass's five, after the open cards' reads, and never bring the next pass forward. The
+  pass that finds the answer reads the thread too when it was due, and a
+  thread whose approved command runs is read as an open one. Each reply by
+  the owner newer than `seen` goes on the post (`Post::late`), in one save
+  with `seen`, so none is taken twice, also across a restart. The reply that
+  was the answer is recognised by `Ask::source` should the window have quit
+  before it saved `seen`. A reply found while the item closed elsewhere is
+  left for this read. Each later reply is then:
+  - kept on the item (`Ask::later_replies`);
+  - acknowledged in the thread, one line for all the replies a read found. When the
+    session's agent does not run, or stops before it was sent them, the
+    line says that they are kept and sent once the session is opened;
+  - sent to the session as an answer is, at most once and after the item's
+    own answer (`late_message`): the title, the recorded answer, the words
+    and the link, and that the item stays as answered. Nothing in this path
+    can change an item's status or answer.
+
+  Other people's replies are logged. twapp's own are known by their ts
+  (`Post::own`), for a profile that posts as the owner. When the card's
+  message was deleted in Slack, its thread is not read again (`gone`) and
+  the route carries on. Actions are not read after they close.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
   -o table`. That command reads the file the profile's

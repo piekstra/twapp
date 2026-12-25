@@ -209,6 +209,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         expires_at: Some((now + chrono::Duration::minutes(request.minutes as i64)).to_rfc3339()),
         dialog: request.dialog,
         result: None,
+        later_replies: Vec::new(),
     })
 }
 
