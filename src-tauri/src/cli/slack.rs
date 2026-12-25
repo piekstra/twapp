@@ -15,6 +15,10 @@
 //! file per pass and only from the copies `add --attach` made for that item;
 //! a failed upload is retried on its own and never stops the route.
 //!
+//! An answered item's thread is read for `LATE_FOR` more, and each later
+//! reply by the owner goes to the session as a note on that item
+//! (`read_late`). It never reopens, changes or approves anything.
+//!
 //! An approval request (`cli::approvals`) is approved only by the owner's
 //! click on Approve, on a card showing its whole command; a reply denies it,
 //! with what to change. Actions are for the user at their Mac, so they stay
@@ -52,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::approvals;
-use super::asks::{self, Ask, AskKind, AskStatus};
+use super::asks::{self, Ask, AskKind, AskStatus, LaterReply};
 use super::config::SlackRoute;
 
 pub mod clicks;
@@ -82,6 +86,16 @@ const RECENT: chrono::Duration = chrono::Duration::days(1);
 /// pass, so a new approval request never waits behind all of them.
 const READS_PER_PASS: usize = 5;
 const CARDS_PER_PASS: u32 = 5;
+/// How long an answered item's thread is still read for later replies, and
+/// how often: sooner in the first hour, when the reason for an answer tends
+/// to follow it.
+const LATE_FOR: chrono::Duration = chrono::Duration::hours(48);
+const LATE_FIRST: chrono::Duration = chrono::Duration::hours(1);
+const POLL_LATE_FIRST: Duration = Duration::from_secs(2 * 60);
+const POLL_LATE: Duration = Duration::from_secs(10 * 60);
+/// How many of a pass's reads go to answered items at most, after the open
+/// ones; they never bring the next pass forward.
+const LATE_READS_PER_PASS: usize = 2;
 /// How long a route's clicks may be unreadable before its cards lose their
 /// buttons: a listener that reconnects, or a window that started before
 /// `slck` could be found, does not edit every open card twice.
@@ -274,6 +288,31 @@ pub struct Post {
     /// Where the whole of a long command stands; its card shows the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<Whole>,
+    /// The owner's replies after the answer, until each is kept on the item,
+    /// acknowledged and sent to the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late: Vec<Late>,
+    /// Its message is gone from Slack, so its thread is not read again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+/// A later reply on its way to the session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Late {
+    #[serde(flatten)]
+    pub reply: LaterReply,
+    /// It is on the session's item, or there is no item to keep it on.
+    #[serde(default)]
+    pub kept: bool,
+    /// The thread was told it was picked up.
+    #[serde(default)]
+    pub told: bool,
+    /// The thread was told that the session does not run.
+    #[serde(default)]
+    pub told_kept: bool,
+    #[serde(default)]
+    pub sent: bool,
 }
 
 /// The whole of a command too long for its card.
@@ -314,6 +353,26 @@ impl Post {
 
     fn finished(&self) -> bool {
         self.closed && !self.acknowledge && self.deliver.is_none()
+    }
+
+    fn key(&self) -> (String, String) {
+        (self.session.clone(), self.ask.clone())
+    }
+
+    /// How long ago it was closed; none while it is open.
+    fn closed_for(&self, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::Duration> {
+        let at = chrono::DateTime::parse_from_rfc3339(self.closed_at.as_deref()?).ok()?;
+        self.closed.then(|| now - at.with_timezone(&chrono::Utc))
+    }
+
+    /// Whether it is closed and its thread is still read for later replies.
+    fn watched(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.kind != AskKind::Action && !self.gone && self.closed_for(now).is_some_and(|age| age < LATE_FOR)
+    }
+
+    /// Whether a later reply still has to reach the session.
+    fn late_waits(&self) -> bool {
+        self.late.iter().any(|l| !l.sent)
     }
 
     fn target(&self) -> Target {
@@ -1410,6 +1469,8 @@ pub trait Host {
     /// The session's agent waits for input and nothing is typed in it, so a
     /// message submitted now starts its next turn.
     fn waits_for_input(&self, session: &str) -> bool;
+    /// The session is in the window and its agent runs.
+    fn runs(&self, session: &str) -> bool;
     /// Paste the message into the session and submit it.
     fn send(&self, session: &str, text: &str);
     /// Asks changed: show them again.
@@ -1441,6 +1502,8 @@ pub struct Engine<S: Slack> {
     uploaded: bool,
     /// Threads due this pass that wait for a later one.
     unread: BTreeSet<(String, String)>,
+    /// Answered items whose threads this pass reads for later replies.
+    late_due: BTreeSet<(String, String)>,
     /// Cards this pass may still post or edit for open decisions.
     cards_left: u32,
     /// Whether this pass left work for the next, which should come soon.
@@ -1458,7 +1521,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1684,18 +1747,26 @@ impl<S: Slack> Engine<S> {
         }
     }
 
-    /// Pick the threads this pass reads: of those due, the longest unread.
+    /// Pick the threads this pass reads: of those due, the longest unread,
+    /// open items before answered ones.
     fn plan_reads(&mut self, state: &State, calls: &Calls, now: chrono::DateTime<chrono::Utc>) {
-        let mut due: Vec<(Option<Instant>, (String, String))> = state
+        let mut due: Vec<(bool, Option<Instant>, (String, String))> = state
             .posts
             .iter()
-            .filter(|p| !p.closed && !self.waits(state, &p.route, calls) && self.is_due(p, now))
-            .map(|p| (p.session.clone(), p.ask.clone()))
-            .map(|key| (self.polled.get(&key).copied(), key))
+            .filter(|p| (!p.closed || p.watched(now)) && p.route_in(&self.routes).is_some() && !self.waits(state, &p.route, calls) && self.is_due(p, now))
+            .map(|p| (p.closed, self.polled.get(&p.key()).copied(), p.key()))
             .collect();
         due.sort();
-        self.unread = due.into_iter().skip(READS_PER_PASS).map(|(_, key)| key).collect();
+        let late = due.split_off(due.partition_point(|(closed, ..)| !closed));
+        let room = READS_PER_PASS.saturating_sub(due.len()).min(LATE_READS_PER_PASS);
+        self.late_due = late.into_iter().take(room).map(|(.., key)| key).collect();
+        self.unread = due.into_iter().skip(READS_PER_PASS).map(|(.., key)| key).collect();
         self.behind |= !self.unread.is_empty();
+    }
+
+    /// Whether this pass has anything to do for the post.
+    fn needs(&self, post: &Post) -> bool {
+        !post.finished() || !post.late.is_empty() || self.late_due.contains(&post.key())
     }
 
     /// Take one of the pass's cards for an item; an approval's always goes.
@@ -1763,7 +1834,7 @@ impl<S: Slack> Engine<S> {
         self.read_clicks(state, &used, now);
         self.plan_reads(state, calls, now);
         let mut sessions: BTreeSet<String> = hosted.iter().cloned().collect();
-        sessions.extend(state.posts.iter().filter(|p| !p.finished()).map(|p| p.session.clone()));
+        sessions.extend(state.posts.iter().filter(|p| self.needs(p)).map(|p| p.session.clone()));
         // Approval requests first: a session waits on each.
         for (session, first) in sessions.iter().map(|s| (s.clone(), true)).chain(sessions.iter().map(|s| (s.clone(), false))) {
             let dir = PathBuf::from(&session);
@@ -1780,6 +1851,10 @@ impl<S: Slack> Engine<S> {
                 Ok(asks) => asks,
                 Err(e) => {
                     self.mark_stuck(state, &session, None, now, &e);
+                    // Not read, and not holding up the others' turns.
+                    for key in self.late_due.iter().filter(|(s, _)| *s == session) {
+                        self.polled.insert(key.clone(), Instant::now());
+                    }
                     continue;
                 }
             };
@@ -1789,7 +1864,7 @@ impl<S: Slack> Engine<S> {
                 self.post_new(state, &session, from, &asks, &route, calls, now);
             }
             for index in 0..state.posts.len() {
-                if state.posts[index].session != session || state.posts[index].finished() || !turn(state.posts[index].kind) {
+                if state.posts[index].session != session || !self.needs(&state.posts[index]) || !turn(state.posts[index].kind) {
                     continue;
                 }
                 // Read again: a click may have answered it since the calls
@@ -1928,6 +2003,8 @@ impl<S: Slack> Engine<S> {
                         picture_failures: 0,
                         taken: false,
                         whole: None,
+                        late: Vec::new(),
+                        gone: false,
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -2131,18 +2208,31 @@ impl<S: Slack> Engine<S> {
             }
             if state.posts[index].acknowledge {
                 called = true;
-                self.slack.reply(&to, &post.ts, &format!("Recorded for {}.", escape(from.session)))?;
+                self.slack.reply(&to, &post.ts, &recorded_for(from.session))?;
                 state.posts[index].acknowledge = false;
                 self.save(state)?;
             }
+            // Read in the pass that finds the answer too, and while an
+            // approved command runs.
+            let answered = ask.as_ref().is_none_or(|a| !a.is_open()) && post.kind != AskKind::Action;
+            if answered && (self.late_due.remove(&post.key()) || (!post.closed && self.due(&post, now))) {
+                called = true;
+                self.polled.insert(post.key(), Instant::now());
+                self.read_late(state, index, ask.as_ref(), &to)?;
+            }
         }
-        if state.posts[index].deliver.is_some() {
+        self.keep_late(state, index, dir, ask.as_ref(), host)?;
+        if route.is_some() {
+            called |= self.tell_late(state, index, dir, from, host)?;
+        }
+        if state.posts[index].deliver.is_some() || state.posts[index].late_waits() {
             let current = asks::load(dir).into_iter().find(|a| a.id == post.ask);
-            if current.as_ref().is_some_and(|a| a.delivered_at.is_some()) {
+            let answer = state.posts[index].deliver.is_some();
+            if answer && current.as_ref().is_some_and(|a| a.delivered_at.is_some()) {
                 state.posts[index].deliver = None;
                 self.save(state)?;
                 log_line(&self.state_path, &format!("{} {} in {}: the session's wait took the answer", post.kind.noun(), post.ask, post.session));
-            } else if current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
+            } else if answer && current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
                 // A running wait reads the file every two seconds: it gets
                 // the first chance, so the session is not told twice. Past
                 // `WAIT_FIRST`, or once the wait has ended, the window sends
@@ -2157,20 +2247,142 @@ impl<S: Slack> Engine<S> {
                 let current = asks::load(dir);
                 let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || (a.waited_on() && !waited_out(a, now))));
                 let mut messages = Vec::new();
-                for p in state.posts.iter_mut().filter(|p| p.session == post.session && !taken(p)) {
+                let mut replies = false;
+                for p in state.posts.iter_mut().filter(|p| p.session == post.session) {
+                    if p.deliver.is_some() && taken(p) {
+                        // Its later replies follow the answer.
+                        continue;
+                    }
                     if let Some(message) = p.deliver.take() {
                         messages.push(message);
                         log_line(&self.state_path, &format!("sending the answer to {} {} to {}", p.kind.noun(), p.ask, p.session));
+                    }
+                    if p.late_waits() {
+                        messages.push(late_message(p, current.iter().find(|a| a.id == p.ask)));
+                        replies = true;
+                        for late in p.late.iter_mut().filter(|l| !l.sent) {
+                            late.sent = true;
+                            log_line(&self.state_path, &format!("sending the later reply {} on {} {} to {}", late.reply.ts, p.kind.noun(), p.ask, p.session));
+                        }
+                        p.late.retain(|l| !l.done());
                     }
                 }
                 if let Err(e) = self.save(state) {
                     state.posts = before;
                     return Err(e);
                 }
-                host.send(&post.session, &together(messages));
+                host.send(&post.session, &together(messages, replies));
             }
         }
         Ok(called)
+    }
+
+    /// Read an answered item's thread and take each of the owner's replies
+    /// not read yet, oldest first. A reply taken and the newest one seen are
+    /// saved together, so none is taken twice, also across a restart.
+    fn read_late(&mut self, state: &mut State, index: usize, ask: Option<&Ask>, to: &Target) -> Result<(), CallError> {
+        let post = state.posts[index].clone();
+        let what = format!("{} {} in {}", post.kind.noun(), post.ask, post.session);
+        let mut replies = match self.slack.replies(to, &post.ts, post.seen.as_deref()) {
+            Ok(replies) => replies,
+            // The card was deleted: its own end, not the route's failure.
+            Err(CallError::Failed(e)) if e.contains("thread_not_found") || e.contains("message_not_found") => {
+                log_line(&self.state_path, &format!("the message of {} is gone from Slack; its thread is not read again", what));
+                state.posts[index].gone = true;
+                return self.save(state);
+            }
+            Err(e) => return Err(e),
+        };
+        replies.retain(|r| newer(&r.ts, &post.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)));
+        if replies.is_empty() {
+            return Ok(());
+        }
+        replies.sort_by_key(|r| ts_key(&r.ts));
+        for reply in replies {
+            if !twapps_own(&post, &reply.text) {
+                if reply.user != post.owner {
+                    log_line(&self.state_path, &format!("ignored a reply from {} on {}", reply.user, what));
+                } else {
+                    let link = match reply_link(&post, &reply.ts) {
+                        Some(link) => link,
+                        None => self.slack.permalink(to, &reply.ts)?,
+                    };
+                    // The answer itself, when the window quit between
+                    // recording it and noting the reply as seen.
+                    let answer = ask.and_then(|a| a.source.as_deref()).is_some_and(|s| s == source(&post.owner, &link));
+                    if !answer {
+                        log_line(&self.state_path, &format!("a later reply on {}: {}", what, link));
+                        let reply = LaterReply { ts: reply.ts.clone(), text: unescape(&reply.text).trim().to_string(), link };
+                        state.posts[index].late.push(Late { reply, kept: false, told: false, told_kept: false, sent: false });
+                    }
+                }
+            }
+            state.posts[index].seen = Some(reply.ts);
+        }
+        self.save(state)
+    }
+
+    /// Keep later replies on the session's item. One that cannot be written
+    /// is tried again on the next pass and goes to the session all the same.
+    fn keep_late(&mut self, state: &mut State, index: usize, dir: &Path, ask: Option<&Ask>, host: &dyn Host) -> Result<(), CallError> {
+        let post = &state.posts[index];
+        let new: Vec<LaterReply> = post.late.iter().filter(|l| !l.kept).map(|l| l.reply.clone()).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let result = match ask {
+            None => Ok(()),
+            Some(ask) => asks::update(dir, &ask.id, |a| {
+                for reply in new {
+                    if !a.later_replies.iter().any(|r| r.ts == reply.ts) {
+                        a.later_replies.push(reply);
+                    }
+                }
+                Ok(())
+            })
+            .map(|_| host.changed()),
+        };
+        let entry = &mut state.posts[index];
+        match result {
+            Ok(()) => {
+                entry.late.iter_mut().for_each(|l| l.kept = true);
+                entry.late.retain(|l| !l.done());
+                entry.error = None;
+            }
+            Err(e) => {
+                let message = format!("{} on {} {} in {}: {}", KEEPING, entry.kind.noun(), entry.ask, entry.session, e);
+                if entry.error.as_ref() == Some(&message) {
+                    return Ok(());
+                }
+                log_line(&self.state_path, &message);
+                entry.error = Some(message);
+            }
+        }
+        self.save(state)
+    }
+
+    /// Tell the thread that later replies were picked up, or that the
+    /// session they are for does not run. Returns whether a call was made.
+    fn tell_late(&mut self, state: &mut State, index: usize, dir: &Path, from: Origin, host: &dyn Host) -> Result<bool, CallError> {
+        let post = &state.posts[index];
+        let runs = host.runs(&post.session);
+        let due = |l: &Late| if runs || l.sent { !l.told } else { !l.told_kept };
+        let new: Vec<&Late> = post.late.iter().filter(|l| due(l)).collect();
+        if new.is_empty() {
+            return Ok(false);
+        }
+        let kept = !runs && new.iter().any(|l| !l.sent);
+        let text = late_told(&new, from.session, post.kind, kept, dir.is_dir());
+        let to = post.target();
+        self.slack.reply(&to, &post.ts, &text)?;
+        let entry = &mut state.posts[index];
+        for late in entry.late.iter_mut().filter(|l| due(l)) {
+            late.told = true;
+            late.told_kept = kept;
+        }
+        entry.late.retain(|l| !l.done());
+        self.save(state)?;
+        Ok(true)
     }
 
     /// The card to send: the card, or its text when it breaks one of Block
@@ -2378,6 +2590,10 @@ impl<S: Slack> Engine<S> {
     }
 
     fn is_due(&self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if let Some(age) = post.closed_for(now) {
+            let every = if age < LATE_FIRST { POLL_LATE_FIRST } else { POLL_LATE };
+            return self.polled.get(&post.key()).is_none_or(|at| at.elapsed() >= every);
+        }
         let recent = chrono::DateTime::parse_from_rfc3339(&post.posted_at).is_ok_and(|at| now - at.with_timezone(&chrono::Utc) < RECENT);
         let every = if recent { POLL_RECENT } else { POLL_LATER };
         self.polled.get(&(post.session.clone(), post.ask.clone())).is_none_or(|at| at.elapsed() >= every)
@@ -2393,7 +2609,7 @@ impl<S: Slack> Engine<S> {
             .slack
             .replies(to, &post.ts, post.seen.as_deref())?
             .into_iter()
-            .filter(|r| newer(&r.ts, &post.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| newer(&r.ts, &post.ts) && !twapps_own(&post, &r.text) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
@@ -2413,7 +2629,7 @@ impl<S: Slack> Engine<S> {
             }
             if ask.kind == AskKind::Approval && says_yes(&reply.text) {
                 // Only the button names the command it approves.
-                self.slack.reply(to, &post.ts, "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.")?;
+                self.slack.reply(to, &post.ts, NOT_APPROVED)?;
                 log_line(&self.state_path, &format!("a reply that says yes to {} {} in {}: pointed to the button", ask.kind.noun(), ask.id, post.session));
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
@@ -2427,9 +2643,12 @@ impl<S: Slack> Engine<S> {
                 Some(link) => link,
                 None => self.slack.permalink(to, &reply.ts)?,
             };
-            // Past the reply only once it is recorded, or the item closed.
+            // Past the reply only once it is recorded.
             let recorded = self.record(state, index, dir, ask, status, &answer, &link, true)?;
-            state.posts[index].seen = Some(reply.ts.clone());
+            // One the item closed before is left for `read_late`.
+            if recorded.is_some() {
+                state.posts[index].seen = Some(reply.ts.clone());
+            }
             return Ok(recorded);
         }
         if ask.kind == AskKind::Action {
@@ -2490,9 +2709,107 @@ fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owne
             return Err("the request ended or changed".into());
         }
         a.close(status, Some(answer), "slack");
-        a.source = Some(format!("slack:{} {}", owner, link));
+        a.source = Some(source(owner, link));
         Ok(())
     })
+}
+
+/// Where an answer given in Slack came from, as `Ask::source` holds it.
+fn source(owner: &str, link: &str) -> String {
+    format!("slack:{} {}", owner, link)
+}
+
+/// How the error of a later reply not kept on its item starts.
+const KEEPING: &str = "keeping a later reply";
+
+impl Late {
+    fn done(&self) -> bool {
+        self.kept && self.told && self.sent
+    }
+}
+
+/// What a reply that says yes to an approval request is told.
+const NOT_APPROVED: &str = "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.";
+
+fn recorded_for(session: &str) -> String {
+    format!("Recorded for {}.", escape(session))
+}
+
+// How `late_told` words its lines.
+const PICKED_UP: &str = "Picked up th";
+const NOT_RUNNING: &str = " is not running, so th";
+const NOT_THERE: &str = " no longer exists, so th";
+const STAYS: &str = " stays as answered.";
+
+/// Whether a reply is one twapp writes in threads. A profile may post as the
+/// owner, and then only the words tell them apart: taken for the owner's, an
+/// acknowledgement would be acknowledged in turn, without end. Known by the
+/// wording alone, so nothing has to be saved for it, and a session name that
+/// Slack returns in another form does not matter.
+fn twapps_own(post: &Post, text: &str) -> bool {
+    let text = text.trim();
+    let late = text.ends_with(STAYS) && (text.starts_with(PICKED_UP) || text.contains(NOT_RUNNING) || text.contains(NOT_THERE));
+    late || text == NOT_APPROVED || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
+}
+
+/// What the thread is told about these later replies. `kept` when the
+/// session does not run, so they wait on its item; `there` whether its
+/// directory still exists.
+fn late_told(late: &[&Late], session: &str, kind: AskKind, kept: bool, there: bool) -> String {
+    let session = escape(session);
+    let one = late.len() == 1;
+    // Follows the "th" the wordings above end in.
+    let these = if one { "is reply".to_string() } else { format!("ese {} replies", late.len()) };
+    let what = match (kept, there) {
+        (false, _) => format!("{}{} for {}.", PICKED_UP, these, session),
+        (true, true) => format!("{}{}{} {} kept with the {} and sent once the session is opened again.", session, NOT_RUNNING, these, if one { "is" } else { "are" }, kind.noun()),
+        (true, false) => format!("{}{}{} cannot reach it.", session, NOT_THERE, these),
+    };
+    let empty = late.iter().filter(|l| l.reply.text.is_empty()).count();
+    let files = match empty {
+        0 => String::new(),
+        _ if one => " It has no text: the session is told that, not what is in it.".to_string(),
+        n => format!(" {} without text: the session is told that, not what is in them.", n),
+    };
+    format!("{}{} The {}{}", what, files, kind.noun(), STAYS)
+}
+
+/// The recorded answer, as a note on it quotes it.
+fn recorded_answer(ask: Option<&Ask>) -> String {
+    let Some(ask) = ask else { return "none; the session removed the item".into() };
+    let how = match (ask.kind, ask.status) {
+        (AskKind::Approval, AskStatus::Done) => "Approved",
+        (AskKind::Approval, _) if denied(ask) => "Denied",
+        (AskKind::Approval, _) => "Not approved",
+        (_, AskStatus::Dropped) => "Dropped",
+        _ => return ask.answer.clone().unwrap_or_else(|| "(none given)".into()),
+    };
+    ask.answer.as_ref().map_or(how.to_string(), |note| format!("{}: {}", how, note))
+}
+
+/// The note telling a session the later replies it has not been sent.
+fn late_message(post: &Post, ask: Option<&Ask>) -> String {
+    let title = ask.map(|a| a.title.as_str()).or(post.title.as_deref()).unwrap_or("(removed)");
+    let new: Vec<&LaterReply> = post.late.iter().filter(|l| !l.sent).map(|l| &l.reply).collect();
+    let noun = post.kind.noun();
+    let head = if new.len() == 1 { "A later reply in Slack".to_string() } else { format!("{} later replies in Slack, in order,", new.len()) };
+    let replies: Vec<String> = new
+        .iter()
+        .map(|r| {
+            let words = if r.text.is_empty() { "(a reply without text, such as a file; open the link to see it)" } else { &r.text };
+            format!("Reply: {}\n(From {})", words, source(&post.owner, &r.link))
+        })
+        .collect();
+    let approves = if post.kind == AskKind::Approval { " It approves no command: to run one, ask again with `twapp approval run`." } else { "" };
+    format!(
+        "{} on the {}: {}\nRecorded answer: {}\n\n{}\n\nThis is a note from the user on that item, which stays as answered: nothing is reopened, changed or approved.{}",
+        head,
+        noun,
+        title,
+        recorded_answer(ask),
+        replies.join("\n\n"),
+        approves
+    )
 }
 
 fn later(at: &str, than: &str) -> bool {
@@ -2500,11 +2817,13 @@ fn later(at: &str, than: &str) -> bool {
     time(at).zip(time(than)).is_some_and(|(at, than)| at > than)
 }
 
-/// Answers to send a session in one message.
-fn together(messages: Vec<String>) -> String {
+/// Answers, and notes on later replies when `replies`, to send a session in
+/// one message.
+fn together(messages: Vec<String>, replies: bool) -> String {
+    let what = if replies { "answers and notes" } else { "answers" };
     match messages.len() {
         1 => messages.into_iter().next().unwrap_or_default(),
-        n => format!("{} answers given in Slack while you worked, oldest first. You may have acted on some already.\n\n{}", n, messages.join("\n\n---\n\n")),
+        n => format!("{} {} given in Slack while you worked, oldest first. You may have acted on some already.\n\n{}", n, what, messages.join("\n\n---\n\n")),
     }
 }
 
@@ -2963,22 +3282,23 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
             for sending in &state.sending {
                 println!("Not confirmed: item {} from {} on route {}, since {}", sending.ask, sending.session, sending.route, sending.at);
             }
-            let open: Vec<&Post> = state.posts.iter().filter(|p| !p.closed || p.deliver.is_some()).collect();
+            let open: Vec<&Post> = state.posts.iter().filter(|p| !p.closed || p.deliver.is_some() || p.late_waits()).collect();
             if !open.is_empty() {
                 println!("Open in Slack or waiting to reach their session:");
             }
             for post in open {
                 println!(
-                    "  {} {} in {} by route {}{}: {}",
+                    "  {} {} in {} by route {}{}{}: {}",
                     post.kind.noun(),
                     post.ask,
                     post.session,
                     post.route,
                     if post.deliver.is_some() { ", answer waiting for the session" } else { "" },
+                    if post.late_waits() { ", later replies waiting for the session" } else { "" },
                     post.permalink.as_deref().unwrap_or(&post.ts)
                 );
                 if let Some(error) = &post.error {
-                    println!("    answer not recorded yet: {}", error);
+                    println!("    {} yet: {}", if error.starts_with(KEEPING) { "later reply not kept" } else { "answer not recorded" }, error);
                 }
                 if let Some(error) = &post.attach_error {
                     println!("    files not uploaded yet: {}", error);

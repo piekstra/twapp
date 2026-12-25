@@ -1391,6 +1391,11 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// Whether the session is in the window with its main tab running.
+    pub fn agent_runs(&self, key: &str) -> bool {
+        self.inner.lock().sessions.iter().any(|s| s.key == key && s.main_running())
+    }
+
     /// Paste a blocker's update into its session's main tab, as the panel's
     /// Send does, and with `submit` press Enter after it. The message is
     /// stripped of control characters first: it quotes third-party text,

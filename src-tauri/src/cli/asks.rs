@@ -131,6 +131,19 @@ pub struct Ask {
     /// For an approval: how its command ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// The user's replies in its Slack thread after it was answered, oldest
+    /// first. They are notes: the answer stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub later_replies: Vec<LaterReply>,
+}
+
+/// A reply given in Slack after the item was answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaterReply {
+    pub ts: String,
+    /// Empty for a reply without text, such as a file.
+    pub text: String,
+    pub link: String,
 }
 
 impl Ask {
@@ -715,6 +728,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 expires_at: None,
                 dialog: false,
                 result: None,
+                later_replies: Vec::new(),
             };
             asks.push(ask.clone());
             (ask, true)
@@ -954,6 +968,9 @@ pub(super) fn print_ask(a: &Ask) {
     }
     if let Some(source) = &a.source {
         println!("          from: {}", source);
+    }
+    for reply in &a.later_replies {
+        println!("          later reply: {} ({})", if reply.text.is_empty() { "(without text)" } else { &reply.text }, reply.link);
     }
 }
 
@@ -1221,6 +1238,7 @@ mod tests {
             expires_at: None,
             dialog: false,
             result: None,
+            later_replies: Vec::new(),
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();
