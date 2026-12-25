@@ -292,10 +292,6 @@ pub struct Post {
     /// acknowledged and sent to the session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub late: Vec<Late>,
-    /// The ts of twapp's own replies newer than `seen`, which are the
-    /// owner's by their user id where the profile posts as the owner.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub own: Vec<String>,
     /// Its message is gone from Slack, so its thread is not read again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
@@ -1412,8 +1408,7 @@ pub trait Slack {
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError>;
     /// Post a card as a reply in a message's thread.
     fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError>;
-    /// Returns the reply's ts when slck printed one.
-    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<Option<String>, CallError>;
+    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError>;
     /// The thread's messages after `since`, the parent included when Slack
     /// returns it.
     fn replies(&self, to: &Target, ts: &str, since: Option<&str>) -> Result<Vec<Reply>, CallError>;
@@ -2009,7 +2004,6 @@ impl<S: Slack> Engine<S> {
                         taken: false,
                         whole: None,
                         late: Vec::new(),
-                        own: Vec::new(),
                         gone: false,
                     });
                     // Its thread is empty: the first read can wait its turn.
@@ -2214,7 +2208,7 @@ impl<S: Slack> Engine<S> {
             }
             if state.posts[index].acknowledge {
                 called = true;
-                self.tell(state, index, &to, &format!("Recorded for {}.", escape(from.session)))?;
+                self.slack.reply(&to, &post.ts, &recorded_for(from.session))?;
                 state.posts[index].acknowledge = false;
                 self.save(state)?;
             }
@@ -2283,13 +2277,6 @@ impl<S: Slack> Engine<S> {
         Ok(called)
     }
 
-    /// Reply in the post's thread, noting the reply as twapp's own.
-    fn tell(&self, state: &mut State, index: usize, to: &Target, text: &str) -> Result<(), CallError> {
-        let sent = self.slack.reply(to, &state.posts[index].ts, text)?;
-        state.posts[index].own.extend(sent);
-        Ok(())
-    }
-
     /// Read an answered item's thread and take each of the owner's replies
     /// not read yet, oldest first. A reply taken and the newest one seen are
     /// saved together, so none is taken twice, also across a restart.
@@ -2312,7 +2299,7 @@ impl<S: Slack> Engine<S> {
         }
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
-            if !post.own.contains(&reply.ts) {
+            if !twapps_own(&post, &reply.text) {
                 if reply.user != post.owner {
                     log_line(&self.state_path, &format!("ignored a reply from {} on {}", reply.user, what));
                 } else {
@@ -2330,9 +2317,7 @@ impl<S: Slack> Engine<S> {
                     }
                 }
             }
-            let entry = &mut state.posts[index];
-            entry.own.retain(|ts| newer(ts, &reply.ts));
-            entry.seen = Some(reply.ts);
+            state.posts[index].seen = Some(reply.ts);
         }
         self.save(state)
     }
@@ -2365,7 +2350,7 @@ impl<S: Slack> Engine<S> {
                 entry.error = None;
             }
             Err(e) => {
-                let message = format!("keeping a later reply on {} {} in {}: {}", entry.kind.noun(), entry.ask, entry.session, e);
+                let message = format!("{} on {} {} in {}: {}", KEEPING, entry.kind.noun(), entry.ask, entry.session, e);
                 if entry.error.as_ref() == Some(&message) {
                     return Ok(());
                 }
@@ -2389,7 +2374,7 @@ impl<S: Slack> Engine<S> {
         let kept = !runs && new.iter().any(|l| !l.sent);
         let text = late_told(&new, from.session, post.kind, kept, dir.is_dir());
         let to = post.target();
-        self.tell(state, index, &to, &text)?;
+        self.slack.reply(&to, &post.ts, &text)?;
         let entry = &mut state.posts[index];
         for late in entry.late.iter_mut().filter(|l| due(l)) {
             late.told = true;
@@ -2624,7 +2609,7 @@ impl<S: Slack> Engine<S> {
             .slack
             .replies(to, &post.ts, post.seen.as_deref())?
             .into_iter()
-            .filter(|r| newer(&r.ts, &post.ts) && !post.own.contains(&r.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| newer(&r.ts, &post.ts) && !twapps_own(&post, &r.text) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
@@ -2644,7 +2629,7 @@ impl<S: Slack> Engine<S> {
             }
             if ask.kind == AskKind::Approval && says_yes(&reply.text) {
                 // Only the button names the command it approves.
-                self.tell(state, index, to, "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.")?;
+                self.slack.reply(to, &post.ts, NOT_APPROVED)?;
                 log_line(&self.state_path, &format!("a reply that says yes to {} {} in {}: pointed to the button", ask.kind.noun(), ask.id, post.session));
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
@@ -2734,10 +2719,37 @@ fn source(owner: &str, link: &str) -> String {
     format!("slack:{} {}", owner, link)
 }
 
+/// How the error of a later reply not kept on its item starts.
+const KEEPING: &str = "keeping a later reply";
+
 impl Late {
     fn done(&self) -> bool {
         self.kept && self.told && self.sent
     }
+}
+
+/// What a reply that says yes to an approval request is told.
+const NOT_APPROVED: &str = "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.";
+
+fn recorded_for(session: &str) -> String {
+    format!("Recorded for {}.", escape(session))
+}
+
+// How `late_told` words its lines.
+const PICKED_UP: &str = "Picked up th";
+const NOT_RUNNING: &str = " is not running, so th";
+const NOT_THERE: &str = " no longer exists, so th";
+const STAYS: &str = " stays as answered.";
+
+/// Whether a reply is one twapp writes in threads. A profile may post as the
+/// owner, and then only the words tell them apart: taken for the owner's, an
+/// acknowledgement would be acknowledged in turn, without end. Known by the
+/// wording alone, so nothing has to be saved for it, and a session name that
+/// Slack returns in another form does not matter.
+fn twapps_own(post: &Post, text: &str) -> bool {
+    let text = text.trim();
+    let late = text.ends_with(STAYS) && (text.starts_with(PICKED_UP) || text.contains(NOT_RUNNING) || text.contains(NOT_THERE));
+    late || text == NOT_APPROVED || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
 }
 
 /// What the thread is told about these later replies. `kept` when the
@@ -2746,11 +2758,12 @@ impl Late {
 fn late_told(late: &[&Late], session: &str, kind: AskKind, kept: bool, there: bool) -> String {
     let session = escape(session);
     let one = late.len() == 1;
-    let these = if one { "this reply".to_string() } else { format!("these {} replies", late.len()) };
+    // Follows the "th" the wordings above end in.
+    let these = if one { "is reply".to_string() } else { format!("ese {} replies", late.len()) };
     let what = match (kept, there) {
-        (false, _) => format!("Picked up {} for {}.", these, session),
-        (true, true) => format!("{} is not running, so {} {} kept with the {} and sent once the session is opened again.", session, these, if one { "is" } else { "are" }, kind.noun()),
-        (true, false) => format!("{} no longer exists, so {} cannot reach it.", session, these),
+        (false, _) => format!("{}{} for {}.", PICKED_UP, these, session),
+        (true, true) => format!("{}{}{} {} kept with the {} and sent once the session is opened again.", session, NOT_RUNNING, these, if one { "is" } else { "are" }, kind.noun()),
+        (true, false) => format!("{}{}{} cannot reach it.", session, NOT_THERE, these),
     };
     let empty = late.iter().filter(|l| l.reply.text.is_empty()).count();
     let files = match empty {
@@ -2758,7 +2771,7 @@ fn late_told(late: &[&Late], session: &str, kind: AskKind, kept: bool, there: bo
         _ if one => " It has no text: the session is told that, not what is in it.".to_string(),
         n => format!(" {} without text: the session is told that, not what is in them.", n),
     };
-    format!("{}{} The {} stays as answered.", what, files, kind.noun())
+    format!("{}{} The {}{}", what, files, kind.noun(), STAYS)
 }
 
 /// The recorded answer, as a note on it quotes it.
@@ -2939,8 +2952,8 @@ impl Slack for Slck {
         self.run(to, &["messages", "update", "--no-unfurl", "--blocks", &blocks, "--", &to.channel, ts, &card.text], None).map(|_| ())
     }
 
-    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<Option<String>, CallError> {
-        self.run(to, &["messages", "send", &to.channel, "-", "--thread", ts, "--no-unfurl"], Some(text)).map(|out| parse_sent(&out).map(|p| p.ts))
+    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+        self.run(to, &["messages", "send", &to.channel, "-", "--thread", ts, "--no-unfurl"], Some(text)).map(|_| ())
     }
 
     fn attach(&self, to: &Target, ts: &str, files: &[String], comment: &str) -> Result<(), CallError> {
@@ -3285,7 +3298,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     post.permalink.as_deref().unwrap_or(&post.ts)
                 );
                 if let Some(error) = &post.error {
-                    println!("    not recorded yet: {}", error);
+                    println!("    {} yet: {}", if error.starts_with(KEEPING) { "later reply not kept" } else { "answer not recorded" }, error);
                 }
                 if let Some(error) = &post.attach_error {
                     println!("    files not uploaded yet: {}", error);

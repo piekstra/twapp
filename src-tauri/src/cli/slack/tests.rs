@@ -477,7 +477,8 @@ struct FakeSlack {
     /// Refuse every card showing one of these files, as Slack refuses one
     /// it cannot show.
     refuse_files: RefCell<Vec<String>>,
-    /// Put twapp's replies into the thread as this user.
+    /// Put twapp's replies into the thread as this user, the session's name
+    /// in another form, as Slack returns an emoji in one.
     posts_as: RefCell<Option<&'static str>>,
     /// What the listener holds; none means no listener runs.
     clicks: RefCell<Option<Vec<Click>>>,
@@ -529,12 +530,12 @@ impl Slack for &FakeSlack {
         self.cards.borrow_mut().insert(ts.to_string(), card.clone());
         Ok(())
     }
-    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<Option<String>, CallError> {
+    fn reply(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         self.call(format!("reply {} {} {}", to.channel, ts, text))?;
-        let Some(user) = *self.posts_as.borrow() else { return Ok(None) };
+        let Some(user) = *self.posts_as.borrow() else { return Ok(()) };
         let ts = format!("1790005000.{:06}", self.calls.borrow().len());
-        self.replies.borrow_mut().push(Reply { ts: ts.clone(), user: user.into(), text: text.into() });
-        Ok(Some(ts))
+        self.replies.borrow_mut().push(Reply { ts: ts.clone(), user: user.into(), text: text.replace("clock work", ":clock1: work") });
+        Ok(())
     }
     fn attach(&self, to: &Target, ts: &str, files: &[String], comment: &str) -> Result<(), CallError> {
         let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
@@ -1474,7 +1475,6 @@ fn a_reply_link_is_made_from_its_threads() {
             taken: false,
             whole: None,
             late: Vec::new(),
-            own: Vec::new(),
             gone: false,
     };
     assert_eq!(
@@ -2421,7 +2421,33 @@ fn twapps_own_replies_are_not_later_replies_even_posted_as_the_owner() {
             world.read_all(&mut engine);
         }
         assert_eq!((world.sent().len(), told(&slack).len()), (1, 1), "as {}", user);
-        assert!(world.state().posts[0].own.is_empty(), "forgotten once passed");
+        world.host.ended.set(true);
+        slack.replies.borrow_mut().extend([said("1790006000.000001", OWNER, "and another"), said("1790006000.000002", OWNER, "Recorded for clock work."), said("1790006000.000003", OWNER, NOT_APPROVED)]);
+        for _ in 0..4 {
+            world.read_all(&mut engine);
+        }
+        assert_eq!(told(&slack).len(), 2, "as {}: {:?}", user, told(&slack));
+        assert_eq!(world.state().posts[0].late.len(), 1);
+    }
+}
+
+#[test]
+fn every_line_twapp_writes_about_later_replies_is_known_as_its_own() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let (_, _, post) = world.answered_by_button(&slack);
+    let late = |text: &str| Late { reply: LaterReply { ts: "1.1".into(), text: text.into(), link: String::new() }, kept: false, told: false, told_kept: false, sent: false };
+    let (words, file) = (late("words"), late(""));
+    for replies in [vec![&words], vec![&file], vec![&words, &file]] {
+        for kind in [AskKind::Decision, AskKind::Approval] {
+            for (kept, there) in [(false, true), (true, true), (true, false)] {
+                let line = late_told(&replies, "a & b", kind, kept, there);
+                assert!(twapps_own(&post, &line), "{}", line);
+            }
+        }
+    }
+    for theirs in ["The decision stays as answered.", "Picked up the parcel", "Recorded for the archive.", "not before Monday"] {
+        assert!(!twapps_own(&post, theirs), "{}", theirs);
     }
 }
 
