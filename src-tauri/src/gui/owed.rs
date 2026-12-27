@@ -128,7 +128,11 @@ fn step(dir: &Path, session: &dyn Session, searched: &mut Searched, now: DateTim
     }
     let mut changed = false;
     let mut done = match &rollout {
-        Some(path) => reached(path, &list, searched).map_err(|e| format!("reading {}: {}", path.display(), e))?,
+        Some(path) => reached(path, &list, searched).unwrap_or_else(|e| {
+            // Not confirmed yet; what is not sent still goes out.
+            log::debug!("reading {}: {}", path.display(), e);
+            Vec::new()
+        }),
         None => Vec::new(),
     };
     done.extend(list.iter().filter(|o| o.sent_at.is_none() && dealt_with(dir, o)).map(|o| o.id.clone()));
@@ -431,6 +435,21 @@ mod tests {
         go(&d, &s, Utc::now()).unwrap();
         assert!(owed::load(&d).unwrap().is_empty());
         assert!(s.searched.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conversation_file_that_cannot_be_read_does_not_hold_the_message() {
+        let d = owed::codex_session();
+        let s = Fake::new(&d);
+        owed::owe(&d, About::Message, "Later reply").unwrap();
+        std::fs::remove_file(&s.rollout).unwrap();
+        go(&d, &s, Utc::now()).unwrap();
+        assert_eq!(s.queued.borrow().len(), 1);
+        std::fs::write(&s.rollout, "").unwrap();
+        s.user_message(&s.queued.borrow()[0].clone());
+        go(&d, &s, Utc::now()).unwrap();
+        assert!(owed::load(&d).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 
