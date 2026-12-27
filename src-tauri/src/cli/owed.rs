@@ -27,7 +27,8 @@ pub enum About {
     Ask { id: String, closed_at: String },
     /// An approval request, whose process has ended.
     Approval { id: String },
-    Blocker { id: String },
+    /// A blocker's news that arrived at this time.
+    Blocker { id: String, at: String },
     Message,
 }
 
@@ -169,7 +170,13 @@ pub fn settle(dir: &Path, ids: &[String]) -> Result<(), String> {
                 Ok(())
             })
             .map(|_| ()),
-            About::Blocker { id } => super::blockers::update(dir, id, |b| b.log("delivered", "", Some("window"))).map(|_| ()),
+            // Not when newer news has come: that one has not reached it.
+            About::Blocker { id, at } => super::blockers::update(dir, id, |b| {
+                if b.latest_news().is_none_or(|latest| latest <= *at) {
+                    b.log("delivered", "", Some("window"));
+                }
+            })
+            .map(|_| ()),
             About::Approval { .. } | About::Message => Ok(()),
         };
         // The item may have been removed since.

@@ -8,7 +8,7 @@ export const owedText = (owed: NotArrived) =>
 export default function OwedNote({ session, onSelect }: { session: SessionView; onSelect: (key: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const owed = session.owed;
+  const owed = session.not_arrived;
   if (!owed) return null;
   const run = (call: Promise<unknown>) => {
     setBusy(true);

@@ -568,7 +568,8 @@ directory instead.
 `twapp decision|action|followup wait <id>` records its process id in the item
 (`waiter`), rereads the file every two seconds, and once the item is closed
 (answered, done or dropped, by anyone) prints `Ask::message` and, only once
-that printed, marks it `delivered_at` and clears `waiter`. An agent runs it in
+that printed, marks it `delivered_at` (not in a Codex session, see below) and
+clears `waiter`. An agent runs it in
 the background, so its exit brings the outcome into a session that is still
 working; the window pastes only into a session whose turn has ended. Exit 0
 carries the outcome. It exits 1, leaving the item open, after `--timeout
@@ -598,10 +599,11 @@ Every three seconds `gui/owed.rs` looks at each running Codex session that is
 owed something. While a turn runs it waits, since the agent may read the
 `wait` itself. Once the turn has ended it sends everything owed as one message
 with `codex queue --thread <id>`, the thread being the one whose rollout the
-session's status is read from; a queue call that takes 20 seconds is stopped.
-When the call fails, the message is pasted into the terminal and submitted if
-the session takes input, and otherwise tried again after one minute, then up
-to 16. A message is delivered (`delivered_at` for an ask, `delivered` in a
+session's status is read from; a queue call that takes 20 seconds is stopped,
+and since Codex may have the message by then, it is not sent another way. When
+the call fails, the message is pasted into the terminal and submitted if the
+session takes input, and otherwise tried again for as long as it is owed,
+after one minute at first and every 16 minutes in the end. A message is delivered (`delivered_at` for an ask, `delivered` in a
 blocker's history) only when the rollout shows its marker in a user message or
 in a tool's output given to the model. Codex's own `item_completed` record of
 a background command does not count. One not seen three minutes after it was
@@ -625,7 +627,8 @@ item: the session may be told twice, never not at all.
   waiting programs, approvals and decisions (`hub/forYou.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
-  into its input with a bracketed paste for the user to submit. An action's
+  into its input with a bracketed paste for the user to submit; to a Codex
+  session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session
   with the command typed in and not run, which works the same for every

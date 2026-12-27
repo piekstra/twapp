@@ -224,7 +224,7 @@ pub struct SessionView {
     pub slack: Option<crate::cli::slack::RouteShown>,
     /// Messages a Codex session should have by now and does not
     /// (`cli::owed`).
-    pub owed: Option<crate::cli::owed::NotArrived>,
+    pub not_arrived: Option<crate::cli::owed::NotArrived>,
 }
 
 #[derive(Serialize, Clone)]
@@ -692,7 +692,7 @@ impl HubSession {
             forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
             started_by: data.as_ref().and_then(|d| d.started_by.clone()),
             slack: self.slack.clone(),
-            owed: self.owed.clone(),
+            not_arrived: self.owed.clone(),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
             summary_stale: self.summary.is_some() && self.current_summary().is_none(),

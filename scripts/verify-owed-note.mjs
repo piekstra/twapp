@@ -15,7 +15,7 @@ const snapshot = structuredClone(base);
 const why = 'Codex took it but started no turn with it.';
 const text = 'Decision on: Approve the picture for the February film, the wide loop with the lamp?';
 const session = snapshot.sessions[1];
-session.owed = { count: 1, since: '2026-12-27T00:54:14Z', text, why };
+session.not_arrived = { count: 1, since: '2026-12-27T00:54:14Z', text, why };
 
 const browser = await chromium.launch({ headless: true });
 const results = [];

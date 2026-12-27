@@ -283,7 +283,8 @@ export interface SessionView {
   effort?: { name: string; source: "user" | "agent" | "auto" } | null;
   /** The Slack route its decisions and actions go to; unset while config.yaml sets no slack_asks routes. */
   slack?: SlackRoute | null;
-  owed?: NotArrived | null;
+  /** Null until a message to a Codex session is three minutes late. */
+  not_arrived?: NotArrived | null;
   epic?: string | null;
   /** The session id this one was forked from. */
   forked_from?: string | null;

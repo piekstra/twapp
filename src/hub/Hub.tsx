@@ -853,7 +853,7 @@ export default function Hub() {
   };
   const needingCount = sessions.filter((s) => s.attention).length;
   const slackStopped = stoppedRoutes(hub.sessions);
-  const owed = hub.sessions.filter((s) => s.owed);
+  const owed = hub.sessions.filter((s) => s.not_arrived);
   // Kept here, not in the note, so it lasts while the banners unmount.
   const [diskDismissed, setDiskDismissed] = useState<"ok" | "low" | "critical" | null>(null);
   const keptDiskDismissal = keptDismissal(diskDismissed, hub.disk);
