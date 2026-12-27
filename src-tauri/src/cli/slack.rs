@@ -1471,6 +1471,8 @@ pub trait Host {
     fn waits_for_input(&self, session: &str) -> bool;
     /// The session is in the window and its agent runs.
     fn runs(&self, session: &str) -> bool;
+    /// The session runs Codex, so what it is told goes through `cli::owed`.
+    fn owes(&self, session: &str) -> bool;
     /// Paste the message into the session and submit it.
     fn send(&self, session: &str, text: &str);
     /// Asks changed: show them again.
@@ -2232,6 +2234,18 @@ impl<S: Slack> Engine<S> {
                 state.posts[index].deliver = None;
                 self.save(state)?;
                 log_line(&self.state_path, &format!("{} {} in {}: the session's wait took the answer", post.kind.noun(), post.ask, post.session));
+            } else if let Some(closed) = current.as_ref().filter(|_| answer && host.owes(&post.session)) {
+                // Kept for the session until its conversation shows it.
+                let text = state.posts[index].deliver.clone().unwrap_or_default();
+                match super::owed::owe_answer(dir, closed, &text) {
+                    Ok(_) => {
+                        state.posts[index].deliver = None;
+                        self.save(state)?;
+                        log_line(&self.state_path, &format!("{} {} in {}: the window sends the answer to its Codex thread", post.kind.noun(), post.ask, post.session));
+                    }
+                    // Tried again on the next pass.
+                    Err(e) => log_line(&self.state_path, &format!("{} {} in {}: {}", post.kind.noun(), post.ask, post.session, e)),
+                }
             } else if answer && current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
                 // A running wait reads the file every two seconds: it gets
                 // the first chance, so the session is not told twice. Past

@@ -40,6 +40,10 @@ impl Host for Window<'_> {
         self.0.agent_runs(session)
     }
 
+    fn owes(&self, session: &str) -> bool {
+        crate::cli::owed::is_codex(Path::new(session))
+    }
+
     fn send(&self, session: &str, text: &str) {
         self.0.send_blocker_update(session, text, true);
     }

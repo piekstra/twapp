@@ -568,7 +568,8 @@ directory instead.
 `twapp decision|action|followup wait <id>` records its process id in the item
 (`waiter`), rereads the file every two seconds, and once the item is closed
 (answered, done or dropped, by anyone) prints `Ask::message` and, only once
-that printed, marks it `delivered_at` and clears `waiter`. An agent runs it in
+that printed, marks it `delivered_at` (not in a Codex session, see below) and
+clears `waiter`. An agent runs it in
 the background, so its exit brings the outcome into a session that is still
 working; the window pastes only into a session whose turn has ended. Exit 0
 carries the outcome. It exits 1, leaving the item open, after `--timeout
@@ -580,6 +581,35 @@ when none runs it. Once that process is gone (the session ended or
 restarted, its background task outliving it), the wait exits 1 without
 printing, and the window sends the outcome. The add command names it on
 stderr for a new decision or action.
+
+**Codex sessions.** In Claude Code a background command's exit starts the
+session's next turn. In Codex it starts none: the output is unread until
+something else starts a turn. So in a session whose provider is Codex, what a
+`wait` prints is also owed to the session (`cli/owed.rs`), kept in
+`.twapp-turns.json` in the session directory under the asks lock, and ends
+with a random marker, `[twapp message <id>]`. It is not marked delivered.
+Owed the same way are an answer from Slack or the window, a follow-up picked
+up in its session, the outcome of `twapp approval run`, what `twapp blocker
+wait` printed, and every message the window submits on its own (blocker
+updates, later Slack replies, the disk and restart messages). An item is owed
+once, however many of these offer it, and not when the session's own agent
+closed it.
+
+Every three seconds `gui/owed.rs` looks at each running Codex session that is
+owed something. While a turn runs it waits, since the agent may read the
+`wait` itself. Once the turn has ended it sends everything owed as one message
+with `codex queue --thread <id>`, the thread being the one whose rollout the
+session's status is read from; a queue call that takes 20 seconds is stopped,
+and since Codex may have the message by then, it is not sent another way. When
+the call fails, the message is pasted into the terminal and submitted if the
+session takes input, and otherwise tried again for as long as it is owed,
+after one minute at first and every 16 minutes in the end. A message is delivered (`delivered_at` for an ask, `delivered` in a
+blocker's history) only when the rollout shows its marker in a user message or
+in a tool's output given to the model. Codex's own `item_completed` record of
+a background command does not count. One not seen three minutes after it was
+sent, or after it was owed to an idle or stopped session, shows as a note over
+the terminal with why, **Send again** and **Already told**; it is not sent
+again by itself, because Codex may still hold it.
 
 The handoff needs the window and the CLI on the same release. They are one
 binary (`~/.config/twapp/bin/twapp` points into the app), so they differ only
@@ -597,7 +627,8 @@ item: the session may be told twice, never not at all.
   waiting programs, approvals and decisions (`hub/forYou.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
-  into its input with a bracketed paste for the user to submit. An action's
+  into its input with a bracketed paste for the user to submit; to a Codex
+  session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session
   with the command typed in and not run, which works the same for every

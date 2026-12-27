@@ -592,6 +592,9 @@ impl Host for FakeHost {
     fn runs(&self, _session: &str) -> bool {
         !self.ended.get()
     }
+    fn owes(&self, session: &str) -> bool {
+        crate::cli::owed::is_codex(Path::new(session))
+    }
     fn send(&self, session: &str, text: &str) {
         self.sent.borrow_mut().push((session.to_string(), text.to_string()));
     }
@@ -799,6 +802,43 @@ fn an_answer_the_sessions_wait_takes_is_not_sent_again() {
     assert!(world.state().posts.iter().all(|p| p.deliver.is_none()));
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains(&format!("decision {} in {}: the session's wait took the answer", taken.id, world.session)), "{}", log);
+}
+
+#[test]
+fn an_answer_for_a_codex_session_is_owed_until_its_conversation_shows_it() {
+    use crate::cli::owed;
+    let world = World::new();
+    std::fs::copy(owed::codex_session().join(".twapp-session.json"), Path::new(&world.session).join(".twapp-session.json")).unwrap();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which size?", &["S", "M"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.waiter = Some(std::process::id());
+        Ok(())
+    })
+    .unwrap();
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "2".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let list = owed::load(Path::new(&world.session)).unwrap();
+    assert_eq!(list.len(), 1, "owed though a wait runs and the session is busy");
+    assert!(list[0].text.starts_with("Decision on: Which size?\nMy answer: M"), "{}", list[0].text);
+    assert!(world.ask(&ask.id).delivered_at.is_none());
+    assert!(world.host.sent.borrow().is_empty(), "not pasted as well");
+
+    // The wait prints the same message and owes no second one.
+    let mut printed = String::new();
+    asks::wait(Path::new(&world.session), &ask.id, None, |t| {
+        printed = t.to_string();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(printed, list[0].message());
+    owed::settle(Path::new(&world.session), &[list[0].id.clone()]).unwrap();
+    assert!(world.ask(&ask.id).delivered_at.is_some());
 }
 
 /// The first bytes of a PNG, which is all `asks::media_kind` reads.

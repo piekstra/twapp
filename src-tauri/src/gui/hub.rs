@@ -222,6 +222,9 @@ pub struct SessionView {
     /// The Slack route its decisions and actions go to, with the route's
     /// state. Unset while no `slack_asks` route is set.
     pub slack: Option<crate::cli::slack::RouteShown>,
+    /// Messages a Codex session should have by now and does not
+    /// (`cli::owed`).
+    pub not_arrived: Option<crate::cli::owed::NotArrived>,
 }
 
 #[derive(Serialize, Clone)]
@@ -510,6 +513,8 @@ struct HubSession {
     resources: Option<Resources>,
     /// The Slack route its decisions and actions go to, while
     /// `slack_asks` routes are set.
+    /// What `owed_shown` last found missing from a Codex session.
+    owed: Option<crate::cli::owed::NotArrived>,
     slack: Option<crate::cli::slack::RouteShown>,
 }
 
@@ -574,6 +579,7 @@ impl HubSession {
             context_check: None,
             resources: None,
             slack: None,
+            owed: None,
         }
     }
 
@@ -633,6 +639,15 @@ impl HubSession {
         self.last_viewed.as_deref().is_none_or(|viewed| viewed < at)
     }
 
+    /// What a Codex session is owed and should have by now.
+    fn not_arrived(&self) -> Option<crate::cli::owed::NotArrived> {
+        let dir = Path::new(&self.key);
+        if !crate::cli::owed::path_in(dir).exists() {
+            return None;
+        }
+        crate::cli::owed::not_arrived(dir, self.main_running(), !takes_messages(&self.status), chrono::Utc::now())
+    }
+
     fn view(&self) -> SessionView {
         let data = read_session(Path::new(&self.key)).ok();
         let provider = data
@@ -677,6 +692,7 @@ impl HubSession {
             forked_from: data.as_ref().and_then(|d| d.forked_from.clone()),
             started_by: data.as_ref().and_then(|d| d.started_by.clone()),
             slack: self.slack.clone(),
+            not_arrived: self.owed.clone(),
             launch_kind: self.launch_kind.clone(),
             stale_context: self.context_check.is_some_and(|(_, stale)| stale),
             summary_stale: self.summary.is_some() && self.current_summary().is_none(),
@@ -985,6 +1001,8 @@ impl Hub {
         std::thread::spawn(move || super::watch::watch_loop(watcher));
         let slack = Arc::clone(&hub);
         std::thread::spawn(move || super::slack::slack_loop(slack));
+        let owed = Arc::clone(&hub);
+        std::thread::spawn(move || super::owed::send_loop(owed));
         let pulls = Arc::clone(&hub);
         std::thread::spawn(move || super::pulls::pull_loop(pulls));
         let journal = Arc::clone(&hub);
@@ -1391,6 +1409,26 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// Whether the session's turn has ended, whatever is typed in it.
+    pub fn turn_ended(&self, key: &str) -> bool {
+        self.inner.lock().sessions.iter().any(|s| s.key == key && takes_messages(&s.status) && s.main_running())
+    }
+
+    /// Show again when which sessions miss a message has changed.
+    pub(crate) fn owed_shown(&self) {
+        let mut inner = self.inner.lock();
+        let mut changed = false;
+        for s in inner.sessions.iter_mut() {
+            let owed = s.not_arrived();
+            changed |= owed != s.owed;
+            s.owed = owed;
+        }
+        drop(inner);
+        if changed {
+            self.emit_changed();
+        }
+    }
+
     /// Whether the session is in the window with its main tab running.
     pub fn agent_runs(&self, key: &str) -> bool {
         self.inner.lock().sessions.iter().any(|s| s.key == key && s.main_running())
@@ -1400,7 +1438,26 @@ impl Hub {
     /// Send does, and with `submit` press Enter after it. The message is
     /// stripped of control characters first: it quotes third-party text,
     /// which must not end the paste early or type keys.
+    ///
+    /// To a Codex session a submitted message goes through `cli::owed`
+    /// instead, which sends it to the thread and knows when it arrived.
     pub fn send_blocker_update(&self, key: &str, message: &str, submit: bool) {
+        use crate::cli::owed;
+        if submit && owed::is_codex(Path::new(key)) {
+            match owed::owe(Path::new(key), owed::About::Message, message) {
+                Ok(_) => return,
+                Err(e) => log::warn!("{}: {}; pasting the message instead", key, e),
+            }
+        }
+        self.paste(key, message, submit);
+    }
+
+    /// Paste a message into the session's main tab and press Enter.
+    pub fn paste_and_submit(&self, key: &str, message: &str) {
+        self.paste(key, message, true);
+    }
+
+    fn paste(&self, key: &str, message: &str, submit: bool) {
         // Written past `write`: a window send is not the user typing, so it
         // neither marks a draft nor restarts a blocked session's clock.
         let _ = self.ops.send(TerminalOp::Write {
@@ -3465,8 +3522,9 @@ pub fn hub_blocker_send(key: String, id: String) -> Result<(), String> {
 /// Close a decision, action or follow-up from the window: `answered` (with
 /// the answer), `done` or `dropped`. With `send`, the outcome is pasted into
 /// the session for the user to submit; a decision is always sent when the
-/// session runs, since its work waits on the answer. Returns whether it was
-/// sent.
+/// session runs, since its work waits on the answer. To a Codex session the
+/// window submits it itself (`cli::owed`), running or not. Returns whether it
+/// was pasted.
 #[tauri::command]
 pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<String>, send: bool) -> Result<bool, String> {
     use crate::cli::asks::{AskKind, AskStatus};
@@ -3491,14 +3549,38 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         Ok(())
     })?;
     // An approval is read by the process that asked for it.
-    let send = (send || here || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval && hub.is_hosted_running(&key);
+    let send = (send || here || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
+    let text = if here { ask.pickup_message() } else { ask.message() };
+    if send && crate::cli::owed::is_codex(Path::new(&key)) {
+        let owed = crate::cli::owed::owe_answer(Path::new(&key), &ask, &text);
+        hub.emit_changed();
+        return owed.map(|_| false).map_err(|e| format!("recorded, but not sent to the session: {}", e));
+    }
+    let send = send && hub.is_hosted_running(&key);
     if send {
-        let text = if here { ask.pickup_message() } else { ask.message() };
         let paste = format!("\x1b[200~{}\x1b[201~", text);
         hub.write(&key, MAIN_TAB, paste.into_bytes());
     }
     hub.emit_changed();
     Ok(send)
+}
+
+/// Send a Codex session again what has not reached it.
+#[tauri::command]
+pub fn hub_owed_send(key: String) -> Result<(), String> {
+    crate::cli::owed::send_again(Path::new(&key))?;
+    require_hub()?.owed_shown();
+    Ok(())
+}
+
+/// The session has been told another way: send none of what it is owed.
+#[tauri::command]
+pub fn hub_owed_drop(key: String) -> Result<(), String> {
+    let dir = Path::new(&key);
+    let ids: Vec<String> = crate::cli::owed::load(dir)?.into_iter().map(|o| o.id).collect();
+    crate::cli::owed::settle(dir, &ids)?;
+    require_hub()?.owed_shown();
+    Ok(())
 }
 
 /// Start a new session for a follow-up, with the follow-up in its prompt for

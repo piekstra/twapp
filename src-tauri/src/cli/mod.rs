@@ -17,6 +17,7 @@ pub mod last_active;
 pub mod models;
 pub mod migration;
 pub mod notes;
+pub mod owed;
 pub mod permissions;
 mod progress;
 pub mod pulls;

@@ -189,7 +189,7 @@ fn first_line(text: &str) -> Option<String> {
 
 /// Run `cmd` with `input` on stdin, killing it after `timeout`.
 /// Returns (success, stdout, stderr).
-fn run_with_timeout(
+pub(crate) fn run_with_timeout(
     mut cmd: Command,
     input: &str,
     timeout: Duration,

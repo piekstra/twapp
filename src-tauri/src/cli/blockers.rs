@@ -257,6 +257,11 @@ impl Blocker {
         self.log("resolved", "", by);
     }
 
+    /// Whether the session's own agent resolved it.
+    pub fn resolved_by_agent(&self) -> bool {
+        self.history.iter().rev().find(|e| e.kind == "resolved").is_some_and(|e| e.by.as_deref() == Some("agent"))
+    }
+
     pub fn is_open(&self) -> bool {
         self.status != BlockerStatus::Resolved
     }
@@ -294,16 +299,22 @@ impl Blocker {
 
     /// When the newest news arrived that has not reached the session: its
     /// check output changed, a report or a watched change was recorded, and
-    /// no `wait` delivered it or Send sent it since. None when not updated.
+    /// no `wait` delivered it or Send sent it since, nor is a Codex session
+    /// owed it (`cli::owed`). None when not updated.
     pub fn undelivered_since(&self) -> Option<String> {
         if self.status != BlockerStatus::Updated {
             return None;
         }
+        let latest = self.latest_news()?;
+        let reached = self.history.iter().any(|e| matches!(e.kind.as_str(), "delivered" | "sent" | "owed") && e.at >= latest);
+        (!reached).then_some(latest)
+    }
+
+    /// When the newest news arrived, whether or not it reached the session.
+    pub fn latest_news(&self) -> Option<String> {
         // A watched change that does not notify is logged `watched_quiet`.
         let news = |kind: &str| matches!(kind, "check_changed" | "reported" | "watched");
-        let latest = self.history.iter().rev().find(|e| news(&e.kind)).map(|e| e.at.clone()).or_else(|| self.changed_at.clone())?;
-        let reached = self.history.iter().any(|e| matches!(e.kind.as_str(), "delivered" | "sent") && e.at >= latest);
-        (!reached).then_some(latest)
+        self.history.iter().rev().find(|e| news(&e.kind)).map(|e| e.at.clone()).or_else(|| self.changed_at.clone())
     }
 
     /// The update was seen as it stood with event `through` the newest watched
@@ -564,27 +575,51 @@ pub fn wait(dir: &Path, id: &str, every: Duration, timeout: Option<Duration>) ->
     let started = Instant::now();
     let mut next_check = started;
     let mut failures = 0;
+    let codex = super::owed::is_codex(dir);
+    let mut waited = false;
+    // In a Codex session the exit of a background wait starts no turn, so
+    // the window sends what this prints unless the agent reads it.
+    let owe = |id: &str, at: String, text: String| -> Result<String, String> {
+        super::owed::owe(dir, super::owed::About::Blocker { id: id.to_string(), at }, &text).map(|o| o.message())
+    };
     loop {
         let blocker = load_for_update(dir)?
             .into_iter()
             .find(|b| b.id.starts_with(id))
             .ok_or_else(|| format!("no blocker {}", id))?;
         match blocker.status {
-            BlockerStatus::Resolved => return Ok(format!("The blocker \"{}\" was resolved.", blocker.title)),
+            BlockerStatus::Resolved => {
+                let text = format!("The blocker \"{}\" was resolved.", blocker.title);
+                return if codex && waited && !blocker.resolved_by_agent() { owe(&blocker.id, blocker.resolved_at.clone().unwrap_or_default(), text) } else { Ok(text) };
+            }
             BlockerStatus::Updated => {
                 // The session has the update from here, so the window does
                 // not send it as well.
-                update(dir, &blocker.id, |b| b.log("delivered", "", Some("agent")))?;
+                let news = blocker.undelivered_since().filter(|_| codex);
+                if !codex {
+                    update(dir, &blocker.id, |b| b.log("delivered", "", Some("agent")))?;
+                }
                 // `--through` marks seen only the watched changes this message
                 // shows; one recorded meanwhile stays for the next wait.
                 let through = if blocker.watch.is_some() { format!(" --through {}", blocker.watch_latest) } else { String::new() };
-                return Ok(format!(
+                let text = format!(
                     "{}\nTo wait for the next change instead: `twapp blocker seen {id}{through} && twapp blocker wait {id}`.",
                     blocker.update_message(),
                     id = blocker.id
-                ));
+                );
+                if let Some(at) = news {
+                    let text = owe(&blocker.id, at.clone(), text)?;
+                    // Newer news stays undelivered.
+                    update(dir, &blocker.id, |b| {
+                        if b.latest_news() == Some(at) {
+                            b.log("owed", "", Some("agent"));
+                        }
+                    })?;
+                    return Ok(text);
+                }
+                return Ok(text);
             }
-            BlockerStatus::Waiting => {}
+            BlockerStatus::Waiting => waited = true,
         }
         if blocker.check.is_none() && blocker.on.is_none() && blocker.watch.is_none() {
             return Err("the blocker has no check command, watches nothing and waits on no other session's work, so nothing can update it".into());
@@ -1170,6 +1205,42 @@ mod tests {
         assert_eq!(load(&dir)[0].status, BlockerStatus::Updated, "the window still flags it");
         let again = wait(&dir, &id, Duration::from_millis(50), Some(Duration::from_secs(1))).unwrap();
         assert!(again.contains("replies: 1"), "an update not yet seen returns at once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_a_codex_session_an_update_is_owed_until_the_session_has_it() {
+        use crate::cli::owed;
+        let (dir, id) = wait_dir(Some("echo open"));
+        std::fs::copy(owed::codex_session().join(".twapp-session.json"), dir.join(".twapp-session.json")).unwrap();
+        update(&dir, &id, |b| {
+            b.log("reported", "released", None);
+            b.status = BlockerStatus::Updated;
+        })
+        .unwrap();
+        let read = || load(&dir).into_iter().find(|b| b.id == id).unwrap();
+        let text = wait(&dir, &id, Duration::from_millis(20), Some(Duration::from_secs(5))).unwrap();
+        let list = owed::load(&dir).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(text.ends_with(&list[0].marker()), "{}", text);
+        assert!(read().history.iter().all(|e| e.kind != "delivered"), "printed is not delivered");
+        assert_eq!(read().undelivered_since(), None, "sent once, not by the wake loop too");
+        wait(&dir, &id, Duration::from_millis(20), Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(owed::load(&dir).unwrap().len(), 1);
+
+        // Newer news while the first is still owed is owed as well, and the
+        // first one's arrival does not count for it.
+        std::thread::sleep(Duration::from_millis(5));
+        update(&dir, &id, |b| b.log("reported", "deployed", None)).unwrap();
+        owed::settle(&dir, &[list[0].id.clone()]).unwrap();
+        assert!(read().undelivered_since().is_some());
+        wait(&dir, &id, Duration::from_millis(20), Some(Duration::from_secs(5))).unwrap();
+        let second = owed::load(&dir).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_ne!(second[0].id, list[0].id);
+        assert!(second[0].text.contains("deployed"), "{}", second[0].text);
+        owed::settle(&dir, &[second[0].id.clone()]).unwrap();
+        assert_eq!(read().history.last().unwrap().kind, "delivered");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

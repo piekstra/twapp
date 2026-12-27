@@ -383,6 +383,7 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> R
     super::hub_link::notify_changed();
     eprintln!("Asked for approval ({}); waiting up to {} minutes.", asked.id, minutes);
     let harness = asks::anchor();
+    let tell = |text: &str| tell(dir, &asked.id, text);
     let over = || (!asks::process_runs(harness)).then(|| "The session that asked has ended".to_string());
     match answer(dir, &asked, POLL, over)? {
         Outcome::Approved => {
@@ -395,16 +396,34 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> R
                 Ok(())
             });
             println!("\n{}.", result);
+            tell(&format!("Approved and run: {}\n{}. Its output is in the background command that ran `twapp approval run`; read it there.", title, result));
             Ok(code)
         }
         Outcome::Denied(note) => {
-            match note {
-                Some(note) => println!("The user denied it, so it was not run. They said: {}", note),
-                None => println!("The user denied it, so it was not run."),
-            }
+            let said = match note {
+                Some(note) => format!("The user denied it, so it was not run. They said: {}", note),
+                None => "The user denied it, so it was not run.".to_string(),
+            };
+            println!("{}", said);
+            tell(&format!("Approval request: {}\n{}", title, said));
             Ok(DENIED)
         }
-        Outcome::Ended(why) => Err(format!("not run: {}", why)),
+        Outcome::Ended(why) => {
+            tell(&format!("Approval request: {}\nNot run: {}", title, why));
+            Err(format!("not run: {}", why))
+        }
+    }
+}
+
+/// In a Codex session the exit of a background command starts no turn, so
+/// the window tells it how the request ended unless the agent reads it here.
+fn tell(dir: &Path, id: &str, text: &str) {
+    if !super::owed::is_codex(dir) {
+        return;
+    }
+    match super::owed::owe(dir, super::owed::About::Approval { id: id.to_string() }, text) {
+        Ok(owed) => println!("\n{}", owed.marker()),
+        Err(e) => eprintln!("The window cannot tell the session how this ended: {}", e),
     }
 }
 
@@ -563,6 +582,19 @@ mod tests {
 
     fn outcome(dir: &Path, asked: &Ask) -> Result<Outcome, String> {
         answer(dir, asked, Duration::from_millis(5), || None)
+    }
+
+    #[test]
+    fn how_a_request_ended_is_owed_to_a_codex_session_only() {
+        let dir = crate::cli::owed::codex_session();
+        tell(&dir, "ab12cd34", "Approved and run: Publish");
+        let owed = crate::cli::owed::load(&dir).unwrap();
+        assert_eq!((owed.len(), owed[0].text.as_str()), (1, "Approved and run: Publish"));
+        crate::cli::owed::settle(&dir, &[owed[0].id.clone()]).unwrap();
+        std::fs::write(dir.join(".twapp-session.json"), r#"{"session_id":"a","name":"pictures","ticket_key":null,"last_resumed":null}"#).unwrap();
+        tell(&dir, "ab12cd34", "Approved and run: Publish");
+        assert!(crate::cli::owed::load(&dir).unwrap().is_empty(), "Claude Code reads it when the command ends");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
