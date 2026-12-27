@@ -174,6 +174,15 @@ export interface SlackRoute {
   also?: string[];
 }
 
+/** Messages a Codex session should have by now and does not. */
+export interface NotArrived {
+  count: number;
+  since: string;
+  /** The first message's first line. */
+  text: string;
+  why: string;
+}
+
 /** A tangent the session took away from its main effort. */
 export interface Yak {
   id: string;
@@ -274,6 +283,7 @@ export interface SessionView {
   effort?: { name: string; source: "user" | "agent" | "auto" } | null;
   /** The Slack route its decisions and actions go to; unset while config.yaml sets no slack_asks routes. */
   slack?: SlackRoute | null;
+  owed?: NotArrived | null;
   epic?: string | null;
   /** The session id this one was forked from. */
   forked_from?: string | null;
@@ -515,9 +525,13 @@ export const hubApi = {
   setLane: (key: string, lane: Lane) => invoke("hub_set_lane", { key, lane }),
   dismissName: (key: string, name: string) => invoke("hub_dismiss_name", { key, name }),
   dismissTicket: (key: string, ticket: string) => invoke("hub_dismiss_ticket", { key, ticket }),
-  /** Resolves true when the outcome was pasted into the session. */
+  /** Resolves true when the outcome was pasted into the session for the user to submit. */
   askClose: (key: string, id: string, outcome: "answered" | "done" | "dropped" | "here", answer: string | null, send: boolean) =>
     invoke<boolean>("hub_ask_close", { key, id, outcome, answer, send }),
+  /** Send a Codex session again what has not reached it. */
+  owedSend: (key: string) => invoke("hub_owed_send", { key }),
+  /** Send none of what a Codex session is owed: it was told another way. */
+  owedDrop: (key: string) => invoke("hub_owed_drop", { key }),
   askStartSession: (key: string, id: string) => invoke<string>("hub_ask_start_session", { key, id }),
   archive: (directory: string, note: string | null) => invoke("archive_session", { directory, note }),
   /** Restore a completed quick task's conversation and start it again, no longer marked done. */

@@ -114,8 +114,9 @@ pub struct Ask {
     /// to that wait for a moment while it runs before the window sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiter: Option<u32>,
-    /// When a `wait` gave the session the outcome (printed it), so the window
-    /// does not send it again.
+    /// When the session got the outcome, so the window does not send it
+    /// again: a `wait` printed it, or, for a Codex session, its conversation
+    /// showed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<String>,
     /// For an approval: the directory its command runs in.
@@ -768,6 +769,10 @@ const WAIT_POLL: Duration = Duration::from_secs(2);
 /// cannot give it leaves the window to send it. Gives up after `timeout`,
 /// and once the harness that started it has ended, since nobody would read
 /// what it prints.
+///
+/// In a Codex session printing it is not delivering it: a background
+/// command's exit starts no turn there. The outcome is owed to the session
+/// (`cli::owed`) and marked delivered once its conversation shows it.
 pub fn wait(dir: &Path, id: &str, timeout: Option<Duration>, give: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), String> {
     wait_every(dir, id, timeout, WAIT_POLL, anchor(), give)
 }
@@ -805,12 +810,26 @@ fn wait_every(dir: &Path, id: &str, timeout: Option<Duration>, every: Duration, 
         }
         std::thread::sleep(every);
     };
-    if let Err(e) = give(&closed.message()) {
+    let codex = super::owed::is_codex(dir);
+    let mut text = closed.message();
+    if codex {
+        match super::owed::owe_answer(dir, &closed, &text) {
+            Ok(Some(owed)) => text = owed.message(),
+            Ok(None) => {}
+            Err(e) => {
+                release(dir);
+                return Err(format!("could not record that the session is owed the outcome: {}\n{}", e, text));
+            }
+        }
+    }
+    if let Err(e) = give(&text) {
         release(dir);
         return Err(format!("could not give the session the outcome ({}); the window sends it instead", e));
     }
     update(dir, &closed.id, |a| {
-        a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+        if !codex {
+            a.delivered_at = Some(chrono::Utc::now().to_rfc3339());
+        }
         a.waiter = None;
         Ok(())
     })?;
@@ -1015,8 +1034,12 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             } else {
                 let dir = resolve_dir(dir.as_deref());
                 let in_slack = super::slack::permalinks(&crate::gui::hub::session_key(&dir.to_string_lossy()));
+                let owed = super::owed::load(&dir).unwrap_or_default();
                 for ask in &asks {
                     print_ask(ask);
+                    if owed.iter().any(|o| matches!(&o.about, super::owed::About::Ask { id, .. } if *id == ask.id)) {
+                        println!("          not in the session's conversation yet; the window sends it");
+                    }
                     if let Some(link) = in_slack.get(&ask.id) {
                         println!("          in Slack: {}", link);
                     }

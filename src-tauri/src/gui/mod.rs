@@ -11,6 +11,7 @@ pub mod hub;
 pub mod import;
 pub mod last_active;
 pub mod notes;
+mod owed;
 pub mod pull_view;
 pub mod pulls;
 pub mod sessions;
@@ -160,6 +161,8 @@ pub fn run(args: GuiArgs) {
             hub::hub_dismiss_ticket,
             hub::hub_ask_close,
             hub::hub_ask_start_session,
+            hub::hub_owed_send,
+            hub::hub_owed_drop,
             hub::hub_blocker_check,
             hub::hub_watch_poll,
             hub::hub_watch_resume,
