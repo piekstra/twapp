@@ -26,7 +26,7 @@ function useArmed(token: string | null): boolean {
 /** The check of old asks: how far it is, or how it ended. */
 function CheckLine({ check }: { check: AskCheckView }) {
   return (
-    <div className="ask-check" role="status">
+    <div className="ask-check">
       <div className="ask-check-line">
         <span className="ask-check-text">{checkLine(check)}</span>
         {check.running ? (
@@ -159,9 +159,15 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
     hubApi.checkAsks(older.map((i) => ({ key: i.session.key, id: i.ask.id }))).catch((e) => setCheckError(String(e)));
   };
 
-  const status = <span className="sr-only" role="status">{said}</span>;
+  // One pair of status lines for the card's whole life, whatever shows, so a
+  // screen reader hears each change, and only the words.
+  const status = (
+    <>
+      <span className="sr-only" role="status">{said}</span>
+      <span className="sr-only" role="status">{check ? checkLine(check) : ""}</span>
+    </>
+  );
   if (!item) {
-    if (items.length === 0 && !check) return status;
     return (
       <div className="ask-corner">
         {status}
@@ -238,13 +244,13 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
           {inOlder && <div className="ask-note ask-card-older">Asked a while ago, or by a session that is suspended: it may be settled already.</div>}
           {inOlder && !check?.running && (
             <div className="ask-check-start">
-              <button className="button small" onClick={startCheck} title="Asks each session, one at a time, whether its items still stand. It drops them with a reason, or says that they stand, which brings them back to the card. Suspended sessions are woken for it and suspended again.">
+              <button className="button small" onClick={startCheck} aria-describedby="ask-check-what" title="Asks each session, one at a time, whether its items still stand. It drops them with a reason, or says that they stand, which brings them back to the card. Suspended sessions are woken for it and suspended again.">
                 Check these
               </button>
-              <span className="ask-note">{checkSessions === 1 ? "Asks its session, for one turn" : `Asks ${checkSessions} sessions, one turn each`}</span>
+              <span className="ask-note" id="ask-check-what">{checkSessions === 1 ? "Asks its session, for one turn" : `Asks ${checkSessions} sessions, one turn each`}</span>
             </div>
           )}
-          {checkError && <div className="blocker-error">{checkError}</div>}
+          {checkError && <div className="blocker-error" role="alert">{checkError}</div>}
           {!inOlder && older.length > 0 && (
             <button className="link-button ask-card-older" onClick={() => browse(true)} title="Asked over a week ago, or by a suspended session">
               {older.length} older

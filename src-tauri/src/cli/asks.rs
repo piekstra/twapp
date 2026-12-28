@@ -944,7 +944,7 @@ pub enum AskCommands {
         #[arg(long)]
         dir: Option<String>,
     },
-    /// Say that it still stands, so the window's card shows it as current again
+    /// Say that an open decision, action or follow-up still stands, so the window's card shows it as current again
     Keep {
         id: String,
         /// Target session directory (default: this terminal's session, else the current directory)
@@ -1092,9 +1092,8 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
         AskCommands::Done { id, note, dir } => close_cmd(&id, AskStatus::Done, note, dir),
         AskCommands::Drop { id, note, dir } => close_cmd(&id, AskStatus::Dropped, note, dir),
         AskCommands::Keep { id, dir } => {
-            let ask = keep(&resolve_dir(dir.as_deref()), &id)?;
+            keep(&resolve_dir(dir.as_deref()), &id)?;
             super::hub_link::notify_changed();
-            println!("Still open: {}", ask.title);
             Ok(())
         }
         AskCommands::Remove { id, dir } => {

@@ -190,8 +190,8 @@ export interface AskCheckView {
   current: string | null;
   /** Why the next session is not woken yet. */
   hold: string | null;
-  /** Asks closed, and asks their sessions say still stand. */
-  dropped: number;
+  /** Asks closed since their session was asked, and asks it says still stand. */
+  closed: number;
   kept: number;
   failed: { key: string; name: string; error: string }[];
 }

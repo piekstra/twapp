@@ -37,7 +37,7 @@ pub(super) const GONE_FOR: Duration = Duration::from_secs(15);
 pub(super) const READY_WITHIN: Duration = Duration::from_secs(60);
 /// How much memory macOS has to spare, as the kernel's memory status reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Memory {
+struct Memory {
     /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
     pressure: u32,
     /// `kern.memorystatus_level`: the share of memory available, in percent.
@@ -65,7 +65,7 @@ fn memory() -> Option<Memory> {
 
 /// What the next start is weighed against.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Conditions {
+struct Conditions {
     memory: Option<Memory>,
     /// Free bytes on the home folder's disk.
     free_disk: Option<u64>,
@@ -74,7 +74,7 @@ pub(super) struct Conditions {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Limits {
+struct Limits {
     min_free_percent: u32,
     /// Bytes.
     min_free_disk: u64,
@@ -84,7 +84,7 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    pub(super) fn from_config() -> Self {
+    fn from_config() -> Self {
         Self {
             min_free_percent: crate::cli::config::get_min_free_memory(),
             min_free_disk: crate::cli::config::get_min_free_disk_gb() * 1_000_000_000,
@@ -94,7 +94,7 @@ impl Limits {
     }
 }
 
-pub(super) fn conditions() -> Conditions {
+fn conditions() -> Conditions {
     let mut avg = [0f64; 3];
     // SAFETY: getloadavg writes at most the 3 elements it is given.
     let load = (unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) } >= 1).then_some(avg[0]);
@@ -126,7 +126,7 @@ fn hold_for(c: Conditions, l: Limits) -> Option<Hold> {
 
 /// How many agents to start now, and the hold to record. `since_start` is
 /// how long ago the last one was started.
-pub(super) fn admit(waiting: usize, starting: usize, since_start: Option<Duration>, read: impl FnOnce() -> Conditions, limits: Limits) -> (usize, Option<Hold>) {
+fn admit(waiting: usize, starting: usize, since_start: Option<Duration>, read: impl FnOnce() -> Conditions, limits: Limits) -> (usize, Option<Hold>) {
     if waiting == 0 {
         return (0, None);
     }
@@ -143,6 +143,9 @@ pub struct LastActive {
     path: PathBuf,
     boot: Boot,
     inner: Mutex<Inner>,
+    /// When the window last woke an agent by itself, after a restart or to
+    /// check old asks: `restart.wake_pause` counts from here for both.
+    last_wake: Mutex<Option<Instant>>,
 }
 
 struct Inner {
@@ -171,7 +174,7 @@ struct RestartSession {
 impl LastActive {
     pub fn open() -> Self {
         let path = last_active::path();
-        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::open(&path), ended: HashMap::new() }), path }
+        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::open(&path), ended: HashMap::new() }), path, last_wake: Mutex::new(None) }
     }
 
     /// Change the record and write it if that changed it.
@@ -231,6 +234,22 @@ impl LastActive {
         self.change(|i| i.record.restart.as_mut().is_some_and(Restart::start))
     }
 
+    /// How many agents to wake now, and why none. An agent let through here
+    /// starts the pause before the next, whichever loop asks for it.
+    pub(super) fn admit(&self, waiting: usize, starting: usize) -> (usize, Option<Hold>) {
+        let mut last = self.last_wake.lock();
+        let (room, hold) = admit(waiting, starting, last.map(|t| t.elapsed()), conditions, Limits::from_config());
+        if room > 0 {
+            *last = Some(Instant::now());
+        }
+        (room, hold)
+    }
+
+    /// How many agents the last restart stopped are starting now.
+    pub(super) fn starting(&self) -> usize {
+        self.restart().map_or(0, |r| r.sessions.iter().filter(|s| s.outcome == Outcome::Starting).count())
+    }
+
     pub fn dismiss(&self) {
         self.change(|i| {
             if let Some(r) = i.record.restart.as_mut() {
@@ -284,8 +303,6 @@ pub fn seen(name: impl FnOnce() -> String, running: bool, status: &SessionStatus
 #[derive(Default)]
 pub(super) struct Timers {
     pub(super) starting: HashMap<String, Instant>,
-    /// When this window last started one.
-    pub(super) last_start: Option<Instant>,
     gone: HashMap<String, Instant>,
     /// Since when each has waited for input, and been ready for it too.
     waits: HashMap<String, Instant>,
@@ -416,7 +433,7 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
         }
         changed = true;
     }
-    let (room, held) = admit(to_wake.len(), starting, timers.last_start.map(|t| t.elapsed()), conditions, Limits::from_config());
+    let (room, held) = last.admit(to_wake.len(), starting + hub.ask_check.starting());
     if held != restart.hold() {
         // Logged when the reason changes, not with each percent.
         match (held.map(|h| h.reason), restart.hold().map(|h| h.reason)) {
@@ -431,7 +448,6 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
     for key in to_wake.into_iter().take(room) {
         last.set(key, Outcome::Starting, None);
         timers.starting.insert(key.clone(), Instant::now());
-        timers.last_start = Some(Instant::now());
         hub.emit_changed();
         // Starting one already running (the session in view starts by itself)
         // does nothing.

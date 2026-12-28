@@ -4,8 +4,8 @@
 //! Each settles its own asks with `twapp decision keep` or `drop`, so nothing
 //! here closes an ask.
 //!
-//! A run lives in memory: a window that quits ends it, and what was not
-//! checked stays open, as before.
+//! A run lives in memory: a window that quits ends it, what was not checked
+//! stays open, as before, and a session awake for it then stays awake.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::hub::Hub;
-use super::last_active::{admit, conditions, Limits, Look, Timers, CALM, GONE_FOR, READY_WITHIN, START_WITHIN};
+use super::last_active::{Look, Timers, CALM, GONE_FOR, READY_WITHIN, START_WITHIN};
 use crate::cli::asks::{self, Ask, AskKind};
 use crate::status::State;
 
@@ -50,7 +50,7 @@ struct Session {
     name: String,
     asks: Vec<String>,
     stage: Stage,
-    /// Woken for this, so it is suspended again after.
+    /// Woken for this.
     woken: bool,
     asked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -61,7 +61,7 @@ struct Run {
     /// Why the next one is not woken yet.
     hold: Option<String>,
     stopped: bool,
-    dropped: usize,
+    closed: usize,
     kept: usize,
 }
 
@@ -82,8 +82,8 @@ pub struct View {
     /// The session being asked.
     current: Option<String>,
     hold: Option<String>,
-    /// Asks their sessions closed, and asks they say still stand.
-    dropped: usize,
+    /// Asks closed since their session was asked, and asks it says still stand.
+    closed: usize,
     kept: usize,
     failed: Vec<Failed>,
 }
@@ -96,12 +96,17 @@ struct Failed {
 }
 
 #[derive(Default)]
-pub struct AskCheck(Mutex<Option<Run>>);
+pub struct AskCheck {
+    run: Mutex<Option<Run>>,
+    /// Sessions woken for a check and not suspended again yet, with when. They
+    /// outlast the run: one may still be at its turn when it ends.
+    awake: Mutex<Vec<(String, chrono::DateTime<chrono::Utc>)>>,
+}
 
 impl AskCheck {
     /// Start checking these asks. Refused while a run goes on.
     pub fn start(&self, items: Vec<Item>) -> Result<(), String> {
-        let mut inner = self.0.lock();
+        let mut inner = self.run.lock();
         if inner.as_ref().is_some_and(|r| !r.over()) {
             return Err("asks are being checked already".into());
         }
@@ -122,9 +127,14 @@ impl AskCheck {
         Ok(())
     }
 
+    /// How many sessions this is starting now, for the wake after a restart.
+    pub(super) fn starting(&self) -> usize {
+        self.run.lock().as_ref().map_or(0, |r| r.sessions.iter().filter(|s| s.stage == Stage::Starting).count())
+    }
+
     /// Ask no further session; the one being asked finishes.
     pub fn stop(&self) {
-        if let Some(run) = self.0.lock().as_mut() {
+        if let Some(run) = self.run.lock().as_mut() {
             run.stopped = true;
             run.hold = None;
         }
@@ -132,21 +142,21 @@ impl AskCheck {
 
     /// Forget a run that is over.
     pub fn dismiss(&self) {
-        let mut inner = self.0.lock();
+        let mut inner = self.run.lock();
         if inner.as_ref().is_some_and(Run::over) {
             *inner = None;
         }
     }
 
     pub fn view(&self) -> Option<View> {
-        self.0.lock().as_ref().map(|run| View {
+        self.run.lock().as_ref().map(|run| View {
             running: !run.over(),
             stopped: run.stopped,
             total: run.sessions.len(),
             done: run.sessions.iter().filter(|s| matches!(s.stage, Stage::Done | Stage::Failed(_))).count(),
             current: run.sessions.iter().find(|s| matches!(s.stage, Stage::Starting | Stage::Asked)).map(|s| s.name.clone()),
             hold: run.hold.clone(),
-            dropped: run.dropped,
+            closed: run.closed,
             kept: run.kept,
             failed: run
                 .sessions
@@ -220,6 +230,64 @@ fn left<'a>(asks: &'a [Ask], ids: &[String], asked: Option<chrono::DateTime<chro
         .collect()
 }
 
+/// What became of the asks a session was asked about.
+#[derive(Debug, Default, PartialEq)]
+struct Tally {
+    closed: usize,
+    kept: Vec<String>,
+    unanswered: usize,
+}
+
+fn tally(asks: &[Ask], ids: &[String], asked: chrono::DateTime<chrono::Utc>) -> Tally {
+    let open = |id: &String| asks.iter().find(|a| a.id == *id && a.is_open());
+    Tally {
+        closed: ids.iter().filter(|id| open(id).is_none()).count(),
+        kept: ids.iter().filter(|id| open(id).is_some_and(|a| stands_since(a, asked))).cloned().collect(),
+        unanswered: left(asks, ids, Some(asked)).len(),
+    }
+}
+
+/// Whether a session woken for a check is let go of, suspended, or waited for.
+#[derive(Debug, PartialEq)]
+enum After {
+    /// The user took it up, or it stopped by itself.
+    Leave,
+    Suspend,
+    Wait,
+}
+
+fn after(look: Look, users: bool) -> After {
+    match look.state {
+        None | Some(State::Suspended | State::Exited) => After::Leave,
+        _ if users => After::Leave,
+        _ if look.waits.is_some_and(|d| d >= CALM) => After::Suspend,
+        _ => After::Wait,
+    }
+}
+
+/// Suspend again the sessions woken for a check whose turn has ended.
+fn put_back(hub: &Hub, timers: &mut Timers) {
+    let awake = hub.ask_check.awake.lock().clone();
+    if awake.is_empty() {
+        return;
+    }
+    let at_hand: Vec<String> = hub.ask_check.run.lock().as_ref().map_or(Vec::new(), |r| {
+        r.sessions.iter().filter(|s| matches!(s.stage, Stage::Starting | Stage::Asked)).map(|s| s.key.clone()).collect()
+    });
+    for (key, since) in awake.into_iter().filter(|(key, _)| !at_hand.contains(key)) {
+        let users = hub.on_screen(&key) || hub.remote_prompt_of(&key).is_some_and(|sent| sent > since);
+        let done = match after(timers.look(hub, &key), users) {
+            After::Leave => true,
+            // Refused while something it left in the background runs.
+            After::Suspend => hub.suspend(&key, false).is_ok(),
+            After::Wait => false,
+        };
+        if done {
+            hub.ask_check.awake.lock().retain(|(k, _)| *k != key);
+        }
+    }
+}
+
 fn message(asks: &[&Ask], woken: bool) -> String {
     let mut text = String::from(
         "twapp asks this for the user, who pressed \"Check these\" on old open items; nobody typed it. Do these items of yours still stand?\n",
@@ -246,6 +314,7 @@ pub fn check_loop(hub: Arc<Hub>) {
     let mut at_hand = AtHand::default();
     loop {
         std::thread::sleep(TICK);
+        put_back(&hub, &mut timers);
         if tick(&hub, &mut timers, &mut at_hand) {
             hub.emit_changed();
         }
@@ -266,7 +335,7 @@ fn tick(hub: &Hub, timers: &mut Timers, at_hand: &mut AtHand) -> bool {
     if !before.as_ref().is_some_and(|v| v.running) {
         return false;
     }
-    let (sessions, stopped) = match hub.ask_check.0.lock().as_ref() {
+    let (sessions, stopped) = match hub.ask_check.run.lock().as_ref() {
         Some(run) => (run.sessions.clone(), run.stopped),
         None => return false,
     };
@@ -299,7 +368,7 @@ fn tick(hub: &Hub, timers: &mut Timers, at_hand: &mut AtHand) -> bool {
             settled: left(&open, &s.asks, s.asked_at).is_empty(),
         };
         let change = |f: &dyn Fn(&mut Run, usize)| {
-            if let Some(run) = hub.ask_check.0.lock().as_mut() {
+            if let Some(run) = hub.ask_check.run.lock().as_mut() {
                 f(run, i);
             }
         };
@@ -307,7 +376,7 @@ fn tick(hub: &Hub, timers: &mut Timers, at_hand: &mut AtHand) -> bool {
             Act::Wait if active.is_none() => continue,
             Act::Wait => {}
             Act::Wake => {
-                let (room, hold) = admit(1, 0, timers.last_start.map(|t| t.elapsed()), conditions, Limits::from_config());
+                let (room, hold) = hub.last_active.admit(1, hub.last_active.starting());
                 let hold = hold.map(|h| h.text());
                 change(&|run, _| run.hold = hold.clone());
                 if room == 0 {
@@ -315,53 +384,49 @@ fn tick(hub: &Hub, timers: &mut Timers, at_hand: &mut AtHand) -> bool {
                     continue;
                 }
                 *at_hand = AtHand::default();
-                timers.last_start = Some(Instant::now());
                 timers.starting.insert(s.key.clone(), Instant::now());
                 change(&|run, i| (run.sessions[i].stage, run.sessions[i].woken) = (Stage::Starting, true));
+                hub.ask_check.awake.lock().push((s.key.clone(), chrono::Utc::now()));
                 hub.emit_changed();
                 if let Err(e) = hub.wake(&s.key, false) {
+                    timers.starting.remove(&s.key);
+                    hub.ask_check.awake.lock().retain(|(k, _)| *k != s.key);
                     change(&|run, i| run.sessions[i].stage = Stage::Failed(e.clone()));
                 }
             }
             Act::Ask => {
                 let now = chrono::Utc::now();
-                let text = message(&left(&open, &s.asks, None), s.woken);
+                let asks = left(&open, &s.asks, None);
+                let text = message(&asks, s.woken);
+                // Only what it is asked about counts in the result.
+                let asked: Vec<String> = asks.iter().map(|a| a.id.clone()).collect();
+                change(&|run, i| run.sessions[i].asks = asked.clone());
                 *at_hand = AtHand { asked: Some(Instant::now()), ..Default::default() };
                 change(&|run, i| (run.sessions[i].stage, run.sessions[i].asked_at, run.hold) = (Stage::Asked, Some(now), None));
                 hub.send_blocker_update(&s.key, &text, true);
             }
             outcome @ (Act::Finish | Act::Fail(_)) => {
-                let still: Vec<String> = match s.asked_at {
-                    Some(at) => open.iter().filter(|a| s.asks.contains(&a.id) && a.is_open() && stands_since(a, at)).map(|a| a.id.clone()).collect(),
-                    None => Vec::new(),
-                };
+                // Nothing was asked of a session whose asks were closed before
+                // its turn came.
+                let found = s.asked_at.map(|at| tally(&open, &s.asks, at)).unwrap_or_default();
                 // Raising one again says it stands, as `keep` does.
-                for id in &still {
+                for id in &found.kept {
                     if let Err(e) = asks::keep(Path::new(&s.key), id) {
                         log::warn!("checking old asks of {}: {}", s.key, e);
                     }
                 }
-                let closed = s.asks.iter().filter(|id| !open.iter().any(|a| a.id == **id && a.is_open())).count();
-                let unanswered = left(&open, &s.asks, s.asked_at).len();
                 let stage = match outcome {
                     Act::Fail(why) => Stage::Failed(why.into()),
-                    _ if unanswered > 0 => Stage::Failed(format!("it left {} unanswered", unanswered)),
+                    _ if found.unanswered > 0 => Stage::Failed(format!("it left {} unanswered", found.unanswered)),
                     _ => Stage::Done,
                 };
                 change(&|run, i| {
                     run.sessions[i].stage = stage.clone();
-                    run.kept += still.len();
-                    run.dropped += closed;
+                    run.kept += found.kept.len();
+                    run.closed += found.closed;
                 });
                 timers.starting.remove(&s.key);
                 *at_hand = AtHand::default();
-                // Refused when the session is busy after all, and left alone
-                // once the user is on it.
-                if s.woken && !hub.on_screen(&s.key) && hub.waits_for_input(&s.key) {
-                    if let Err(e) = hub.suspend(&s.key, false) {
-                        log::info!("checking old asks: {} stays awake: {}", s.key, e);
-                    }
-                }
             }
         }
         break;
@@ -407,6 +472,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_woken_session_is_suspended_after_its_turn_however_late_unless_the_user_took_it() {
+        let at = |state| Look { state: Some(state), ..Default::default() };
+        let idle = Look { waits: Some(CALM), ..at(State::YourTurn) };
+        assert_eq!(after(idle, false), After::Suspend);
+        assert_eq!(after(idle, true), After::Leave);
+        assert_eq!(after(Look { waits: secs(2), ..at(State::YourTurn) }, false), After::Wait);
+        for busy in [State::Working, State::NeedsApproval, State::Starting] {
+            assert_eq!(after(at(busy), false), After::Wait);
+        }
+        assert_eq!(after(at(State::Suspended), false), After::Leave);
+        assert_eq!(after(Look::default(), false), After::Leave);
+    }
+
     fn dir() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("twapp-ask-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
@@ -430,6 +509,7 @@ mod tests {
         .unwrap();
         let open = asks::load(&d);
         assert_eq!(left(&open, &ids, Some(asked)).iter().map(|a| a.id.clone()).collect::<Vec<_>>(), ids[3..]);
+        assert_eq!(tally(&open, &ids, asked), Tally { closed: 1, kept: ids[..2].to_vec(), unanswered: 1 });
         let _ = std::fs::remove_dir_all(&d);
     }
 

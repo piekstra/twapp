@@ -55,13 +55,13 @@ it("sets apart what was asked over a week ago or by a suspended session", () => 
 });
 
 it("says how the check of old asks goes and ended", () => {
-  const check = { running: true, stopped: false, total: 9, done: 2, current: "Clock face", hold: null, dropped: 1, kept: 2, failed: [] };
+  const check = { running: true, stopped: false, total: 9, done: 2, current: "Clock face", hold: null, closed: 1, kept: 2, failed: [] };
   expect(checkLine(check)).toBe("Checking 3 of 9: Clock face");
   expect(checkLine({ ...check, current: null, hold: "waiting for disk space: 39 GB free, the next starts at 40 GB" })).toBe("Checking 3 of 9: waiting for disk space: 39 GB free, the next starts at 40 GB");
   expect(checkLine({ ...check, current: null })).toBe("Checking 3 of 9: waiting for a session to finish its turn");
   const failed = [{ key: "a", name: "A", error: "it waits on a prompt" }];
-  expect(checkLine({ ...check, running: false, done: 9, kept: 1, dropped: 8, failed })).toBe("Checked 9 sessions: 8 settled, 1 still stands, 1 session did not answer");
-  expect(checkLine({ ...check, running: false, stopped: true, done: 1, dropped: 0, kept: 0 })).toBe("Stopped after 1 session");
+  expect(checkLine({ ...check, running: false, done: 9, kept: 1, closed: 8, failed })).toBe("Checked 9 sessions: 8 settled, 1 still stands, 1 session did not answer");
+  expect(checkLine({ ...check, running: false, stopped: true, done: 1, closed: 0, kept: 0 })).toBe("Stopped after 1 session");
 });
 
 it("stays on its item as others come and go, and takes the next when it leaves", () => {

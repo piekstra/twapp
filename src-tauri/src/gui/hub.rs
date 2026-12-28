@@ -1434,6 +1434,13 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// When the user last wrote to this session through Remote Control.
+    pub(super) fn remote_prompt_of(&self, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        let tracker = self.inner.lock().session(key).map(|s| Arc::clone(&s.tracker))?;
+        let at = tracker.lock().remote_prompt_at();
+        at
+    }
+
     /// Whether the user has the session open in front of them.
     pub(super) fn on_screen(&self, key: &str) -> bool {
         self.focused.load(std::sync::atomic::Ordering::SeqCst) && self.inner.lock().selected.as_deref() == Some(key)

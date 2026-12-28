@@ -68,7 +68,7 @@ export function checkLine(check: AskCheckView): string {
     return check.hold ? `${at}: ${check.hold}` : `${at}: waiting for a session to finish its turn`;
   }
   const parts = [
-    check.dropped > 0 && `${check.dropped} settled`,
+    check.closed > 0 && `${check.closed} settled`,
     check.kept > 0 && `${check.kept} still stand${check.kept === 1 ? "s" : ""}`,
     check.failed.length > 0 && `${check.failed.length} session${check.failed.length === 1 ? "" : "s"} did not answer`,
   ].filter(Boolean);
