@@ -1900,6 +1900,19 @@ a.file-link {
 :root.dark .json-null { color: #569cd6; }
 
 /* Image preview */
+.file-preview-video {
+  display: block;
+  width: 100%;
+  max-height: calc(80vh - 80px);
+  border-radius: 6px;
+  background: black;
+}
+
+.file-preview-audio {
+  display: block;
+  width: 100%;
+}
+
 .file-preview-image {
   position: relative;
   display: flex;

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import yaml from "js-yaml";
-import { isYamlFile, isHtmlFile, isImageFile, isPdfFile, imageMimeType } from "../../utils/file";
+import { isYamlFile, isHtmlFile, isImageFile, isPdfFile, isMediaFile, imageMimeType, mediaMimeType } from "../../utils/file";
 import { remarkAutolinkFilePaths } from "../../utils/markdown";
 import { markdownComponents as buildMarkdownComponents } from "../markdown";
 import { renderJsonNode, renderYamlNode } from "./renderers";
@@ -17,6 +17,8 @@ export interface GalleryItem {
   path: string;
   load: () => Promise<{ src: string; missing?: string }>;
 }
+
+const CANNOT_PLAY = "This window cannot play the file. Open in player tries the Mac's own.";
 
 export interface FilePreviewHandle {
   open: (path: string, directory?: string | null) => void;
@@ -52,6 +54,8 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
   const request = useRef(0);
   // Pixel art drawn a few pixels wide stays sharp when it is scaled up.
   const [pixelated, setPixelated] = useState(false);
+  /** Why a video or sound does not play here, or in the Mac's player. */
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
   /** Start showing another file; the result tells whether it is still the one asked for. */
   const begin = () => {
@@ -68,6 +72,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     setImageZoom(1);
     setImagePan({ x: 0, y: 0 });
     setPixelated(false);
+    setMediaError(null);
     return () => asked === request.current;
   };
 
@@ -84,6 +89,11 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
         if (!current()) return;
         const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
         const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+        setPreviewFile({ path: filePath, content: url });
+      } else if (isMediaFile(filePath)) {
+        const bytes = await invoke<ArrayBuffer>("read_media", { path: filePath, directory });
+        if (!current()) return;
+        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mediaMimeType(filePath) }));
         setPreviewFile({ path: filePath, content: url });
       } else {
         const content = await invoke<string>("read_file", { path: filePath, directory });
@@ -143,9 +153,9 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
     },
   }));
 
-  // A PDF shows from an object URL, released once another file replaces it or the preview closes.
+  // A PDF, video or sound shows from an object URL, released once another file replaces it or the preview closes.
   useEffect(() => {
-    const url = previewFile && isPdfFile(previewFile.path) ? previewFile.content : "";
+    const url = previewFile && (isPdfFile(previewFile.path) || isMediaFile(previewFile.path)) ? previewFile.content : "";
     if (!url) return;
     return () => URL.revokeObjectURL(url);
   }, [previewFile]);
@@ -339,6 +349,18 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
                   {jsonRawView ? "Tree" : "Raw"}
                 </button>
               )}
+              {previewFile && isMediaFile(previewFile.path) && (
+                <button
+                  className="file-preview-toggle"
+                  onClick={(e) => {
+                    e.currentTarget.closest(".file-preview-panel")?.querySelector<HTMLMediaElement>("video, audio")?.pause();
+                    invoke("open_media", { path: previewFile.path, directory: previewDirectory }).catch((error) => setMediaError(String(error)));
+                  }}
+                  title="Open it in the Mac's default player"
+                >
+                  Open in player
+                </button>
+              )}
               {previewFile && isHtmlFile(previewFile.path) && (
                 <button
                   className="file-preview-toggle"
@@ -392,6 +414,7 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
               <button className="file-preview-search-nav" onClick={() => navigateSearch(1)}>&darr;</button>
             </div>
           )}
+          {mediaError && <div className="file-preview-note" role="alert">{mediaError}</div>}
           {previewFile?.note && !previewLoading && <div className="file-preview-note">{previewFile.note}</div>}
           <div className="file-preview-content" ref={previewContentRef}>
             {previewLoading ? (
@@ -434,6 +457,12 @@ const FilePreviewOverlay = forwardRef<FilePreviewHandle>(function FilePreviewOve
             ) : previewFile && isPdfFile(previewFile.path) ? (
               // Not sandboxed: WebKit shows nothing for a PDF in a sandboxed frame.
               <iframe src={previewFile.content} className="file-preview-pdf" title="PDF Preview" />
+            ) : previewFile && isMediaFile(previewFile.path) ? (
+              mediaMimeType(previewFile.path)!.startsWith("audio/") ? (
+                <audio className="file-preview-audio" src={previewFile.content} controls autoPlay onError={() => setMediaError(CANNOT_PLAY)} />
+              ) : (
+                <video className="file-preview-video" src={previewFile.content} controls autoPlay playsInline onError={() => setMediaError(CANNOT_PLAY)} />
+              )
             ) : previewFile && (gallery || isImageFile(previewFile.path)) ? (
               <div
                 className="file-preview-image"
