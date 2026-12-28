@@ -570,7 +570,11 @@ left under the old place (`moved_copy`: the old session directory must be
 gone, so an asks file cannot pull in a live session's files). The window shows the files under the item's
 context, a picture as a thumbnail (read with `read_file_base64`, pixel art
 drawn sharp) and a video by its type, and a click opens one in the file
-preview.
+preview. The preview plays MP4, MOV, WebM, M4A, MP3 and WAV files, read whole
+as raw bytes (`read_media`) into an object URL, up to the size `--attach`
+allows. **Open in player** hands the file to the Mac's own player
+(`open_media`, which takes only such files, links followed: `open` would start
+a program).
 
 Every write of an asks file (`add`, `update`, `remove`) holds
 `~/.local/state/twapp/asks.lock` while it reads, changes and saves, since the

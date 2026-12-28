@@ -119,6 +119,8 @@ pub fn run(args: GuiArgs) {
             files::read_rebuild_log,
             files::read_file,
             files::read_file_base64,
+            files::read_media,
+            files::open_media,
             notes::load_notes,
             notes::save_notes,
             tickets::get_session_info,

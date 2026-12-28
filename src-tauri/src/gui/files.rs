@@ -48,17 +48,65 @@ pub async fn read_file_base64(path: String, directory: Option<String>) -> Result
 }
 
 fn file_base64(path: &str, directory: Option<&str>) -> Result<String, String> {
+    use base64::Engine;
+    preview_bytes(path, directory).map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// A picture, PDF, video or sound as the window previews it, whole. Whatever
+/// can be attached to a decision can be shown.
+fn preview_bytes(path: &str, directory: Option<&str>) -> Result<Vec<u8>, String> {
+    const MOST: u64 = crate::cli::asks::ATTACH_BYTES;
     let resolved = resolve_path(path, directory);
     if !resolved.exists() {
         return Err(format!("File not found: {}", resolved.display()));
     }
     let metadata = std::fs::metadata(&resolved).map_err(|e| e.to_string())?;
-    if metadata.len() > 5 * 1024 * 1024 {
-        return Err("File too large (max 5MB)".to_string());
+    if metadata.len() > MOST {
+        return Err(format!("File too large (max {}MB)", MOST / (1024 * 1024)));
     }
-    let bytes = std::fs::read(&resolved).map_err(|e| e.to_string())?;
-    use base64::Engine;
-    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+    std::fs::read(&resolved).map_err(|e| e.to_string())
+}
+
+/// A video or sound for the window's player, as raw bytes: text would be a
+/// third larger, and has to be decoded in the page.
+#[tauri::command]
+pub async fn read_media(path: String, directory: Option<String>) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_bytes(&path, directory.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
+/// As `isMediaFile` in src/utils/file.ts has them.
+const MEDIA: &[&str] = &["mp4", "m4v", "mov", "webm", "m4a", "mp3", "wav"];
+
+/// The video or sound file itself, for the Mac's own player: `open` starts
+/// programs too, so a link, folder or other kind of file is never given to it.
+fn media_file(path: &str, directory: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let resolved = resolve_path(path, directory);
+    let real = resolved.canonicalize().map_err(|_| format!("File not found: {}", resolved.display()))?;
+    let media = real.extension().and_then(|e| e.to_str()).is_some_and(|e| MEDIA.contains(&e.to_ascii_lowercase().as_str()));
+    if media && real.is_file() {
+        Ok(real)
+    } else {
+        Err("Only a video or sound file opens in the Mac's player".into())
+    }
+}
+
+/// Open a video or sound file in the Mac's default player.
+#[tauri::command]
+pub async fn open_media(path: String, directory: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = media_file(&path, directory.as_deref())?;
+        let out = Command::new("/usr/bin/open").arg(&file).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -239,6 +287,35 @@ mod tests {
         assert_eq!(read_file("notes.md".into(), directory.clone()), Ok("# Notes\n".to_string()));
         assert_eq!(read_file("letter.pdf".into(), directory), Err(NOT_TEXT.to_string()));
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn whatever_can_be_attached_can_be_previewed() {
+        let dir = std::env::temp_dir().join(format!("twapp-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sized = |name: &str, len: u64| std::fs::File::create(dir.join(name)).unwrap().set_len(len).unwrap();
+        sized("most.mp4", crate::cli::asks::ATTACH_BYTES);
+        sized("more.mp4", crate::cli::asks::ATTACH_BYTES + 1);
+        let directory = dir.to_str();
+        assert_eq!(preview_bytes("most.mp4", directory).map(|b| b.len() as u64), Ok(crate::cli::asks::ATTACH_BYTES));
+        assert_eq!(preview_bytes("more.mp4", directory), Err("File too large (max 20MB)".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_video_or_sound_file_goes_to_the_macs_player() {
+        let dir = std::env::temp_dir().join(format!("twapp-open-media-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("folder.mp4")).unwrap();
+        for name in ["clip.MP4", "song.m4a", "run.command"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("run.command"), dir.join("linked.mp4")).unwrap();
+        let open = |name: &str| media_file(name, dir.to_str());
+        assert!(open("clip.MP4").is_ok() && open("song.m4a").is_ok());
+        for refused in ["run.command", "linked.mp4", "folder.mp4", "gone.mp4"] {
+            assert!(open(refused).is_err(), "{}", refused);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

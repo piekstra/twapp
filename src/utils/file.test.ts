@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isYamlFile, isHtmlFile, isImageFile, isPdfFile, imageMimeType, isFilePath, isLikelyPreviewableHref, normalizeFilePathCandidate, splitTextWithFilePaths } from "./file";
+import { isYamlFile, isHtmlFile, isImageFile, isPdfFile, isMediaFile, mediaMimeType, imageMimeType, isFilePath, isLikelyPreviewableHref, normalizeFilePathCandidate, splitTextWithFilePaths } from "./file";
 
 describe("isYamlFile", () => {
   it("detects .yaml files", () => {
@@ -31,6 +31,14 @@ describe("isPdfFile", () => {
   it("rejects other files", () => {
     expect(isPdfFile("letter.pdf.txt")).toBe(false);
     expect(isPdfFile("pdf")).toBe(false);
+  });
+});
+
+describe("isMediaFile", () => {
+  it("knows videos and sounds in any case, and nothing else", () => {
+    for (const f of ["a.mp4", "a.MOV", "/x/a.webm", "a.m4a", "a.mp3", "a.wav"]) expect(isMediaFile(f)).toBe(true);
+    for (const f of ["a.gif", "a.md", "mp4", "a.mp4.txt"]) expect(isMediaFile(f)).toBe(false);
+    expect(mediaMimeType("a.M4A")).toBe("audio/mp4");
   });
 });
 
