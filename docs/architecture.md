@@ -1641,10 +1641,16 @@ and twapp reads only the pull request body.
 request matches each session whose `.twapp-pulls.json` has it, a ticket key
 matches the linked ticket, the earlier tickets in `.twapp-tickets.json` and
 pull requests whose title or head branch names the whole key, and a
-repository matches the session's open and draft pull requests in it. When no
+repository matches the session's open and draft pull requests in it. For a
+pull request or a ticket it then reads the sessions on disk that the window
+does not host (`closed_sessions` in `cli/who.rs`, the same scan as `twapp
+sessions`) and lists those whose ticket it was or that opened a matching pull
+request, as `closed` or `archived` with the `twapp wake` command. One that
+only mentioned it is left out, and so are closed sessions for a repository,
+because nothing refreshes the state of their pull requests. When no
 session opened a pull request, its markers (from a session's fetched copy,
-else one `gh pr view`) name the session that did, or say it came from a
-session this window does not host. A
+else one `gh pr view`) name the session that did, closed ones included, or
+say it came from another machine or a deleted session. A
 running Claude session's address is `uds:/tmp/cc-socks/<harness pid>.sock`,
 the socket Claude Code listens on for messages from other sessions, printed
 only while the socket exists.

@@ -169,7 +169,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: PrCommands,
     },
-    /// Which sessions in the window work on a pull request, a ticket or a repository, and how to message them
+    /// Which sessions work on a pull request, a ticket or a repository, and how to message them. For a pull request or a ticket this includes closed sessions that worked on it
     Who {
         /// Pull request URLs, ticket keys (ABC-123) or repositories (owner/repo)
         #[arg(required = true)]
