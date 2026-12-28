@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { hubApi, type CompletedTask, type DiskState, type HubSnapshot, type RestartReport, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
+import { hubApi, type AskCheckView, type CompletedTask, type DiskState, type HubSnapshot, type RestartReport, type SessionResources, type SessionStatus, type SessionView, type Summary } from "./api";
 
 export interface HubState {
   sessions: SessionView[];
@@ -18,6 +18,8 @@ export interface HubState {
   restart: RestartReport | null;
   /** Free disk space, once read. */
   disk: DiskState | null;
+  /** The check of old asks, until its result is closed. */
+  askCheck: AskCheckView | null;
 }
 
 /**
@@ -35,6 +37,7 @@ export function useHub() {
     completed: [],
     restart: null,
     disk: null,
+    askCheck: null,
   });
   const refetching = useRef(false);
   const pendingRefetch = useRef(false);
@@ -59,6 +62,7 @@ export function useHub() {
           completed: snap.completed ?? [],
           restart: snap.restart ?? null,
           disk: snap.disk ?? null,
+          askCheck: snap.ask_check ?? null,
         };
       });
     } catch (error) {

@@ -1,3 +1,4 @@
+pub mod ask_check;
 pub mod blockers;
 pub mod watch;
 mod codex_capture;
@@ -160,6 +161,9 @@ pub fn run(args: GuiArgs) {
             hub::hub_set_lane,
             hub::hub_restart_wake,
             hub::hub_restart_dismiss,
+            hub::hub_check_asks,
+            hub::hub_check_asks_stop,
+            hub::hub_check_asks_dismiss,
             hub::hub_slack_resume,
             hub::hub_dismiss_name,
             hub::hub_dismiss_ticket,

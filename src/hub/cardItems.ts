@@ -1,4 +1,4 @@
-import type { Ask, SessionView } from "./api";
+import type { Ask, AskCheckView, SessionView } from "./api";
 
 /** One item the card over the session shows. */
 export interface CardItem {
@@ -52,9 +52,28 @@ const OLD_DAYS = 7;
 
 /** Whether an item may have been overtaken: it was last raised over a week
  * ago, or its session is suspended. It does not pop up, and stays open until
- * someone answers or drops it. */
+ * someone answers or drops it. One its session said still stands (`twapp
+ * decision keep`) counts as raised then, suspended or not. */
 export function isOlder(item: CardItem, now: number): boolean {
-  return item.session.status.state === "suspended" || now - Date.parse(item.version) > OLD_DAYS * 86_400_000;
+  const recent = (at: string | null | undefined) => !!at && now - Date.parse(at) <= OLD_DAYS * 86_400_000;
+  if (recent(item.ask.stands_at)) return false;
+  return item.session.status.state === "suspended" || !recent(item.version);
+}
+
+/** How the check of old asks stands, in a line. */
+export function checkLine(check: AskCheckView): string {
+  if (check.running) {
+    const at = `Checking ${Math.min(check.done + 1, check.total)} of ${check.total}`;
+    if (check.current) return `${at}: ${check.current}`;
+    return check.hold ? `${at}: ${check.hold}` : `${at}: waiting for a session to finish its turn`;
+  }
+  const parts = [
+    check.closed > 0 && `${check.closed} settled`,
+    check.kept > 0 && `${check.kept} still stand${check.kept === 1 ? "s" : ""}`,
+    check.failed.length > 0 && `${check.failed.length} session${check.failed.length === 1 ? "" : "s"} did not answer`,
+  ].filter(Boolean);
+  const what = `${check.stopped ? "Stopped after" : "Checked"} ${check.done} session${check.done === 1 ? "" : "s"}`;
+  return parts.length ? `${what}: ${parts.join(", ")}` : what;
 }
 
 /** Where the card stands after its items changed: on the same item, or, once

@@ -73,6 +73,7 @@ async function open(theme, { width = 1280, height = 820, layout = {}, aside = nu
         if (cmd === 'plugin:app|version') return '0.0.0';
         if (cmd === 'plugin:event|listen') { (listeners[args.event] ||= []).push(args.handler); return ++counter; }
         if (cmd === 'hub_write') window.__writes.push(args.data);
+        if (cmd.startsWith('hub_check_asks')) (window.__checks ||= []).push([cmd, args?.items]);
         if (cmd === 'hub_ask_close') {
           window.__closed.push(args);
           for (const s of window.__snapshot.sessions) s.asks = s.asks.filter((a) => !(s.key === args.key && a.id === args.id));
@@ -231,6 +232,27 @@ async function check(theme) {
   await page.waitForTimeout(1100);
   await card.getByRole('button', { name: '2 older' }).click();
   await page.waitForFunction(() => document.querySelector('.ask-card')?.textContent.includes('of 2 older'));
+
+  // Check these asks their sessions; the line says how far it is and how it ended.
+  await page.waitForTimeout(1100);
+  assert.match(await card.innerText(), /Asks 2 sessions, one turn each/);
+  await card.getByRole('button', { name: 'Check these' }).click();
+  await page.waitForFunction(() => window.__checks?.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.__checks[0]), ['hub_check_asks', [{ key: '/work/tool-release', id: 'o2' }, { key: '/work/clock-face', id: 'o1' }].sort((a, b) => a.id.localeCompare(b.id))]);
+  const check = { running: true, stopped: false, total: 2, done: 0, current: 'Clock face redesign', hold: null, closed: 0, kept: 0, failed: [] };
+  await change(page, `snapshot.ask_check = ${JSON.stringify(check)}`);
+  await card.getByText('Checking 1 of 2: Clock face redesign').waitFor();
+  assert.equal(await card.getByRole('button', { name: 'Check these' }).count(), 0, 'one check at a time');
+  assert.deepEqual(await outside(), []);
+  await page.screenshot({ path: path.join(dir, `checking-${theme}.png`) });
+  const over = { ...check, running: false, done: 2, current: null, closed: 1, failed: [{ key: '/work/tool-release', name: 'Release the command-line tool', error: 'it waits on a prompt' }] };
+  await change(page, `snapshot.ask_check = ${JSON.stringify(over)}; for (const s of snapshot.sessions) s.asks = []`);
+  await page.locator('.ask-check-text', { hasText: 'Checked 2 sessions: 1 settled, 1 session did not answer' }).waitFor();
+  await page.getByText('Release the command-line tool: it waits on a prompt').waitFor();
+  assert.equal(await card.count(), 1, 'the result shows with nothing left to answer');
+  await page.screenshot({ path: path.join(dir, `checked-${theme}.png`) });
+  await page.getByRole('button', { name: 'Close the result' }).click();
+  assert.equal(await page.evaluate(() => window.__checks.at(-1)[0]), 'hub_check_asks_dismiss');
   await page.close();
 }
 

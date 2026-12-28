@@ -32,6 +32,7 @@ fn decision(options: &[&str]) -> Ask {
         dialog: false,
         result: None,
         later_replies: Vec::new(),
+        stands_at: None,
     }
 }
 
@@ -1736,6 +1737,7 @@ fn slck_round_trip() {
         dialog: false,
         result: None,
         later_replies: Vec::new(),
+        stands_at: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());

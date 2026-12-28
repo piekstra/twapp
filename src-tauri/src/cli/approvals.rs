@@ -210,6 +210,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         dialog: request.dialog,
         result: None,
         later_replies: Vec::new(),
+        stands_at: None,
     })
 }
 
