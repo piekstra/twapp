@@ -23,6 +23,7 @@ mod progress;
 pub mod pulls;
 pub mod quick;
 pub mod relay;
+pub mod remote_control;
 pub mod reports;
 pub mod retired;
 pub mod session;
@@ -42,6 +43,32 @@ use session::{
 
 /// The help after `suspend`, `close` and `archive`: what each leaves behind.
 const STOPPING: &str = "Three ways to stop a session:\n  twapp suspend   Stops its agent. It stays in the window with its asks and blockers; opening it or twapp wake resumes it.\n  twapp close     Stops it and removes it from the window. Its files stay; twapp resume or twapp wake brings it back.\n  twapp archive   Closes it and keeps a copy of its conversation in the session directory.\n\nTo free memory, suspend.";
+
+#[derive(Subcommand, Debug)]
+pub enum RemoteControlCommand {
+    /// List the running Claude sessions that have or had Remote Control on. Run it before a login change to see which will lose it
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Turn Remote Control back on in the sessions that lost it to a login change
+    #[command(after_help = "It types /remote-control and Enter in each session, one at a time, and waits for Claude Code to report it connected. A session is skipped, with the reason, unless a login change ended its Remote Control, its turn has ended, no dialog is open and nothing is typed at its prompt. One whose agent was restarted since the login change is restored only when named with --dir. If /remote-control opens a dialog, the run stops there for the user to answer it. The sessions get new links, which belong to the account signed in now; the old links stay dead.\n\nExit code 0 when every session listed was restored (or would be) or none lost it, 2 when some were skipped, 1 when one did not confirm or the window did not answer.\n\nExamples:\n  twapp remote-control restore --dry-run\n  twapp remote-control restore --dir ~/work/ABC-12 --dir ~/work/ABC-13")]
+    Restore {
+        /// Session directory, repeatable (default: every session that lost it)
+        #[arg(long, value_name = "DIR", num_args = 1..)]
+        dir: Vec<String>,
+        /// Say what would happen and type nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Seconds to wait for each session to report itself connected
+        #[arg(long, default_value_t = 45, value_name = "SECONDS")]
+        timeout: u64,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
@@ -194,6 +221,9 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Claude Code's Remote Control in the window's sessions: which have it on, and turning it back on where a login change ended it
+    #[command(subcommand)]
+    RemoteControl(RemoteControlCommand),
     /// Run a command and show how far it is in the window, read from what it prints
     #[command(after_help = "Progress is read from lines such as \"8,500 of 22,303\", \"[3/12]\" or \"42%\". Output passes through unchanged, and the command's exit code is kept. twapp's own codes: 2 bad arguments (nothing ran), 126 the command could not be run, 127 it was not found, 125 it ran and its end was lost. To stop it from another process, send SIGTERM.\n\nExamples:\n  twapp progress \"Backfill orders\" -- ./backfill --all\n  twapp progress \"Load rows\" --total 5000 --match 'processed=(\\d+)' -- python load.py\n  twapp progress \"Migrate\" -- sh -c './export && ./import'")]
     Progress {
@@ -935,6 +965,10 @@ pub fn run(cmd: Commands) -> i32 {
         }
         Commands::Report { text, on, dir } => who::cmd_report(&text, &on, dir.as_deref()),
         Commands::Who { refs, all, json, dir } => who::cmd_who(&refs, all, dir.as_deref(), json),
+        Commands::RemoteControl(RemoteControlCommand::List { json }) => remote_control::cmd_list(json),
+        Commands::RemoteControl(RemoteControlCommand::Restore { dir, dry_run, timeout, json }) => {
+            remote_control::cmd_restore(&dir, dry_run, json, timeout)
+        }
         Commands::Disk { need, json } => disk::cmd_disk(need, json),
         Commands::Yaks { json, dir, all, days } => {
             if all {
@@ -3756,17 +3790,25 @@ mod session_dir_tests {
 
     /// Every `--dir` says which rule its command follows, so a new command
     /// has to pick one: the commands that close, stop, wake or delete a
-    /// session take only the named directory (`target_dir`); the rest reach
-    /// the running session (`session_dir`).
+    /// session take only the named directory (`target_dir`); those that go
+    /// through the window's sessions take the named ones or all; the rest
+    /// reach the running session (`session_dir`).
     #[test]
     fn every_dir_flag_names_the_rule_its_command_follows() {
         use clap::CommandFactory;
         const NAMED_ONLY: &[&str] = &["twapp close", "twapp suspend", "twapp wake", "twapp archive", "twapp unarchive", "twapp delete"];
+        const EVERY: &[&str] = &["twapp remote-control restore"];
         fn walk(cmd: &clap::Command, path: &str, seen: &mut Vec<String>) {
             for arg in cmd.get_arguments().filter(|a| a.get_id() == "dir") {
                 let help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
                 let named_only = NAMED_ONLY.contains(&path);
-                let want = if named_only { "(default: current directory)" } else { "(default: this terminal's session, else the current directory)" };
+                let want = if named_only {
+                    "(default: current directory)"
+                } else if EVERY.contains(&path) {
+                    "(default: every session"
+                } else {
+                    "(default: this terminal's session, else the current directory)"
+                };
                 assert!(help.contains(want), "{} --dir: {:?} should say {:?}", path, help, want);
                 seen.push(path.to_string());
             }
@@ -3776,7 +3818,7 @@ mod session_dir_tests {
         }
         let mut seen = Vec::new();
         walk(&crate::Cli::command(), "twapp", &mut seen);
-        for name in NAMED_ONLY {
+        for name in NAMED_ONLY.iter().chain(EVERY) {
             assert!(seen.iter().any(|p| p == name), "{} has a --dir", name);
         }
     }

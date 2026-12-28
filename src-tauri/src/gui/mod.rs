@@ -14,6 +14,7 @@ pub mod notes;
 mod owed;
 pub mod pull_view;
 pub mod pulls;
+pub mod remote_control;
 pub mod sessions;
 pub mod shell_env;
 pub mod slack;

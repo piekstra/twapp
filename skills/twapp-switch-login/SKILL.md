@@ -9,6 +9,8 @@ A login belongs to the Claude config directory, which every session twapp starts
 
 ## 1. The sign-in is the user's
 
+If the login has not changed yet, run `twapp remote-control list` first and keep what it prints: the sessions marked "on" lose Remote Control with the change, and step 5 checks them against it.
+
 The user runs `/login` in one session. Do not repeat it in the others, and never read, copy or print a credential.
 
 - `claude auth status` names the account. If it is not the one the user means, stop and say so.
@@ -57,6 +59,8 @@ Pick one idle session that does not need restarting, preferably one under the sa
    twapp wake --dir <dir> --background
    ```
 
+   If `twapp remote-control list` showed that session as "lost to a login change" before this, note it: a relaunched session gets Remote Control back only when step 5 names it.
+
    `wake` prints the session's new message address. `--force` is needed because an open dialog counts as a prompt; use it only on a session that `stopped.py` lists.
 3. Send the brief to the new address.
 
@@ -77,10 +81,24 @@ Do not name the account in it; sessions post to pull requests and chats.
 
 Run `stopped.py` again until `stopped` is empty and you have looked at everything in `unchecked`. `twapp status` can show a relaunched session as errored until its first reply.
 
-Tell the user which sessions were restarted and how, which were proven to use the login and which only share it, what each relaunch ended or lost, and which sessions still wait on them for something else.
+Then turn Remote Control back on where the login change ended it. Claude Code does not reconnect it by itself:
+
+```bash
+twapp remote-control restore --dry-run    # which sessions, and which would be skipped and why
+twapp remote-control restore
+twapp remote-control restore --dir <dir>  # a session step 4 relaunched that had it on
+```
+
+- It opens a session to the claude.ai account signed in now, so run it only when that is the account the user means (step 1).
+- It types `/remote-control` in one session at a time, and only where a login change ended Remote Control, the turn has ended, no dialog is open and nothing is typed at the prompt. It leaves alone a session where the user turned Remote Control off or never had it on. Name with `--dir` only a session that had it on before the change.
+- Each session ends as connected, skipped or not confirmed. Run it again later for one skipped because it was busy. Never answer a dialog it reports, and never type `/remote-control` into a session yourself: tell the user which terminal to look at.
+- A session on the first list and not among these was connected, skipped or never lost it: check it with `twapp remote-control list`.
+- Old links stop working. The new ones belong to the new account, so the user finds the sessions in the Claude app or on claude.ai/code signed in to that account. Do not print or pass on a link.
+
+Tell the user which sessions were restarted and how, which were proven to use the login and which only share it, what each relaunch ended or lost, which have Remote Control again and which do not and why, and which sessions still wait on them for something else.
 
 ## What else changes with the account
 
-- Remote Control disconnects; the user turns it on again if they use it.
+- Remote Control disconnects, and its links stop working for good. Step 5 turns it back on; the new links belong to the new account.
 - claude.ai connectors come from the account. A session may lose some, or reach a different mailbox or drive through them: check which account a connector acts as before using it.
 - Instructions that come with the account, such as commit attribution, can differ. Each session follows the ones it is given now.
