@@ -1862,7 +1862,7 @@ decides:
 | `system`/`informational`, "Remote Control disconnected — signed-in claude.ai account or organization changed…", or a local command's output "Login successful. Remote Control disconnected." | A login change | Yes |
 | `system`/`local_command` output "Remote Control disconnected." | The user disconnected it from the panel `/remote-control` opens | No |
 | `system`/`local_command`, `/remote-control` | Entered since, and it did not connect | No |
-| Any other `system`/`informational` record starting "Remote Control" | Another reason, such as the organization's policy | No |
+| A `system`/`informational` record starting "Remote Control disconnected", "… stopped" or "… was turned off" | Another reason, such as the organization's policy | No |
 | `system`/`bridge_status`, "/remote-control is active…" | It was on, and nothing says how it went off | No |
 
 A loss from before the agent's process started is restored only when the

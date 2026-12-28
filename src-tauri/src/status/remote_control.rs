@@ -98,7 +98,11 @@ fn event_of(line: &[u8]) -> Option<Last> {
         (Some("informational"), _) if text.starts_with("Remote Control disconnected") && text.contains("signed-in claude.ai account or organization changed") => {
             Event::LostAtLogin
         }
-        (Some("informational"), _) if text.starts_with("Remote Control ") => Event::LostOtherwise,
+        // Other notices start with "Remote Control" too, such as the one
+        // after connecting under another account.
+        (Some("informational"), _) if ["disconnected", "stopped", "was turned off"].iter().any(|end| text.strip_prefix("Remote Control ").is_some_and(|t| t.starts_with(end))) => {
+            Event::LostOtherwise
+        }
         _ => return None,
     };
     let at = record["timestamp"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&Utc));
@@ -186,6 +190,7 @@ mod tests {
         assert_eq!(event("login-in-this-session.jsonl"), Some(Event::LostAtLogin));
         assert_eq!(event("turned-off.jsonl"), Some(Event::TurnedOff));
         assert_eq!(event("on-again.jsonl"), Some(Event::Connected));
+        assert_eq!(event("on-under-another-account.jsonl"), Some(Event::Connected), "the notice after it ends nothing");
         assert_eq!(event("tried-since.jsonl"), Some(Event::Entered));
         assert_eq!(event("policy.jsonl"), Some(Event::LostOtherwise));
         assert_eq!(event("only-talked-about.jsonl"), None, "text in prompts, replies, tool results and subagents is not an event");
