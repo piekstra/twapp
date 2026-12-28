@@ -4339,6 +4339,10 @@ html:not(.dark) .menu-item.danger {
   flex: 1 1 100%;
 }
 
+.ask-card-older {
+  margin-top: 8px;
+}
+
 .ask-context-fold {
   display: flex;
   gap: 8px;

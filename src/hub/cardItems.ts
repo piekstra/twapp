@@ -47,6 +47,16 @@ export function cardItems(sessions: SessionView[], aside: ReadonlySet<string>, v
   return items.sort((a, b) => rank(a) - rank(b) || a.ask.created_at.localeCompare(b.ask.created_at));
 }
 
+/** Days after which an item no longer pops up. */
+const OLD_DAYS = 7;
+
+/** Whether an item may have been overtaken: it was last raised over a week
+ * ago, or its session is suspended. It does not pop up, and stays open until
+ * someone answers or drops it. */
+export function isOlder(item: CardItem, now: number): boolean {
+  return item.session.status.state === "suspended" || now - Date.parse(item.version) > OLD_DAYS * 86_400_000;
+}
+
 /** Where the card stands after its items changed: on the same item, or, once
  * that has gone, on the one that took its place. */
 export function cardIndex(items: CardItem[], shown: string | null, index: number): number {

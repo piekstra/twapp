@@ -338,6 +338,7 @@ When a session raises a decision or an approval request, or an action you can do
 - **Later** folds the card to a count in the same corner. It opens again when something new waits, or when you click the count or press `⌘⇧A`.
 - The card never takes the keyboard on its own. `⌘⇧A` opens it with the keyboard in it: `←` and `→` go through the items, `Tab` reaches the buttons, and `Esc` returns to the terminal.
 - A card that has just appeared, or just moved to another item, ignores clicks for a second. A long command must be scrolled to its end before Approve works.
+- What was asked over a week ago, or by a session that is suspended, may be settled already, so it never pops up. **2 older** on the card opens those, as does `⌘⇧A` when nothing else waits. They stay open until you or the session answers or drops them.
 - An item answered elsewhere leaves the card at once. Follow-ups stay in the list, and so does an action whose "after" names something other than a date that has come.
 - With `permission_dialogs` on, a Claude Code permission dialog waiting in another session shows on the card too.
 - A line at the bottom says where the item was asked: only in this window, only there until you leave, or also in Slack, with a link.

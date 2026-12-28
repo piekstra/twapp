@@ -1,12 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Ask, SessionView } from "./api";
 import { askWhere } from "./api";
-import { cardIndex, cardItems, isDue, loadAside, saveAside } from "./cardItems";
+import { cardIndex, cardItems, isDue, isOlder, loadAside, saveAside } from "./cardItems";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const ask = (id: string, kind: Ask["kind"], minutes: number, more: Partial<Ask> = {}): Ask =>
   ({ id, kind, title: id, status: "open", created_at: new Date(NOW - minutes * 60_000).toISOString(), ...more });
-const session = (key: string, asks: Ask[], dialogs: Ask[] = []) => ({ key, name: key, asks, dialogs }) as unknown as SessionView;
+const session = (key: string, asks: Ask[], dialogs: Ask[] = []) => ({ key, name: key, asks, dialogs, status: { state: "your_turn" } }) as unknown as SessionView;
 const ids = (sessions: SessionView[], aside: string[] = [], viewing: string | null = null) =>
   cardItems(sessions, new Set(aside), viewing, NOW).map((i) => i.id);
 
@@ -39,6 +39,15 @@ it("takes an action as due from its date on, and not when its words name none", 
   expect(isDue("2027-01-04 09:00", NOW)).toBe(false);
   expect(isDue("after PR 495 merges", NOW)).toBe(false);
   expect(isDue("2026-13-45", NOW)).toBe(false);
+});
+
+it("sets apart what was asked over a week ago or by a suspended session", () => {
+  const day = 24 * 60;
+  const older = (s: SessionView) => cardItems([s], new Set(), null, NOW).map((i) => isOlder(i, NOW));
+  expect(older(session("a", [ask("d", "decision", 6 * day)]))).toEqual([false]);
+  expect(older(session("a", [ask("d", "decision", 8 * day)]))).toEqual([true]);
+  expect(older(session("a", [ask("d", "decision", 40 * day, { updated_at: new Date(NOW - 60_000).toISOString() })]))).toEqual([false]);
+  expect(older({ ...session("a", [ask("d", "decision", 1)]), status: { state: "suspended" } } as unknown as SessionView)).toEqual([true]);
 });
 
 it("stays on its item as others come and go, and takes the next when it leaves", () => {

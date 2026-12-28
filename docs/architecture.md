@@ -669,6 +669,10 @@ item: the session may be told twice, never not at all.
   - Approve on a command longer than its box waits until the box was scrolled
     to its end.
 
+  Items last raised over a week ago, and those of suspended sessions, form an
+  older group that opens only on request (`isOlder`). Adding an item again
+  sets its `updated_at` and brings it back.
+
   Later keeps the ids it set aside in `localStorage` (`twapp-asks-aside`), so
   a restart of the window does not open the card on them again.
 - **Waiting programs.** An action in a session's status feeds (a release's

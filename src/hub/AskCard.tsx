@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AskRow, KIND_NAMES } from "./AskList";
-import { ARM_MS, cardIndex, cardItems, loadAside, saveAside } from "./cardItems";
+import { ARM_MS, cardIndex, cardItems, isOlder, loadAside, saveAside } from "./cardItems";
 import type { SessionView } from "./api";
 
 /** Asks the card to open and take the keyboard. */
@@ -38,9 +38,15 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
   const [opened, setOpened] = useState(false);
   const [at, setAt] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
   const ref = useRef<HTMLDivElement>(null);
-  const items = cardItems(sessions, aside, viewing, now);
-  const fresh = items.filter((i) => !aside.has(i.id));
-  const shown = items.length > 0 && (opened || fresh.length > 0);
+  const all = cardItems(sessions, aside, viewing, now);
+  const current = all.filter((i) => !isOlder(i, now));
+  const older = all.filter((i) => isOlder(i, now));
+  const fresh = current.filter((i) => !aside.has(i.id));
+  // Going through the older ones, which happens only when asked for.
+  const [browsing, setBrowsing] = useState(false);
+  const inOlder = browsing && older.length > 0;
+  const items = inOlder ? older : current;
+  const shown = items.length > 0 && (inOlder || opened || fresh.length > 0);
   const index = cardIndex(items, at.id, at.index);
   const item = shown ? items[index] : undefined;
   const token = item ? `${item.id} ${item.version}` : null;
@@ -70,15 +76,19 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
   }, [token]);
 
   const [wanted, setWanted] = useState(0);
+  const onlyOlder = useRef(false);
+  onlyOlder.current = current.length === 0;
   useEffect(() => {
     const open = () => {
-      setOpened(true);
+      if (onlyOlder.current) setBrowsing(true);
+      else setOpened(true);
       setWanted((n) => n + 1);
     };
     window.addEventListener(OPEN_ASKS_EVENT, open);
     return () => window.removeEventListener(OPEN_ASKS_EVENT, open);
   }, []);
-  useEffect(() => {
+  // Before the card is painted: the next key must not go to the terminal.
+  useLayoutEffect(() => {
     if (wanted) ref.current?.focus();
   }, [wanted]);
 
@@ -97,12 +107,20 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
     return () => clearTimeout(timer);
   }, [said]);
 
+  const browse = (on: boolean) => {
+    setBrowsing(on);
+    setAt({ id: null, index: 0 });
+  };
   const later = () => {
+    acted.current = true;
+    if (inOlder) {
+      browse(false);
+      return;
+    }
     const all = new Set(items.map((i) => i.id));
     setAside(all);
     saveAside(all);
     setOpened(false);
-    acted.current = true;
   };
   const move = (by: number) => {
     const next = (index + by + items.length) % items.length;
@@ -164,11 +182,13 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
           {items.length > 1 && (
             <span className="ask-card-steps">
               <button className="icon-button" onClick={() => move(-1)} aria-label="Previous">‹</button>
-              <span>{index + 1} of {items.length}</span>
+              <span>{index + 1} of {items.length}{inOlder ? " older" : ""}</span>
               <button className="icon-button" onClick={() => move(1)} aria-label="Next">›</button>
             </span>
           )}
-          <button className="button ghost small" onClick={later} title="Fold this to a count; it opens again when something new waits">Later</button>
+          <button className="button ghost small" onClick={later} title={inOlder ? "Close the older ones; they stay open" : "Fold this to a count; it opens again when something new waits"}>
+            {inOlder ? "Close" : "Later"}
+          </button>
         </div>
         <div
           className={`ask-card-body${itemArmed ? "" : " arming"}`}
@@ -182,6 +202,12 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
         >
           <div className="ask-card-kind">{item.ask.dialog ? "Permission" : KIND_NAMES[item.ask.kind]}</div>
           <AskRow key={token!} ask={item.ask} session={item.session} now={now} onSelect={onSelect} onPreview={onPreview} onAct={() => (acted.current = true)} compact />
+          {inOlder && <div className="ask-note ask-card-older">Asked a while ago, or by a session that is suspended: it may be settled already.</div>}
+          {!inOlder && older.length > 0 && (
+            <button className="link-button ask-card-older" onClick={() => browse(true)} title="Asked over a week ago, or by a suspended session">
+              {older.length} older
+            </button>
+          )}
         </div>
       </div>
     </>

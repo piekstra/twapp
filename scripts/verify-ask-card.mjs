@@ -44,6 +44,15 @@ async function open(theme, { width = 1280, height = 820, layout = {}, aside = nu
     window.__THEME = theme;
     window.__snapshot = snapshot;
     window.__closed = [];
+    // Presses every button the moment a card appears, before any wait of
+    // this script could let its second pass.
+    window.__early = 0;
+    new MutationObserver((_, seen) => {
+      const buttons = document.querySelectorAll('.ask-card button');
+      if (buttons.length === 0) return;
+      seen.disconnect();
+      buttons.forEach((b) => { window.__early += 1; b.click(); });
+    }).observe(document, { childList: true, subtree: true });
     window.__writes = [];
     const listeners = {};
     const callbacks = {};
@@ -83,7 +92,8 @@ async function open(theme, { width = 1280, height = 820, layout = {}, aside = nu
       },
     };
   }, { theme, snapshot, screen: fixture.screen, layout, aside });
-  await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420');
+  // A dev server just started compiles the page on its first load.
+  await page.goto(process.env.TWAPP_URL || 'http://127.0.0.1:1420', { timeout: 30_000 });
   await page.locator('.xterm-rows').first().waitFor();
   return page;
 }
@@ -108,10 +118,9 @@ async function check(theme) {
   assert.match(await card.innerText(), new RegExp(`Runs in ${approval.cwd}`));
 
   // A click right away does nothing.
-  await card.getByRole('button', { name: 'Approve' }).click({ force: true });
-  await card.getByRole('button', { name: 'Later' }).click({ force: true });
+  assert.ok(await page.evaluate(() => window.__early) >= 6, 'Previous, Next, Later, More, Approve and Deny were pressed');
   assert.deepEqual(await page.evaluate(() => window.__closed), [], 'a card that has just appeared ignores clicks');
-  assert.equal(await card.count(), 1);
+  assert.equal(await card.count(), 1, 'nor is it put off');
 
   // The keyboard stays in the terminal, also after a press on the card.
   await page.locator('.xterm').first().click({ position: { x: 40, y: 500 } });
@@ -195,6 +204,27 @@ async function check(theme) {
   await page.keyboard.press('Escape');
   assert.equal(await typing(), true);
   assert.deepEqual((await page.evaluate(() => window.__writes)).filter((w) => typeof w === 'string' && /[aA]/.test(w)), [], 'nothing was typed into the session');
+
+  // Old items and those of a suspended session never pop up; the shortcut
+  // opens them when nothing else waits.
+  await page.waitForTimeout(1100);
+  await change(page, `
+    snapshot.sessions[2].asks = [{ id: 'o1', kind: 'decision', title: 'Asked weeks ago', status: 'open', options: ['Yes', 'No'], created_at: new Date(Date.now() - 30 * 86400000).toISOString() }];
+    snapshot.sessions[1].status = { ...snapshot.sessions[1].status, state: 'suspended' };
+    snapshot.sessions[1].asks = [{ id: 'o2', kind: 'decision', title: 'From a suspended session', status: 'open', options: [], created_at: new Date().toISOString() }]`);
+  await page.waitForFunction(() => !document.querySelector('.ask-card, .ask-count'));
+  await page.keyboard.press('Meta+Shift+A');
+  await card.waitFor();
+  assert.match(await card.innerText(), /1 of 2 older/);
+  await page.screenshot({ path: path.join(dir, `older-${theme}.png`) });
+  await change(page, `snapshot.sessions[0].asks = [{ id: 'n3', kind: 'decision', title: 'A current one', status: 'open', options: ['Yes'], created_at: new Date().toISOString() }]`);
+  await card.getByRole('button', { name: 'Close' }).waitFor();
+  await page.waitForTimeout(1100);
+  await card.getByRole('button', { name: 'Close' }).click();
+  await page.waitForFunction(() => document.querySelector('.ask-card')?.textContent.includes('A current one'));
+  await page.waitForTimeout(1100);
+  await card.getByRole('button', { name: '2 older' }).click();
+  await page.waitForFunction(() => document.querySelector('.ask-card')?.textContent.includes('of 2 older'));
   await page.close();
 }
 
