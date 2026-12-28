@@ -651,6 +651,26 @@ item: the session may be told twice, never not at all.
   start a new session named after it, with the follow-up as its prefilled
   prompt, or, when its own session runs, be pasted into that session as
   "Go ahead with the follow-up you recorded: ..."; either marks it picked up.
+- **The card.** `hub/AskCard.tsx` shows open decisions, live approval
+  requests and due actions of every session over the terminal, one at a time
+  (`hub/cardItems.ts` picks and orders them), with the list's own row
+  (`AskRow`, `compact`), so an answer takes the same path. An action's `after`
+  is free text; it is due when it names no condition, or a date or time that
+  has come (`isDue`). Permission dialogs reach the window apart from the asks
+  (`SessionView.dialogs`) and show on the card alone, except in the session on
+  screen, which shows the dialog itself. Three rules keep a click or a key
+  from landing by accident:
+  - A press on the card is kept from moving the focus, apart from text fields
+    and text to select; only `⌘⇧A` focuses it. When its item goes while the
+    keyboard is in it, the focus stays on the card, and goes back to the
+    terminal only after the user's own act there.
+  - Clicks do nothing until an item has shown for `ARM_MS`. The item's
+    `updated_at` counts, so an item the agent changes starts again.
+  - Approve on a command longer than its box waits until the box was scrolled
+    to its end.
+
+  Later keeps the ids it set aside in `localStorage` (`twapp-asks-aside`), so
+  a restart of the window does not open the card on them again.
 - **Waiting programs.** An action in a session's status feeds (a release's
   gate and the command that approves it) is also listed under For you, above
   the recorded items, with the program that asks, why, and its command to copy
@@ -708,8 +728,8 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   only once the dialog has stood for `DIALOG_GRACE`, and withdraws the request
   after two looks in a row that find no prompt. With several dialogs in one
   session, a request can outlive its own; an answer to it then does nothing.
-  Such a request (`dialog`) is not listed in the window, where the session
-  shows the dialog itself. It also ends when the harness that asked is gone.
+  Such a request (`dialog`) is not listed under For you, since the session
+  shows the dialog itself; the card shows it over other sessions. It also ends when the harness that asked is gone.
   The tools covered are `DIALOG_TOOLS`: Bash, the web tools, and those that
   start, message or stop agents, run skills or set schedules, each shown with
   its whole input. Left out are the file tools, whose input is the file's
@@ -744,6 +764,26 @@ in `config.yaml` sets at least one route.
   `twapp status` print and the panel shows as a `+N` badge while the route
   is failing or stopped, and the first
   pass to see it logs it to `slack.log`. Put the narrower route first.
+- **Away or at the Mac.** A route with `when: away` (`SlackWhen`; set for the
+  section or a route) posts only while the user is away. Each pass reads the
+  signals once (`Host::signals`) and `cli/presence.rs` judges them for each
+  route's `away_after`: a locked screen, a sleeping display, a Remote Control
+  message newer than the last input, or input older than the limit. Anything
+  unknown is away. `gui/presence.rs` reads them from CoreGraphics, none of
+  which needs a permission: `CGEventSourceSecondsSinceLastEventType` on the
+  hardware state, `CGSessionCopyCurrentDictionary` (the screen lock, and
+  whether another user has the screen) and `CGDisplayIsAsleep`. Claude Code
+  has no field for where a message was written, but its transcript marks what
+  Remote Control queued with `queueSkipSlashCommands`, which nothing typed in
+  the terminal carries (`status/claude.rs`, `by_remote_control`). A message
+  taken up in the middle of a turn has no mark, and then the idle limit
+  decides. Should Claude Code drop the mark, only that sign is lost.
+
+  An item kept back is not recorded: `post_new` passes over it, and the first
+  pass that finds the user away posts it as new. `RouteShown.held` and
+  `posted` tell the window which items were kept back and which have a card.
+  Items already posted are followed as ever. `slack.log` records each change
+  between away and at the Mac, with its sign.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,

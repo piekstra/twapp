@@ -4218,6 +4218,158 @@ html:not(.dark) .menu-item.danger {
   color: var(--text-3);
 }
 
+/* What waits on the user, over the open session: under the status pill, in
+   the corner where agent interfaces rarely draw, and clear of the prompt. */
+.ask-card,
+.ask-count {
+  position: absolute;
+  top: 44px;
+  right: 14px;
+  z-index: 3;
+  font-family: var(--font-ui);
+  background: var(--surface-raised);
+  border: 1px solid color-mix(in srgb, var(--state-your-turn) 55%, var(--line-strong));
+}
+
+.ask-card {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100% - 28px));
+  max-height: min(560px, calc(100% - 58px));
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+.ask-card:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ask-count {
+  padding: 4px 11px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-1);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask-count:hover {
+  background: var(--surface-2);
+}
+
+.ask-card-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.ask-card-from {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ask-card-from .link-button {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-card-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+}
+
+.ask-card-steps {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-card-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+}
+
+.ask-card-body .ask-actions {
+  transition: opacity 0.15s;
+}
+
+/* It has just appeared: a click does nothing yet. */
+.ask-card-body.arming .ask-actions {
+  opacity: 0.45;
+}
+
+.ask-card-kind {
+  margin-bottom: 4px;
+  font: 600 10.5px var(--font-ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.ask-card .ask-row {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ask-card .ask-title {
+  font-size: 13px;
+}
+
+.ask-card .ask-option {
+  flex: 1 1 100%;
+}
+
+.ask-context-fold {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: 12px/1.45 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ask-context-fold > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-context-more {
+  flex: none;
+  color: var(--accent-text);
+}
+
+.ask-command code.boxed {
+  max-height: 168px;
+  overflow-y: auto;
+}
+
 /* --- Main effort and yaks -------------------------------------------------- */
 
 .summary-effort {

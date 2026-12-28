@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState } from "react";
+import { AskRow, KIND_NAMES } from "./AskList";
+import { ARM_MS, cardIndex, cardItems, loadAside, saveAside } from "./cardItems";
+import type { SessionView } from "./api";
+
+/** Asks the card to open and take the keyboard. */
+export const OPEN_ASKS_EVENT = "twapp:open-asks";
+
+/** Whether `token` has been on screen for `ARM_MS`. */
+function useArmed(token: string | null): boolean {
+  const [armed, setArmed] = useState<string | null>(null);
+  useEffect(() => {
+    setArmed(null);
+    if (token === null) return;
+    const timer = setTimeout(() => setArmed(token), ARM_MS);
+    return () => clearTimeout(timer);
+  }, [token]);
+  return token !== null && armed === token;
+}
+
+/**
+ * What waits on the user, over whichever session is open: one item at a time,
+ * with a way through the others. It appears when something new waits, and
+ * Later folds it to a count. It takes the keyboard only from `⌘⇧A` or a click
+ * into its text field.
+ */
+export default function AskCard({ sessions, viewing, now, onSelect, onPreview, onLeave }: {
+  sessions: SessionView[];
+  /** The session whose agent is on screen. */
+  viewing: string | null;
+  now: number;
+  onSelect: (key: string) => void;
+  onPreview: (path: string, session: string) => void;
+  /** Give the keyboard back to the terminal. */
+  onLeave: () => void;
+}) {
+  const [aside, setAside] = useState(loadAside);
+  const [opened, setOpened] = useState(false);
+  const [at, setAt] = useState<{ id: string | null; index: number }>({ id: null, index: 0 });
+  const ref = useRef<HTMLDivElement>(null);
+  const items = cardItems(sessions, aside, viewing, now);
+  const fresh = items.filter((i) => !aside.has(i.id));
+  const shown = items.length > 0 && (opened || fresh.length > 0);
+  const index = cardIndex(items, at.id, at.index);
+  const item = shown ? items[index] : undefined;
+  const token = item ? `${item.id} ${item.version}` : null;
+  const cardArmed = useArmed(shown ? "card" : null);
+  const itemArmed = useArmed(token);
+
+  // Keeps its place when the list changes under it; opens on what is new.
+  useEffect(() => {
+    setAt((a) => (item ? (a.id === item.id && a.index === index ? a : { id: item.id, index }) : a.id === null && a.index === 0 ? a : { id: null, index: 0 }));
+  }, [item?.id, index]);
+
+  // The keyboard was in the card when its item changed or the card went: the
+  // focused element went with it. It stays on the card while there is one,
+  // and goes back to the terminal only after the user's own act here, so a
+  // half-typed answer to an item answered elsewhere is not typed there.
+  const focused = useRef(false);
+  const acted = useRef(false);
+  useEffect(() => {
+    if (!focused.current) return;
+    if (token) {
+      if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
+    } else {
+      focused.current = false;
+      if (acted.current) onLeave();
+    }
+    acted.current = false;
+  }, [token]);
+
+  const [wanted, setWanted] = useState(0);
+  useEffect(() => {
+    const open = () => {
+      setOpened(true);
+      setWanted((n) => n + 1);
+    };
+    window.addEventListener(OPEN_ASKS_EVENT, open);
+    return () => window.removeEventListener(OPEN_ASKS_EVENT, open);
+  }, []);
+  useEffect(() => {
+    if (wanted) ref.current?.focus();
+  }, [wanted]);
+
+  // Said once when something new waits; never by moving the focus.
+  const [said, setSaid] = useState("");
+  const known = useRef<Set<string>>(new Set());
+  const ids = fresh.map((i) => i.id).join("\n");
+  useEffect(() => {
+    const news = fresh.filter((i) => !known.current.has(i.id));
+    known.current = new Set(fresh.map((i) => i.id));
+    if (news.length > 0) setSaid(news.length === 1 ? `${news[0].session.name} asks: ${news[0].ask.title}` : `${news.length} items wait for you`);
+  }, [ids]);
+  useEffect(() => {
+    if (!said) return;
+    const timer = setTimeout(() => setSaid(""), 5000);
+    return () => clearTimeout(timer);
+  }, [said]);
+
+  const later = () => {
+    const all = new Set(items.map((i) => i.id));
+    setAside(all);
+    saveAside(all);
+    setOpened(false);
+    acted.current = true;
+  };
+  const move = (by: number) => {
+    const next = (index + by + items.length) % items.length;
+    setAt({ id: items[next].id, index: next });
+  };
+
+  const status = <span className="sr-only" role="status">{said}</span>;
+  if (items.length === 0) return status;
+  if (!item) {
+    return (
+      <>
+        {status}
+        <button className="ask-count" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpened(true)} title="Show what waits on you (⌘⇧A)">
+          {items.length} waiting on you
+        </button>
+      </>
+    );
+  }
+  return (
+    <>
+      {status}
+      <div
+        ref={ref}
+        className="ask-card"
+        role="region"
+        aria-label="Waiting on you"
+        tabIndex={-1}
+        onFocus={() => (focused.current = true)}
+        onBlur={(e) => {
+          // Null when the focused element was removed: the effect above decides.
+          if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) focused.current = false;
+        }}
+        onMouseDown={(e) => {
+          // A press on the card leaves the keyboard in the terminal, except
+          // in a text field and on text, which may be selected to copy.
+          if (!(e.target as HTMLElement).closest("input, code, .ask-context, .ask-title")) e.preventDefault();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            focused.current = false;
+            onLeave();
+          } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !(e.target instanceof HTMLInputElement)) {
+            e.preventDefault();
+            move(e.key === "ArrowLeft" ? -1 : 1);
+          }
+        }}
+      >
+        <div
+          className="ask-card-head"
+          onClickCapture={(e) => {
+            if (!cardArmed) e.stopPropagation();
+          }}
+        >
+          <span className="ask-card-from">
+            <span className="ask-card-dot" style={{ background: item.session.color }} />
+            <button className="link-button" onClick={() => onSelect(item.session.key)} title="Go to the session">{item.session.name}</button>
+          </span>
+          {items.length > 1 && (
+            <span className="ask-card-steps">
+              <button className="icon-button" onClick={() => move(-1)} aria-label="Previous">‹</button>
+              <span>{index + 1} of {items.length}</span>
+              <button className="icon-button" onClick={() => move(1)} aria-label="Next">›</button>
+            </span>
+          )}
+          <button className="button ghost small" onClick={later} title="Fold this to a count; it opens again when something new waits">Later</button>
+        </div>
+        <div
+          className={`ask-card-body${itemArmed ? "" : " arming"}`}
+          onClickCapture={(e) => {
+            if (itemArmed) acted.current = true;
+            else {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+        >
+          <div className="ask-card-kind">{item.ask.dialog ? "Permission" : KIND_NAMES[item.ask.kind]}</div>
+          <AskRow key={token!} ask={item.ask} session={item.session} now={now} onSelect={onSelect} onPreview={onPreview} onAct={() => (acted.current = true)} compact />
+        </div>
+      </div>
+    </>
+  );
+}

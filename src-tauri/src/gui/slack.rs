@@ -48,6 +48,10 @@ impl Host for Window<'_> {
         self.0.send_blocker_update(session, text, true);
     }
 
+    fn signals(&self) -> crate::cli::presence::Signals {
+        crate::cli::presence::Signals { remote_prompt: self.0.last_remote_prompt(), ..super::presence::signals() }
+    }
+
     fn changed(&self) {
         self.0.emit_changed();
     }

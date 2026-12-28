@@ -57,7 +57,8 @@ use std::time::{Duration, Instant};
 
 use super::approvals;
 use super::asks::{self, Ask, AskKind, AskStatus, LaterReply};
-use super::config::SlackRoute;
+use super::config::{SlackRoute, SlackWhen};
+use super::presence::{Away, Signals};
 
 pub mod clicks;
 
@@ -1443,18 +1444,26 @@ pub struct RouteShown {
     /// Other routes the session matches too; the first in config.yaml wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The session's open items posted there, by id, with their cards' links.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub posted: BTreeMap<String, Option<String>>,
+    /// Its open items not posted while the user is at the Mac.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
 }
 
 impl RouteShown {
     pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>, also: Vec<String>) -> Self {
         match route {
-            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new() },
+            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new() },
             Some(route) => Self {
                 route: Some(route.name.clone()),
                 label: Some(route.label()),
                 state: state.map_or("ok", RouteState::condition).to_string(),
                 error: state.and_then(|s| s.error.as_ref()).map(|e| e.message.clone()),
                 also,
+                posted: BTreeMap::new(),
+                held: Vec::new(),
             },
         }
     }
@@ -1475,6 +1484,8 @@ pub trait Host {
     fn owes(&self, session: &str) -> bool;
     /// Paste the message into the session and submit it.
     fn send(&self, session: &str, text: &str);
+    /// Where the user is, as far as the window can tell.
+    fn signals(&self) -> Signals;
     /// Asks changed: show them again.
     fn changed(&self);
     /// Each session's route, as the panel and `twapp status` show it.
@@ -1508,6 +1519,11 @@ pub struct Engine<S: Slack> {
     late_due: BTreeSet<(String, String)>,
     /// Cards this pass may still post or edit for open decisions.
     cards_left: u32,
+    /// Why the user is away, for each route that posts only then; none while
+    /// they are at the Mac. As of the last pass.
+    away: HashMap<String, Option<Away>>,
+    /// Each session's open items this pass did not post for that.
+    held: HashMap<String, Vec<String>>,
     /// Whether this pass left work for the next, which should come soon.
     pub behind: bool,
     /// What the threads taking clicks did with the cards (`clicks`).
@@ -1523,7 +1539,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1539,6 +1555,7 @@ impl<S: Slack> Engine<S> {
         self.uploaded = false;
         self.cards_left = CARDS_PER_PASS;
         self.behind = false;
+        self.look_for_user(host, now);
         for name in take_resume(&self.state_path) {
             if let Some(entry) = state.routes.get_mut(&name) {
                 entry.error = None;
@@ -1631,11 +1648,41 @@ impl<S: Slack> Engine<S> {
                 .into_iter()
                 .map(|(session, route)| {
                     let also = also.get(&session).cloned().unwrap_or_default();
-                    let shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
+                    let mut shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
+                    shown.posted = state.posts.iter().filter(|p| p.session == session && !p.closed).map(|p| (p.ask.clone(), p.permalink.clone())).collect();
+                    shown.held = self.held.remove(&session).unwrap_or_default();
                     (session, shown)
                 })
                 .collect(),
         );
+    }
+
+    /// Find out, for each route that posts only while the user is away,
+    /// whether they are.
+    fn look_for_user(&mut self, host: &dyn Host, now: chrono::DateTime<chrono::Utc>) {
+        self.held.clear();
+        let waiting: Vec<(String, Duration)> =
+            self.routes.iter().filter(|r| r.when == SlackWhen::Away).map(|r| (r.name.clone(), Duration::from_secs(r.away_after * 60))).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let signals = host.signals();
+        for (route, after) in waiting {
+            let away = signals.away(now, after);
+            let before = self.away.insert(route.clone(), away);
+            if before != Some(away) {
+                let what = match away {
+                    Some(away) => format!("you are away ({}), so asks are posted", away.why()),
+                    None => "you are at the Mac, so asks stay in the window".to_string(),
+                };
+                log_line(&self.state_path, &format!("route {}: {}", route, what));
+            }
+        }
+    }
+
+    /// Whether the route keeps its asks in the window: the user is there.
+    fn holds(&self, route: &SlackRoute) -> bool {
+        route.when == SlackWhen::Away && self.away.get(&route.name) == Some(&None)
     }
 
     /// Whether the route's calls wait: stopped, or after a failure.
@@ -1943,6 +1990,10 @@ impl<S: Slack> Engine<S> {
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
                 && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
                 && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
+            if new && self.holds(route) {
+                self.held.entry(session.to_string()).or_default().push(ask.id.clone());
+                continue;
+            }
             if !new || self.waits(state, &route.name, calls) || !self.may_send(ask.kind) {
                 continue;
             }
@@ -3200,6 +3251,13 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
     }
 }
 
+/// When a route posts, unless that is at once.
+fn when_words(route: &SlackRoute) -> Option<String> {
+    (route.when == SlackWhen::Away).then(|| {
+        format!("asks are posted only while you are away from the Mac ({} minutes idle, screen locked or asleep, or writing through Remote Control); until then the window shows them", route.away_after)
+    })
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -3239,6 +3297,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     let condition = entry.map_or("ok", RouteState::condition);
                     println!("Slack: {}{}", route.label(), if condition == "ok" { String::new() } else { format!(" ({})", condition) });
                     println!("  route {}: slck profile {}, channel {}, answers from {} only, permission dialogs {}", route.name, route.profile, route.channel, route.owner, on_off(route.permission_dialogs));
+                    if let Some(when) = when_words(&route) {
+                        println!("  {}", when);
+                    }
                     if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
                         println!("  {}", error.message);
                     }
@@ -3286,6 +3347,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
                 println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons);
+                if let Some(when) = when_words(route) {
+                    println!("  {}", when);
+                }
                 if let Some(error) = &entry.error {
                     println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {

@@ -30,6 +30,7 @@ import SlackNote, { stoppedRoutes } from "./SlackNote";
 import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
+import AskCard, { OPEN_ASKS_EVENT } from "./AskCard";
 import { loadRunsOpen, saveRunsOpen } from "./runsOpen";
 import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
@@ -633,6 +634,7 @@ export default function Hub() {
         : []),
       ...(previous ? [{ id: "back", label: `Back to ${previous.name}`, hint: "⌘[", run: () => goBack() }] : []),
       { id: "next", label: "Next session that needs you", hint: "⌘J", run: () => nextAttention() },
+      ...(current ? [{ id: "asks", label: "What waits on you", hint: "⌘⇧A", run: () => openAsks() }] : []),
       { id: "sidebar", label: layout.sidebarThin ? "Expand the sidebar" : "Collapse the sidebar to a thin bar", hint: "⌘\\", run: () => toggleSidebar() },
       ...(layout.mode === "split"
         ? [{ id: "rail", label: layout.railThin ? "Expand the session list" : "Collapse the session list", hint: "⌘⇧\\", run: () => toggleRail() }]
@@ -655,6 +657,15 @@ export default function Hub() {
     ],
     [previous, goBack, current, sessions, selected, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
   );
+
+  /** Open the card with what waits on the user, over the session. */
+  const openAsks = useCallback(() => {
+    if (!current) return;
+    setShowLibrary(false);
+    setOverview(false);
+    // Once the session shows: a hidden card cannot take the keyboard.
+    setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_ASKS_EVENT)), 0);
+  }, [current]);
 
   // --- Keyboard --------------------------------------------------------------
   const zoomRef = useRef(parseFloat(localStorage.getItem("twapp-zoom") || "1"));
@@ -716,6 +727,11 @@ export default function Hub() {
       if (key === "k") {
         e.preventDefault();
         setPaletteOpen(true);
+        return;
+      }
+      if (key.toLowerCase() === "a" && e.shiftKey && current) {
+        e.preventDefault();
+        openAsks();
         return;
       }
       if (key === "j") {
@@ -786,7 +802,7 @@ export default function Hub() {
     };
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
+  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork, openAsks]);
 
   // --- Render ----------------------------------------------------------------
   const releaseNotesComponents = markdownComponents((path) => previewRef.current?.open(path, null));
@@ -1167,6 +1183,16 @@ export default function Hub() {
                 onLeave={() => manager.focus()}
                 sectionOpen={runsOpen}
                 sidebarShown={!layout.sidebarThin}
+              />
+            )}
+            {current && (
+              <AskCard
+                sessions={sessions}
+                viewing={showingTerminal && activeTab === "main" ? current.key : null}
+                now={now}
+                onSelect={selectSession}
+                onPreview={(path, key) => previewRef.current?.open(path, key)}
+                onLeave={() => manager.focus()}
               />
             )}
             {/* ptyd types the harness command into a login shell, so the

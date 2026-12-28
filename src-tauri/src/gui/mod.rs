@@ -12,6 +12,7 @@ pub mod import;
 pub mod last_active;
 pub mod notes;
 mod owed;
+pub mod presence;
 pub mod pull_view;
 pub mod pulls;
 pub mod remote_control;

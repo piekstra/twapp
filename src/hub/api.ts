@@ -172,6 +172,22 @@ export interface SlackRoute {
   error: string | null;
   /** Other routes the session matches too; the first in config.yaml wins. */
   also?: string[];
+  /** Open items posted there, by id, with a link to each card when there is one. */
+  posted?: Record<string, string | null>;
+  /** Open items kept out of Slack while the user is at the Mac (`when: away`). */
+  held?: string[];
+}
+
+/** Where an item was asked besides this window; null while that is not known
+ * and for what is never asked elsewhere. */
+export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text: string; link?: string } | null {
+  if (ask.kind !== "decision" && ask.kind !== "approval") return null;
+  if (!slack?.route) return { text: "Asked only in this window" };
+  const label = slack.label ?? slack.route;
+  const link = slack.posted?.[ask.id];
+  if (link !== undefined) return { text: `Also in Slack: ${label}`, link: link ?? undefined };
+  if (slack.held?.includes(ask.id)) return { text: `Asked only here for now; goes to Slack (${label}) when you are away` };
+  return null;
 }
 
 /** Messages a Codex session should have by now and does not. */
@@ -274,6 +290,8 @@ export interface SessionView {
   blockers?: Blocker[];
   /** Open decisions, actions and follow-ups the agent recorded for the user. */
   asks?: Ask[];
+  /** Permission dialogs that wait in the session and can be answered elsewhere too. */
+  dialogs?: Ask[];
   yaks?: YakLog;
   pulls?: Pull[];
   ticket_history?: TicketHistoryEntry[];
@@ -318,6 +336,8 @@ export interface Ask {
   status: "open" | "done" | "dropped";
   created_at: string;
   updated_at?: string | null;
+  /** For an approval: a permission dialog the session shows itself. */
+  dialog?: boolean;
 }
 
 export interface Blocker {
