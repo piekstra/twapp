@@ -187,6 +187,8 @@ pub struct SessionView {
     pub blockers: Vec<super::blockers::BlockerView>,
     /// Open decisions, actions and follow-ups the agent recorded for the user.
     pub asks: Vec<crate::cli::asks::Ask>,
+    /// Permission dialogs that wait in the session and are asked elsewhere too.
+    pub dialogs: Vec<crate::cli::asks::Ask>,
     /// Tangents the session took, and its main effort, as summaries saw them.
     pub yaks: crate::cli::yaks::YakLog,
     /// Pull requests found in the session's transcript, worked-on ones first.
@@ -683,6 +685,7 @@ impl HubSession {
             },
             blockers: super::blockers::open_blockers(Path::new(&self.key)),
             asks: crate::cli::asks::open_asks(Path::new(&self.key)),
+            dialogs: crate::cli::asks::open_dialogs(Path::new(&self.key)),
             yaks: crate::cli::yaks::load(Path::new(&self.key)),
             pulls: crate::cli::pulls::brief(Path::new(&self.key)),
             pull_marker: crate::cli::pulls::marker_of(Path::new(&self.key)),
@@ -916,6 +919,10 @@ pub struct Hub {
     /// Signalled when a finished quick task's copy is made.
     copied: parking_lot::Condvar,
     focused: std::sync::atomic::AtomicBool,
+    /// When the user last wrote to any session through Remote Control. Kept
+    /// here since a long turn pushes the message out of the part of the
+    /// transcript the status is read from.
+    remote_prompt: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     /// What the dock icon's progress bar shows now.
     dock: Mutex<Option<DockProgress>>,
     /// The feed runs whose end this window has kept for the journal.
@@ -956,6 +963,7 @@ impl Hub {
             persist_lock: Mutex::new(()),
             copied: parking_lot::Condvar::new(),
             focused: std::sync::atomic::AtomicBool::new(true),
+            remote_prompt: Mutex::new(None),
             dock: Mutex::new(None),
             recorded: Mutex::new(Default::default()),
             summarizer,
@@ -1018,6 +1026,10 @@ impl Hub {
             Err(e) => log::warn!("twapp skill: {}", e),
         });
         hub
+    }
+
+    pub fn last_remote_prompt(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        *self.remote_prompt.lock()
     }
 
     pub fn set_focused(&self, focused: bool) {
@@ -2760,6 +2772,10 @@ impl Hub {
             };
             let mut tracker = w.tracker.lock();
             let mut status = tracker.poll(&probe, &ctx);
+            if let Some(sent) = tracker.remote_prompt_at() {
+                let mut last = self.remote_prompt.lock();
+                *last = (*last).max(Some(sent));
+            }
             if w.restored && matches!(status.state, State::YourTurn | State::Errored) {
                 if let Some(since) = status
                     .transcript_path

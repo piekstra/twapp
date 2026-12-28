@@ -19,6 +19,7 @@ pub mod migration;
 pub mod notes;
 pub mod owed;
 pub mod permissions;
+pub mod presence;
 mod progress;
 pub mod pulls;
 pub mod quick;

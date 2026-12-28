@@ -1,0 +1,6 @@
+{"type":"user","timestamp":"2026-12-28T10:00:00.000Z","origin":{"kind":"human"},"promptSource":"queued","queueSkipSlashCommands":true,"sentAtMs":1798452000000,"message":{"role":"user","content":"start on the parser"}}
+{"type":"assistant","timestamp":"2026-12-28T10:00:20.000Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}}
+{"type":"user","timestamp":"2026-12-28T10:05:00.000Z","origin":{"kind":"human"},"promptSource":"queued","queueSkipSlashCommands":true,"sentAtMs":1798452300000,"message":{"role":"user","content":[{"type":"text","text":"and the importer"}]}}
+{"type":"user","timestamp":"2026-12-28T10:10:00.000Z","origin":{"kind":"task-notification"},"promptSource":"system","queueSkipSlashCommands":true,"message":{"role":"user","content":"<task-notification>done</task-notification>"}}
+{"type":"user","timestamp":"2026-12-28T10:20:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"role":"user","content":"now the tests"}}
+{"type":"user","timestamp":"2026-12-28T10:21:00.000Z","origin":{"kind":"human"},"promptSource":"queued","message":{"role":"user","content":"typed while it worked"}}

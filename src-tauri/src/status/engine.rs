@@ -431,6 +431,12 @@ pub struct StatusTracker {
 const THREAD_TITLE_REFRESH_SECS: u64 = 30;
 
 impl StatusTracker {
+    /// When the user last wrote to the session through Remote Control, as far
+    /// as the end of its transcript tells.
+    pub fn remote_prompt_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.transcript.as_ref().and_then(|(_, _, tail)| tail.remote_prompt_at)
+    }
+
     /// Move the start of the current state back to `since`, for a state that
     /// began before this tracker was watching.
     pub fn backdate(&mut self, since: &str) {

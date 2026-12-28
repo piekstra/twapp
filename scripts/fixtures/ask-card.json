@@ -1,0 +1,148 @@
+{
+  "screen": {
+    "prompt": "now add the failing case for an empty feed",
+    "promptUp": 3,
+    "lines": [
+      "{1m⏺{0m I read the importer and the parser. The importer asks for every entry and prints one",
+      "  line for each it left out, so an entry that goes missing without a line is a parser bug.",
+      "",
+      "{1m⏺ Search{0m(pattern: \"BadDate\", path: \"src\")",
+      "  ⎿  Found 4 files",
+      "",
+      "{1m⏺ Read{0m(src/feed/date.rs)",
+      "  ⎿  Read 96 lines",
+      "",
+      "{1m⏺{0m BadDate is raised in one place and carries no reason. The three feeds that lose entries",
+      "  all come from the same old exporter, which writes its dates without a zone at the end.",
+      "",
+      "  I will read a date without a zone as UTC, which is what the exporter meant, and keep the",
+      "  text of any date that still does not parse, so the skip report can say what was wrong.",
+      "",
+      "{1m⏺{0m The parser drops an entry whose date has no zone. Three of the 41 fixtures have one:",
+      "",
+      "    fixtures/feeds/harbor.xml      2 entries",
+      "    fixtures/feeds/lagoon.xml      1 entry",
+      "    fixtures/feeds/no-zone.xml     5 entries",
+      "",
+      "{1m⏺ Update{0m(src/feed/date.rs)",
+      "  ⎿  Updated src/feed/date.rs with 9 additions and 2 removals",
+      "       41      let at = DateTime::parse_from_rfc2822(text)",
+      "       42 {32m+        .or_else(|_| NaiveDateTime::parse_from_str(text, \"%a, %d %b %Y %T\")",
+      "       43 +            .map(|naive| naive.and_utc().fixed_offset())){0m",
+      "       44 {31m-        .map_err(|_| Skip::BadDate)?;{0m",
+      "       45 {32m+        .map_err(|e| Skip::BadDate(e.to_string()))?;{0m",
+      "",
+      "{1m⏺ Bash{0m(cargo test feed::)",
+      "  ⎿  running 41 tests",
+      "     .........................................",
+      "     test result: ok. 41 passed; 0 failed; 0 ignored; finished in 0.38s",
+      "",
+      "{1m⏺{0m All 41 pass. An entry without a zone is read as UTC, and a date that still does not",
+      "  parse now says why in the skip report instead of only that it was skipped.",
+      "",
+      "  The change is on the branch fix/feed-dates. I left the report's format alone, since",
+      "  the importer reads it.",
+      "",
+      "{2m✻ Worked for 2m 14s{0m",
+      "",
+      "{2mRULE{0m",
+      "❯ now add the failing case for an empty feed",
+      "{2mRULE{0m",
+      "  {2m⏵⏵ auto mode on (shift+tab to cycle){0m",
+      ""
+    ]
+  },
+  "sessions": [
+    {
+      "key": "/work/feed-reader",
+      "name": "Feed reader dates",
+      "color": "#e0e8ff",
+      "state": "your_turn",
+      "runs": [
+        {
+          "id": "r1",
+          "kind": "bash",
+          "command": "gh pr checks 41 --watch",
+          "description": "Watch the checks of PR 41",
+          "state": "running",
+          "background": true
+        }
+      ],
+      "asks": []
+    },
+    {
+      "key": "/work/tool-release",
+      "name": "Release the command-line tool",
+      "color": "#ffe8cc",
+      "state": "working",
+      "slack": {
+        "route": "dev",
+        "label": "Studio #decisions",
+        "state": "ok",
+        "error": null,
+        "held": [
+          "b7c1"
+        ]
+      },
+      "asks": [
+        {
+          "id": "b7c1",
+          "kind": "approval",
+          "minutes": 1,
+          "title": "Publish v0.2.0 of the command-line tool",
+          "context": "Publishes the release for everyone. A published tag cannot be taken back once someone has installed it.",
+          "command": "git push origin v0.2.0 && gh release create v0.2.0 --repo example/tool --generate-notes",
+          "cwd": "/work/tool-release/tool"
+        },
+        {
+          "id": "b7c2",
+          "kind": "action",
+          "minutes": 9,
+          "title": "Check the release page",
+          "after": "after the release is out"
+        }
+      ]
+    },
+    {
+      "key": "/work/clock-face",
+      "name": "Clock face redesign",
+      "color": "#e0ffe0",
+      "state": "your_turn",
+      "slack": {
+        "route": "studio",
+        "label": "Studio #decisions",
+        "state": "ok",
+        "error": null,
+        "posted": {
+          "d1": "https://example.slack.com/archives/C0TEST0001/p1790000000123456"
+        }
+      },
+      "asks": [
+        {
+          "id": "d1",
+          "kind": "decision",
+          "minutes": 6,
+          "title": "Which numerals should the clock face use?",
+          "context": "Both are drawn and fit the 64 by 64 grid.\nTall numerals read better from across the room. Wide ones leave space for the weather line.",
+          "options": [
+            "Tall numerals",
+            "Wide numerals",
+            "Tall by day, wide at night"
+          ]
+        },
+        {
+          "id": "a1",
+          "kind": "action",
+          "minutes": 20,
+          "title": "Answer the Keychain dialog for the display's login"
+        },
+        {
+          "id": "f1",
+          "kind": "followup",
+          "minutes": 30,
+          "title": "Draw the numerals for the small display"
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isImageFile } from "../utils/file";
 import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SHELL_EVENT, askWhere, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -20,6 +20,9 @@ const GROUPS: { kind: AskKind; label: string; hint: string }[] = [
   { kind: "action", label: "Actions", hint: "Things only you can do" },
   { kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
 ];
+
+/** What one item of each kind is called. */
+export const KIND_NAMES: Record<AskKind, string> = { decision: "Decision", approval: "Approval", action: "Action", followup: "Follow-up" };
 
 function focusTerminal(onSelect: ((key: string) => void) | undefined, key: string) {
   onSelect?.(key);
@@ -64,11 +67,24 @@ function AttachedFile({ path, session, onPreview }: { path: string; session: str
 }
 
 /** A command for the user, to copy or, with `shell`, to open typed into a
- * shell tab of the session. The window never runs it. */
-function CommandLine({ command, label, session, shell }: { command: string; label: string; session: SessionView; shell: boolean }) {
+ * shell tab of the session. The window never runs it. With `onRead` a long
+ * one scrolls in a box, and `onRead` is called once its end has been shown. */
+function CommandLine({ command, label, session, shell, onRead }: { command: string; label: string; session: SessionView; shell: boolean; onRead?: () => void }) {
+  const box = useRef<HTMLElement>(null);
+  const look = () => {
+    const e = box.current;
+    if (e && e.clientHeight > 0 && e.scrollTop + e.clientHeight >= e.scrollHeight - 2) onRead?.();
+  };
+  useLayoutEffect(() => {
+    if (!onRead || !box.current) return;
+    // Again when its size changes: the window narrows, or the card shows.
+    const sizes = new ResizeObserver(look);
+    sizes.observe(box.current);
+    return () => sizes.disconnect();
+  }, [command]);
   return (
     <div className="ask-command">
-      <code>{command}</code>
+      <code ref={box} className={onRead ? "boxed" : undefined} onScroll={onRead && look} tabIndex={onRead ? 0 : undefined}>{command}</code>
       <CopyButton text={command} label={label} />
       {shell && session.tabs.length > 0 && (
         <button
@@ -85,12 +101,27 @@ function CommandLine({ command, label, session, shell }: { command: string; labe
   );
 }
 
-function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { now: number; showSession?: boolean; onSelect?: (key: string) => void; onPreview?: Preview }) {
+/** One item with the ways to answer it. */
+export function AskRow({ ask, session, now, showSession, onSelect, onPreview, onAct, compact = false }: Item & {
+  now: number;
+  showSession?: boolean;
+  onSelect?: (key: string) => void;
+  onPreview?: Preview;
+  /** Called as the user answers. */
+  onAct?: () => void;
+  /** On the card over a session: the context folded, a long command in a box
+   * that must be read to its end before it can be approved. */
+  compact?: boolean;
+}) {
+  const [unfolded, setUnfolded] = useState(false);
+  const [read, setRead] = useState(!compact || !ask.command);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
   const running = session.tabs.some((t) => t.tab === "main" && t.alive);
+  const where = askWhere(ask, session.slack);
   const run = async (fn: () => Promise<unknown>) => {
+    onAct?.();
     setBusy(true);
     setError(null);
     try {
@@ -113,7 +144,14 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
         <span className="ask-title"><Linkify text={ask.title} /></span>
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
       </div>
-      {ask.context && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {ask.context && !compact && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {ask.context && compact && (
+        <div className={`ask-context-fold${unfolded ? " open" : ""}`}>
+          <div className="ask-context"><Linkify text={ask.context} /></div>
+          {/* One button for both, so the keyboard stays on it. */}
+          <button className="link-button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>{unfolded ? "Less" : "More"}</button>
+        </div>
+      )}
       {(ask.attachments?.length ?? 0) > 0 && (
         <div className="ask-files">
           {ask.attachments!.map((path) => <AttachedFile key={path} path={path} session={session.key} onPreview={onPreview} />)}
@@ -128,17 +166,18 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
           )}
         </div>
       )}
-      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} />}
+      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} onRead={compact && ask.kind === "approval" ? () => setRead(true) : undefined} />}
       {ask.kind === "approval" && ask.cwd && (
         <div className="ask-meta">
           <span className="ask-after">Runs in {ask.cwd}{ask.expires_at ? `, asked until ${new Date(ask.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</span>
         </div>
       )}
+      {ask.kind === "approval" && !read && <div className="ask-note">Scroll to the end of the command to approve it.</div>}
       {error && <div className="blocker-error">{error}</div>}
       <div className="ask-actions">
         {ask.kind === "approval" && (
           <>
-            <button className="button primary small" disabled={busy} onClick={() => close("done", null, false)} title="The session runs exactly this command, once">Approve</button>
+            <button className="button primary small" disabled={busy || !read} onClick={() => close("done", null, false)} title={read ? "The session runs exactly this command, once" : "Scroll to the end of the command first"}>Approve</button>
             <input
               className="input ask-answer"
               placeholder="What to change, if you deny it"
@@ -202,6 +241,11 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
         {ask.kind !== "approval" && <button className="button ghost small" disabled={busy} onClick={() => close("dropped", null, false)} title="No longer needed">Drop</button>}
       </div>
       {ask.kind === "decision" && !running && <div className="ask-note">The session is not running; the answer is recorded for its agent to read.</div>}
+      {where && (
+        <div className="ask-note">
+          {where.link ? <ExternalLink url={where.link} label={where.text} /> : where.text}
+        </div>
+      )}
     </div>
   );
 }
@@ -264,7 +308,7 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
               {g.label}<span className="count">{rows.length}</span>
             </button>
             {isOpen && rows.map(({ ask, session }) => (
-              <Row key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} onPreview={onPreview} />
+              <AskRow key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} onPreview={onPreview} />
             ))}
           </div>
         );

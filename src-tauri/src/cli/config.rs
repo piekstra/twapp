@@ -328,6 +328,19 @@ pub fn get_max_load() -> u64 {
     number_setting("restart", "max_load", 2 * cpus, 10_000)
 }
 
+/// When a Slack route's asks are posted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackWhen {
+    /// As soon as they are raised.
+    #[default]
+    Always,
+    /// Once the user is away from the Mac; until then only the window shows them.
+    Away,
+}
+
+const AWAY_AFTER_MINUTES: u64 = 5;
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -351,6 +364,10 @@ pub struct SlackRoute {
     /// Whether Claude Code's permission dialogs in its sessions can be
     /// answered there too; off unless the route or the section turns it on.
     pub permission_dialogs: bool,
+    /// When its asks are posted.
+    pub when: SlackWhen,
+    /// Minutes without keyboard or mouse after which the user is away.
+    pub away_after: u64,
     /// Patterns for the session's effort, repositories (`owner/repo`, or
     /// `repo` for the name alone), directory and name; `*` matches anything.
     pub efforts: Vec<String>,
@@ -432,6 +449,18 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             owner,
             default,
             permission_dialogs: entry.get("permission_dialogs").or(section.get("permission_dialogs")).and_then(|v| v.as_bool()) == Some(true),
+            // Anything but `away` posts at once: an ask nobody sees is worse
+            // than one seen twice.
+            when: match entry.get("when").or(section.get("when")).and_then(|v| v.as_str()).map(str::trim) {
+                Some("away") => SlackWhen::Away,
+                _ => SlackWhen::Always,
+            },
+            away_after: entry
+                .get("away_after")
+                .or(section.get("away_after"))
+                .and_then(|v| v.as_u64())
+                .filter(|m| (1..=24 * 60).contains(m))
+                .unwrap_or(AWAY_AFTER_MINUTES),
             efforts: patterns("efforts"),
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
@@ -902,6 +931,25 @@ mod slack_routes_tests {
         assert!(of("  permission_dialogs: true\n", ""));
         assert!(!of("  permission_dialogs: true\n", "      permission_dialogs: false\n"));
         assert!(of("", "      permission_dialogs: true\n"));
+    }
+
+    #[test]
+    fn asks_are_posted_at_once_unless_the_section_or_the_route_says_away() {
+        use super::SlackWhen::{Always, Away};
+        let of = |section: &str, route: &str| {
+            let route = parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0);
+            (route.when, route.away_after)
+        };
+        assert_eq!(of("", ""), (Always, 5));
+        assert_eq!(of("  when: away\n", ""), (Away, 5));
+        assert_eq!(of("  when: away\n  away_after: 10\n", ""), (Away, 10));
+        assert_eq!(of("  when: away\n", "      when: always\n"), (Always, 5));
+        assert_eq!(of("", "      when: away\n      away_after: 2\n"), (Away, 2));
+        for wrong in ["  when: sometimes\n", "  when: true\n"] {
+            assert_eq!(of(wrong, "").0, Always, "{}", wrong);
+        }
+        assert_eq!(of("  away_after: 0\n", "").1, 5);
+        assert_eq!(of("  away_after: soon\n", "").1, 5);
     }
 
     #[test]

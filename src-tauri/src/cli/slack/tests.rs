@@ -574,6 +574,7 @@ struct FakeHost {
     ended: Cell<bool>,
     sent: RefCell<Vec<(String, String)>>,
     shown: RefCell<HashMap<String, RouteShown>>,
+    signals: RefCell<Signals>,
 }
 
 impl Host for FakeHost {
@@ -602,6 +603,9 @@ impl Host for FakeHost {
     fn show_routes(&self, routes: HashMap<String, RouteShown>) {
         *self.shown.borrow_mut() = routes;
     }
+    fn signals(&self) -> Signals {
+        self.signals.borrow().clone()
+    }
 }
 
 struct World {
@@ -623,6 +627,7 @@ impl World {
             ended: Cell::new(false),
             sent: RefCell::default(),
             shown: RefCell::default(),
+            signals: RefCell::default(),
         };
         Self { dir, session, host }
     }
@@ -679,6 +684,8 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         owner: owner.into(),
         default: false,
         permission_dialogs: false,
+        when: SlackWhen::Always,
+        away_after: 5,
         efforts: vec!["Clock*".into()],
         repos: vec![],
         directories: vec![],
@@ -2593,4 +2600,132 @@ fn an_answered_card_deleted_in_slack_does_not_fail_its_route() {
     slack.calls.borrow_mut().clear();
     world.read_all(&mut engine);
     assert!(slack.calls.borrow().is_empty(), "not read again");
+}
+
+/// A route that posts only while the user is away, and what its session shows.
+fn away_route() -> SlackRoute {
+    SlackRoute { when: SlackWhen::Away, ..route("studio", "C0TEST0001", OWNER) }
+}
+
+fn at_the_mac(idle: u64) -> Signals {
+    Signals { idle: Some(Duration::from_secs(idle)), ..Default::default() }
+}
+
+fn posts(slack: &FakeSlack) -> usize {
+    slack.calls.borrow().iter().filter(|c| c.starts_with("post")).count()
+}
+
+#[test]
+fn an_ask_raised_at_the_mac_goes_to_slack_only_once_the_user_leaves() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    let start = chrono::Utc::now();
+    engine.tick(&world.host, earlier());
+    let shown = || world.host.shown.borrow()[&world.session].clone();
+
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, start);
+    assert_eq!(posts(&slack), 0);
+    assert_eq!((shown().held, shown().posted.len()), (vec![ask.id.clone()], 0), "the window says it was asked only there");
+
+    // The keyboard rests, but not for long enough.
+    *world.host.signals.borrow_mut() = at_the_mac(290);
+    engine.tick(&world.host, start + chrono::Duration::seconds(290));
+    assert_eq!(posts(&slack), 0);
+
+    *world.host.signals.borrow_mut() = at_the_mac(301);
+    engine.tick(&world.host, start + chrono::Duration::seconds(301));
+    assert_eq!(posts(&slack), 1);
+    assert_eq!((shown().held.len(), shown().posted.contains_key(&ask.id)), (0, true));
+
+    // Back at the Mac: the window shows it as it did, and an answer given
+    // there closes its card.
+    *world.host.signals.borrow_mut() = at_the_mac(1);
+    let second = world.add(AskKind::Decision, "Which color?", &[]);
+    engine.tick(&world.host, start + chrono::Duration::seconds(400));
+    assert_eq!(posts(&slack), 1, "a new ask stays in the window again");
+    assert_eq!((shown().held, shown().posted.contains_key(&ask.id)), (vec![second.id], true));
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Large"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, start + chrono::Duration::seconds(420));
+    let state = world.state();
+    assert!(state.posts[0].closed);
+    assert!(slack.text(&state.posts[0].ts).contains(":white_check_mark: *2.* Large"));
+    assert!(shown().posted.is_empty());
+    let log = world.log();
+    assert_eq!(log.matches("so asks stay in the window").count(), 2, "{}", log);
+    assert!(log.contains("you are away (the keyboard and mouse are idle)"), "{}", log);
+}
+
+#[test]
+fn an_ask_answered_at_the_mac_never_reaches_slack() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 0);
+}
+
+#[test]
+fn away_by_any_sign_or_none_at_all_posts_at_once() {
+    let now = chrono::Utc::now();
+    for signals in [
+        Signals { locked: true, ..at_the_mac(1) },
+        Signals { display_asleep: true, ..at_the_mac(1) },
+        Signals { remote_prompt: Some(now - chrono::Duration::seconds(10)), ..at_the_mac(40) },
+        Signals::default(),
+    ] {
+        let world = World::new();
+        let slack = FakeSlack::default();
+        let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+        engine.tick(&world.host, earlier());
+        world.add(AskKind::Decision, "Which font?", &[]);
+        *world.host.signals.borrow_mut() = signals.clone();
+        engine.tick(&world.host, now);
+        assert_eq!(posts(&slack), 1, "{:?}", signals);
+    }
+}
+
+#[test]
+fn a_route_that_always_posts_does_not_ask_where_the_user_is() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    *world.host.signals.borrow_mut() = at_the_mac(1);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 1);
+    assert!(!world.log().contains("at the Mac"));
+}
+
+#[test]
+fn an_ask_held_for_over_a_week_is_still_posted_when_the_user_leaves() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let later = chrono::Utc::now() + chrono::Duration::days(8);
+    engine.tick(&world.host, later);
+    assert_eq!(posts(&slack), 0);
+    *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
+    engine.tick(&world.host, later);
+    assert_eq!(world.state().posts.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), vec![ask.id]);
 }

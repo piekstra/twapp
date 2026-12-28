@@ -360,6 +360,12 @@ pub fn open_asks(dir: &Path) -> Vec<Ask> {
     load(dir).into_iter().filter(|a| a.live(now) && !a.dialog).collect()
 }
 
+/// The permission dialogs asked outside their session too, while they wait.
+pub fn open_dialogs(dir: &Path) -> Vec<Ask> {
+    let now = chrono::Utc::now();
+    load(dir).into_iter().filter(|a| a.live(now) && a.dialog).collect()
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Fields {
     pub context: Option<String>,
