@@ -371,6 +371,10 @@ mod tests {
         let (outcome, dialog) = watch(&roots, 7, &transcript, 0, Duration::ZERO);
         assert!(outcome.unwrap_err().contains("within 0 s"));
         assert!(!dialog);
+        // Connected under another account: a notice follows the connection.
+        std::fs::write(roots.claude_sessions.join("7.json"), r#"{"pid":7,"status":"idle","bridgeSessionId":"example"}"#).unwrap();
+        let switched = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/remote_control/on-under-another-account.jsonl");
+        assert_eq!(watch(&roots, 7, &switched, 0, Duration::ZERO), (Ok(()), false));
         assert_eq!(watch(&roots, 8, &transcript, 0, Duration::ZERO), (Err("its agent stopped".into()), false));
         let _ = std::fs::remove_dir_all(&home);
     }
