@@ -1819,6 +1819,7 @@ long conversation) holds up no other:
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
 | `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). The sessions under it that share its effort follow. Taking it out is refused while its links give it an effort. |
 | `{"join_effort": {"key": "<dir>", "name": "...", "alone": false}}` | The effort a just-started session is in, its starters' included (`effort` in the reply), naming it when there is none and a name is given (`twapp work`). `alone` leaves its links out (`--separate`). |
+| `{"restore_remote_control": {"key": "<dir>", "dry_run": false, "named": false}}` | Type `/remote-control` in a session that lost Remote Control to a login change (Remote Control after a login change, below). It carries no text to type. `remote_control` in the reply is `entered`, `ready` (a dry run), `skipped` (nothing typed) or `stopped` (typed, not entered), with why. |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
 | `"ping"` | Liveness check. |
 
@@ -1839,6 +1840,53 @@ take no messages from other sessions, so it returns once they run. A wake
 refused because the conversation is open in another terminal, or whose start
 fails, leaves a session it had to add out of the window again.
 
+
+### Remote Control after a login change
+
+Signing in to another claude.ai account ends Claude Code's Remote Control in
+every session on the machine. Nothing reconnects it, and a running session
+offers no way to turn it on but typing `/remote-control` there. `twapp
+remote-control restore` has the window type it. That opens the session to the
+signed-in account, so it happens only where the user had it on and a login
+change ended it.
+
+**How it ended** (`status/remote_control.rs`; seen in Claude Code 2.1.353 to
+2.1.358, not documented). `bridgeSessionId` in `~/.claude/sessions/<pid>.json`
+is an id while connected, null once it has been on and is off in that process,
+and missing when it was never on in it. Null follows both a login change and a
+disconnect by the user, so the transcript's last record about Remote Control
+decides:
+
+| Record | Means | Restored |
+|---|---|---|
+| `system`/`informational`, "Remote Control disconnected — signed-in claude.ai account or organization changed…", or a local command's output "Login successful. Remote Control disconnected." | A login change | Yes |
+| `system`/`local_command` output "Remote Control disconnected." | The user disconnected it from the panel `/remote-control` opens | No |
+| `system`/`local_command`, `/remote-control` | Entered since, and it did not connect | No |
+| Any other `system`/`informational` record starting "Remote Control" | Another reason, such as the organization's policy | No |
+| `system`/`bridge_status`, "/remote-control is active…" | It was on, and nothing says how it went off | No |
+
+A loss from before the agent's process started is restored only when the
+session is named with `--dir`, and never in a fork, whose conversation starts
+with a copy of the original's records.
+
+**When it types** (`gui/remote_control.rs`). The turn must have ended, by the
+window's state and by the status file read at that moment, with no dialog or
+prompt open and nothing typed. The window's record of typing starts empty each
+time it opens, so the terminal's screen decides: the window attaches to the
+terminal as a second reader, replays its output into a `vt100` screen of the
+terminal's size and reads the input box. A grey suggestion counts as empty.
+Shell mode, a menu or a screen it does not recognize counts as not free. It
+then pastes the fixed text, waits until the box shows that text alone, checks
+the session again, and presses Enter. A key the user types in the window
+meanwhile cancels the Enter (`Hub::enter_claimed`). If the box shows anything
+else it leaves the text there and says so.
+
+**What came of it** (`cli/remote_control.rs`). The command waits, 45 seconds
+unless `--timeout` says otherwise, until the status file has an id and the
+transcript a `bridge_status` record, then goes on to the next session. If a
+dialog opens (Claude Code's one-time confirmation), the run stops: it is the
+user's to answer, and the next session would open the same one. Links are
+never printed or logged.
 
 ### Terminal recovery and provider settings
 

@@ -31,6 +31,8 @@ pub struct ClaudeStatusFile {
     /// When the process started, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub started_at: Option<u64>,
+    #[serde(default, rename = "bridgeSessionId")]
+    pub remote_control: super::remote_control::Link,
 }
 
 pub fn read_status_files(dir: &Path) -> Vec<ClaudeStatusFile> {
