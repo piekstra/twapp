@@ -1188,6 +1188,7 @@ export default function Hub() {
             {current && (
               <AskCard
                 sessions={sessions}
+                check={hub.askCheck}
                 viewing={showingTerminal && activeTab === "main" ? current.key : null}
                 now={now}
                 onSelect={selectSession}

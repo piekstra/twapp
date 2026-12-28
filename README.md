@@ -339,6 +339,7 @@ When a session raises a decision or an approval request, or an action you can do
 - The card never takes the keyboard on its own. `⌘⇧A` opens it with the keyboard in it: `←` and `→` go through the items, `Tab` reaches the buttons, and `Esc` returns to the terminal.
 - A card that has just appeared, or just moved to another item, ignores clicks for a second. A long command must be scrolled to its end before Approve works.
 - What was asked over a week ago, or by a session that is suspended, may be settled already, so it never pops up. **2 older** on the card opens those, as does `⌘⇧A` when nothing else waits. They stay open until you or the session answers or drops them.
+- **Check these**, on the older ones, asks their sessions whether each still stands, one session at a time and one turn each. The session drops what is settled, with its reason, or says that it stands, which brings it back to the card. A suspended session is woken for it, while memory, disk and load allow as after a restart, and suspended again after its turn. A line on the card shows how far the check is, with **Stop**, and how it ended.
 - Click an attached picture to see it full size, or an attached video to play it in the window with sound. **Open in player** opens the video in the Mac's default player.
 - An item answered elsewhere leaves the card at once. Follow-ups stay in the list, and so does an action whose "after" names something other than a date that has come.
 - With `permission_dialogs` on, a Claude Code permission dialog waiting in another session shows on the card too.

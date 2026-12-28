@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Ask, SessionView } from "./api";
 import { askWhere } from "./api";
-import { cardIndex, cardItems, isDue, isOlder, loadAside, saveAside } from "./cardItems";
+import { cardIndex, cardItems, checkLine, isDue, isOlder, loadAside, saveAside } from "./cardItems";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const ask = (id: string, kind: Ask["kind"], minutes: number, more: Partial<Ask> = {}): Ask =>
@@ -47,7 +47,21 @@ it("sets apart what was asked over a week ago or by a suspended session", () => 
   expect(older(session("a", [ask("d", "decision", 6 * day)]))).toEqual([false]);
   expect(older(session("a", [ask("d", "decision", 8 * day)]))).toEqual([true]);
   expect(older(session("a", [ask("d", "decision", 40 * day, { updated_at: new Date(NOW - 60_000).toISOString() })]))).toEqual([false]);
-  expect(older({ ...session("a", [ask("d", "decision", 1)]), status: { state: "suspended" } } as unknown as SessionView)).toEqual([true]);
+  const suspended = (d: Ask) => ({ ...session("a", [d]), status: { state: "suspended" } }) as unknown as SessionView;
+  expect(older(suspended(ask("d", "decision", 1)))).toEqual([true]);
+  const stands = (minutes: number) => ({ stands_at: new Date(NOW - minutes * 60_000).toISOString() });
+  expect(older(suspended(ask("d", "decision", 40 * day, stands(5))))).toEqual([false]);
+  expect(older(suspended(ask("d", "decision", 40 * day, stands(8 * day))))).toEqual([true]);
+});
+
+it("says how the check of old asks goes and ended", () => {
+  const check = { running: true, stopped: false, total: 9, done: 2, current: "Clock face", hold: null, dropped: 1, kept: 2, failed: [] };
+  expect(checkLine(check)).toBe("Checking 3 of 9: Clock face");
+  expect(checkLine({ ...check, current: null, hold: "waiting for disk space: 39 GB free, the next starts at 40 GB" })).toBe("Checking 3 of 9: waiting for disk space: 39 GB free, the next starts at 40 GB");
+  expect(checkLine({ ...check, current: null })).toBe("Checking 3 of 9: waiting for a session to finish its turn");
+  const failed = [{ key: "a", name: "A", error: "it waits on a prompt" }];
+  expect(checkLine({ ...check, running: false, done: 9, kept: 1, dropped: 8, failed })).toBe("Checked 9 sessions: 8 settled, 1 still stands, 1 session did not answer");
+  expect(checkLine({ ...check, running: false, stopped: true, done: 1, dropped: 0, kept: 0 })).toBe("Stopped after 1 session");
 });
 
 it("stays on its item as others come and go, and takes the next when it leaves", () => {

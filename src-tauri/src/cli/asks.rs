@@ -136,6 +136,9 @@ pub struct Ask {
     /// first. They are notes: the answer stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub later_replies: Vec<LaterReply>,
+    /// When its session last said that it still stands (`keep`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands_at: Option<String>,
 }
 
 /// A reply given in Slack after the item was answered.
@@ -358,6 +361,20 @@ pub fn end_stale_approvals(dir: &Path) -> Result<bool, String> {
 pub fn open_asks(dir: &Path) -> Vec<Ask> {
     let now = chrono::Utc::now();
     load(dir).into_iter().filter(|a| a.live(now) && !a.dialog).collect()
+}
+
+/// Record that an open item still stands.
+pub fn keep(dir: &Path, id: &str) -> Result<Ask, String> {
+    update(dir, id, |a| {
+        if a.kind == AskKind::Approval {
+            return Err("an approval request ends with the command that waits on it".into());
+        }
+        if !a.is_open() {
+            return Err(format!("{} {} is closed already", a.kind.noun(), a.id));
+        }
+        a.stands_at = Some(chrono::Utc::now().to_rfc3339());
+        Ok(())
+    })
 }
 
 /// The permission dialogs asked outside their session too, while they wait.
@@ -736,6 +753,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 dialog: false,
                 result: None,
                 later_replies: Vec::new(),
+                stands_at: None,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -926,6 +944,13 @@ pub enum AskCommands {
         #[arg(long)]
         dir: Option<String>,
     },
+    /// Say that it still stands, so the window's card shows it as current again
+    Keep {
+        id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
+        #[arg(long)]
+        dir: Option<String>,
+    },
     /// Mark it no longer needed
     Drop {
         id: String,
@@ -1066,6 +1091,12 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
         }
         AskCommands::Done { id, note, dir } => close_cmd(&id, AskStatus::Done, note, dir),
         AskCommands::Drop { id, note, dir } => close_cmd(&id, AskStatus::Dropped, note, dir),
+        AskCommands::Keep { id, dir } => {
+            let ask = keep(&resolve_dir(dir.as_deref()), &id)?;
+            super::hub_link::notify_changed();
+            println!("Still open: {}", ask.title);
+            Ok(())
+        }
         AskCommands::Remove { id, dir } => {
             remove(&resolve_dir(dir.as_deref()), &id)?;
             super::hub_link::notify_changed();
@@ -1268,6 +1299,7 @@ mod tests {
             dialog: false,
             result: None,
             later_replies: Vec::new(),
+            stands_at: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();

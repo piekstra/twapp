@@ -247,6 +247,8 @@ pub struct HubSnapshot {
     pub restart: Option<super::last_active::RestartView>,
     /// Free disk space and its thresholds, once read.
     pub disk: Option<crate::cli::disk::DiskState>,
+    /// The check of old asks, while it runs and until the user closes its result.
+    pub ask_check: Option<super::ask_check::View>,
 }
 
 #[derive(Serialize, Clone)]
@@ -936,6 +938,8 @@ pub struct Hub {
     pub(super) last_active: super::last_active::LastActive,
     /// Free disk space, and the warnings owed to sessions.
     pub(super) disk_watch: super::disk_watch::DiskWatch,
+    /// The check of old asks with their sessions.
+    pub(super) ask_check: super::ask_check::AskCheck,
 }
 
 impl Hub {
@@ -971,6 +975,7 @@ impl Hub {
             disk_running: std::sync::atomic::AtomicBool::new(false),
             last_active: super::last_active::LastActive::open(),
             disk_watch: Default::default(),
+            ask_check: Default::default(),
         });
         let _ = HUB.set(Arc::clone(&hub));
 
@@ -1005,6 +1010,8 @@ impl Hub {
         std::thread::spawn(move || listener.socket_loop());
         let waker = Arc::clone(&hub);
         std::thread::spawn(move || super::last_active::wake_loop(waker));
+        let asker = Arc::clone(&hub);
+        std::thread::spawn(move || super::ask_check::check_loop(asker));
         let disk = Arc::clone(&hub);
         std::thread::spawn(move || super::disk_watch::watch_loop(disk));
         let checker = Arc::clone(&hub);
@@ -1248,6 +1255,7 @@ impl Hub {
     pub fn snapshot(&self) -> HubSnapshot {
         let restart = self.last_active.view();
         let disk = self.disk_watch.state();
+        let ask_check = self.ask_check.view();
         let inner = self.inner.lock();
         HubSnapshot {
             sessions: inner.sessions.iter().map(|s| s.view()).collect(),
@@ -1256,6 +1264,7 @@ impl Hub {
             completed: inner.completed.clone(),
             restart,
             disk,
+            ask_check,
         }
     }
 
@@ -1423,6 +1432,11 @@ impl Hub {
             .sessions
             .iter()
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
+    }
+
+    /// Whether the user has the session open in front of them.
+    pub(super) fn on_screen(&self, key: &str) -> bool {
+        self.focused.load(std::sync::atomic::Ordering::SeqCst) && self.inner.lock().selected.as_deref() == Some(key)
     }
 
     /// Whether the session's turn has ended, whatever is typed in it.
@@ -3461,6 +3475,34 @@ pub async fn hub_restart_wake() -> Result<bool, String> {
 #[tauri::command]
 pub fn hub_slack_resume(route: String) -> Result<(), String> {
     crate::cli::slack::request_resume(&[route])
+}
+
+/// Ask the sessions of these old asks whether they still stand, one session
+/// at a time.
+#[tauri::command]
+pub fn hub_check_asks(items: Vec<super::ask_check::Item>) -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.start(items)?;
+    hub.emit_changed();
+    Ok(())
+}
+
+/// Ask no further session.
+#[tauri::command]
+pub fn hub_check_asks_stop() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.stop();
+    hub.emit_changed();
+    Ok(())
+}
+
+/// Close the result of a check that is over.
+#[tauri::command]
+pub fn hub_check_asks_dismiss() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.dismiss();
+    hub.emit_changed();
+    Ok(())
 }
 
 /// Close the window's note about the last restart.

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AskRow, KIND_NAMES } from "./AskList";
-import { ARM_MS, cardIndex, cardItems, isOlder, loadAside, saveAside } from "./cardItems";
-import type { SessionView } from "./api";
+import { ARM_MS, cardIndex, cardItems, checkLine, isOlder, loadAside, saveAside } from "./cardItems";
+import { hubApi, type AskCheckView, type SessionView } from "./api";
 
 /** Asks the card to open and take the keyboard. */
 export const OPEN_ASKS_EVENT = "twapp:open-asks";
@@ -23,14 +23,34 @@ function useArmed(token: string | null): boolean {
   return token !== null && armed === token;
 }
 
+/** The check of old asks: how far it is, or how it ended. */
+function CheckLine({ check }: { check: AskCheckView }) {
+  return (
+    <div className="ask-check" role="status">
+      <div className="ask-check-line">
+        <span className="ask-check-text">{checkLine(check)}</span>
+        {check.running ? (
+          <button className="button ghost small" onClick={() => hubApi.checkAsksStop().catch(console.error)} title="Ask no further session; the one being asked finishes">Stop</button>
+        ) : (
+          <button className="button ghost small" aria-label="Close the result" onClick={() => hubApi.checkAsksDismiss().catch(console.error)}>Close</button>
+        )}
+      </div>
+      {!check.running && check.failed.map((f) => (
+        <div key={f.key} className="ask-note">{f.name}: {f.error}</div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * What waits on the user, over whichever session is open: one item at a time,
  * with a way through the others. It appears when something new waits, and
  * Later folds it to a count. It takes the keyboard only from `⌘⇧A` or a click
  * into its text field.
  */
-export default function AskCard({ sessions, viewing, now, onSelect, onPreview, onLeave }: {
+export default function AskCard({ sessions, check, viewing, now, onSelect, onPreview, onLeave }: {
   sessions: SessionView[];
+  check: AskCheckView | null;
   /** The session whose agent is on screen. */
   viewing: string | null;
   now: number;
@@ -132,20 +152,28 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
     setAt({ id: items[next].id, index: next });
   };
 
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const checkSessions = new Set(older.map((i) => i.session.key)).size;
+  const startCheck = () => {
+    setCheckError(null);
+    hubApi.checkAsks(older.map((i) => ({ key: i.session.key, id: i.ask.id }))).catch((e) => setCheckError(String(e)));
+  };
+
   const status = <span className="sr-only" role="status">{said}</span>;
-  if (items.length === 0) return status;
   if (!item) {
+    if (items.length === 0 && !check) return status;
     return (
-      <>
+      <div className="ask-corner">
         {status}
-        <button className="ask-count" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpened(true)} title="Show what waits on you (⌘⇧A)">
+        {items.length > 0 && <button className="ask-count" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpened(true)} title="Show what waits on you (⌘⇧A)">
           {items.length} waiting on you
-        </button>
-      </>
+        </button>}
+        {check && <div className="ask-card"><CheckLine check={check} /></div>}
+      </div>
     );
   }
   return (
-    <>
+    <div className="ask-corner">
       {status}
       <div
         ref={ref}
@@ -208,13 +236,23 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
           <div className="ask-card-kind">{item.ask.dialog ? "Permission" : KIND_NAMES[item.ask.kind]}</div>
           <AskRow key={token!} ask={item.ask} session={item.session} now={now} onSelect={onSelect} onPreview={onPreview} onAct={() => (acted.current = true)} compact />
           {inOlder && <div className="ask-note ask-card-older">Asked a while ago, or by a session that is suspended: it may be settled already.</div>}
+          {inOlder && !check?.running && (
+            <div className="ask-check-start">
+              <button className="button small" onClick={startCheck} title="Asks each session, one at a time, whether its items still stand. It drops them with a reason, or says that they stand, which brings them back to the card. Suspended sessions are woken for it and suspended again.">
+                Check these
+              </button>
+              <span className="ask-note">{checkSessions === 1 ? "Asks its session, for one turn" : `Asks ${checkSessions} sessions, one turn each`}</span>
+            </div>
+          )}
+          {checkError && <div className="blocker-error">{checkError}</div>}
           {!inOlder && older.length > 0 && (
             <button className="link-button ask-card-older" onClick={() => browse(true)} title="Asked over a week ago, or by a suspended session">
               {older.length} older
             </button>
           )}
         </div>
+        {check && <CheckLine check={check} />}
       </div>
-    </>
+    </div>
   );
 }

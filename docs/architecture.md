@@ -678,6 +678,19 @@ item: the session may be told twice, never not at all.
   older group that opens only on request (`isOlder`). Adding an item again
   sets its `updated_at` and brings it back.
 
+  "Check these" (`hub_check_asks`, `gui/ask_check.rs`) asks the older ones'
+  sessions whether each still stands. One loop takes one session at a time: a
+  suspended one is woken under the limits and pause of waking after a restart
+  (`last_active::admit`), and one that works on a turn waits without holding
+  up the others. Once it is ready it gets one message naming its asks, and
+  settles each with `twapp decision keep <id>` (`stands_at`) or `drop`;
+  raising one again counts as `keep`. The window closes no ask itself. When
+  the turn has ended, a session woken for this is suspended again, unless the
+  user is on it. A session that stops, sits at a prompt for a minute or gives
+  no answer in 10 minutes is named in the result, and its asks stay as they
+  were. A run is kept in memory only, so quitting the window ends it. `stands_at`
+  brings an ask back to the card for a week, also from a suspended session.
+
   Later keeps the ids it set aside in `localStorage` (`twapp-asks-aside`), so
   a restart of the window does not open the card on them again.
 - **Waiting programs.** An action in a session's status feeds (a release's

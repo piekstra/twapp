@@ -26,18 +26,18 @@ const SETTLE: chrono::Duration = chrono::Duration::seconds(10);
 /// `restart.wake_pause` between starts.
 const AT_ONCE: usize = 1;
 /// How long an agent may take to start before the next one is let through.
-const START_WITHIN: Duration = Duration::from_secs(180);
+pub(super) const START_WITHIN: Duration = Duration::from_secs(180);
 /// How long a woken agent must have waited for input before it is told.
-const CALM: Duration = Duration::from_secs(5);
+pub(super) const CALM: Duration = Duration::from_secs(5);
 /// How long a session must show no agent before that counts as stopped. The
 /// shell comes first and starts slowly on a busy Mac, and a poll under way
 /// while the terminal is made does not see it yet.
-const GONE_FOR: Duration = Duration::from_secs(15);
+pub(super) const GONE_FOR: Duration = Duration::from_secs(15);
 /// How long to hold a message for a Claude that does not say it is ready.
-const READY_WITHIN: Duration = Duration::from_secs(60);
+pub(super) const READY_WITHIN: Duration = Duration::from_secs(60);
 /// How much memory macOS has to spare, as the kernel's memory status reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Memory {
+pub(super) struct Memory {
     /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
     pressure: u32,
     /// `kern.memorystatus_level`: the share of memory available, in percent.
@@ -65,7 +65,7 @@ fn memory() -> Option<Memory> {
 
 /// What the next start is weighed against.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Conditions {
+pub(super) struct Conditions {
     memory: Option<Memory>,
     /// Free bytes on the home folder's disk.
     free_disk: Option<u64>,
@@ -74,7 +74,7 @@ struct Conditions {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Limits {
+pub(super) struct Limits {
     min_free_percent: u32,
     /// Bytes.
     min_free_disk: u64,
@@ -84,7 +84,7 @@ struct Limits {
 }
 
 impl Limits {
-    fn from_config() -> Self {
+    pub(super) fn from_config() -> Self {
         Self {
             min_free_percent: crate::cli::config::get_min_free_memory(),
             min_free_disk: crate::cli::config::get_min_free_disk_gb() * 1_000_000_000,
@@ -94,7 +94,7 @@ impl Limits {
     }
 }
 
-fn conditions() -> Conditions {
+pub(super) fn conditions() -> Conditions {
     let mut avg = [0f64; 3];
     // SAFETY: getloadavg writes at most the 3 elements it is given.
     let load = (unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) } >= 1).then_some(avg[0]);
@@ -126,7 +126,7 @@ fn hold_for(c: Conditions, l: Limits) -> Option<Hold> {
 
 /// How many agents to start now, and the hold to record. `since_start` is
 /// how long ago the last one was started.
-fn admit(waiting: usize, starting: usize, since_start: Option<Duration>, read: impl FnOnce() -> Conditions, limits: Limits) -> (usize, Option<Hold>) {
+pub(super) fn admit(waiting: usize, starting: usize, since_start: Option<Duration>, read: impl FnOnce() -> Conditions, limits: Limits) -> (usize, Option<Hold>) {
     if waiting == 0 {
         return (0, None);
     }
@@ -282,10 +282,10 @@ pub fn seen(name: impl FnOnce() -> String, running: bool, status: &SessionStatus
 
 /// Follows the sessions being woken, between ticks.
 #[derive(Default)]
-struct Timers {
-    starting: HashMap<String, Instant>,
+pub(super) struct Timers {
+    pub(super) starting: HashMap<String, Instant>,
     /// When this window last started one.
-    last_start: Option<Instant>,
+    pub(super) last_start: Option<Instant>,
     gone: HashMap<String, Instant>,
     /// Since when each has waited for input, and been ready for it too.
     waits: HashMap<String, Instant>,
@@ -294,17 +294,17 @@ struct Timers {
 
 /// What the window knows of a session being woken.
 #[derive(Debug, Clone, Copy, Default)]
-struct Look {
+pub(super) struct Look {
     /// `None`: it is not in the window any more.
-    state: Option<State>,
+    pub(super) state: Option<State>,
     /// How long ago this window started it.
-    started: Option<Duration>,
+    pub(super) started: Option<Duration>,
     /// How long it has shown no agent: only a shell, or no terminal.
-    gone: Option<Duration>,
+    pub(super) gone: Option<Duration>,
     /// How long it has waited for input, with nothing typed.
-    waits: Option<Duration>,
+    pub(super) waits: Option<Duration>,
     /// How long its harness has been ready for that input.
-    ready: Option<Duration>,
+    pub(super) ready: Option<Duration>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -356,7 +356,7 @@ impl Timers {
         Some(timers.entry(key.to_string()).or_insert_with(Instant::now).elapsed())
     }
 
-    fn look(&mut self, hub: &Hub, key: &str) -> Look {
+    pub(super) fn look(&mut self, hub: &Hub, key: &str) -> Look {
         let waits = hub.waits_for_input(key);
         let state = hub.agent_state(key);
         Look {

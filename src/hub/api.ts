@@ -178,6 +178,24 @@ export interface SlackRoute {
   held?: string[];
 }
 
+/** The check of old asks with their sessions, one session at a time. */
+export interface AskCheckView {
+  running: boolean;
+  /** The user stopped it before every session was asked. */
+  stopped: boolean;
+  /** Sessions, and how many of them are through. */
+  total: number;
+  done: number;
+  /** The session being asked. */
+  current: string | null;
+  /** Why the next session is not woken yet. */
+  hold: string | null;
+  /** Asks closed, and asks their sessions say still stand. */
+  dropped: number;
+  kept: number;
+  failed: { key: string; name: string; error: string }[];
+}
+
 /** Where an item was asked besides this window; null while that is not known
  * and for what is never asked elsewhere. */
 export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text: string; link?: string } | null {
@@ -336,6 +354,8 @@ export interface Ask {
   status: "open" | "done" | "dropped";
   created_at: string;
   updated_at?: string | null;
+  /** When its session last said that it still stands. */
+  stands_at?: string | null;
   /** For an approval: a permission dialog the session shows itself. */
   dialog?: boolean;
 }
@@ -432,6 +452,8 @@ export interface HubSnapshot {
   restart?: RestartReport | null;
   /** Free disk space and its thresholds, once the window has read them. */
   disk?: DiskState | null;
+  /** The check of old asks, until its result is closed. */
+  ask_check?: AskCheckView | null;
 }
 
 export interface DiskState {
@@ -553,6 +575,10 @@ export const hubApi = {
   owedSend: (key: string) => invoke("hub_owed_send", { key }),
   /** Send none of what a Codex session is owed: it was told another way. */
   owedDrop: (key: string) => invoke("hub_owed_drop", { key }),
+  /** Ask the sessions of these asks whether each still stands. */
+  checkAsks: (items: { key: string; id: string }[]) => invoke("hub_check_asks", { items }),
+  checkAsksStop: () => invoke("hub_check_asks_stop"),
+  checkAsksDismiss: () => invoke("hub_check_asks_dismiss"),
   askStartSession: (key: string, id: string) => invoke<string>("hub_ask_start_session", { key, id }),
   archive: (directory: string, note: string | null) => invoke("archive_session", { directory, note }),
   /** Restore a completed quick task's conversation and start it again, no longer marked done. */
