@@ -113,7 +113,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
    * that must be read to its end before it can be approved. */
   compact?: boolean;
 }) {
-  const [unfolded, setUnfolded] = useState(!compact);
+  const [unfolded, setUnfolded] = useState(false);
   const [read, setRead] = useState(!compact || !ask.command);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,14 +144,14 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
         <span className="ask-title"><Linkify text={ask.title} /></span>
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
       </div>
-      {ask.context && (unfolded ? (
-        <div className="ask-context"><Linkify text={ask.context} /></div>
-      ) : (
-        <button className="ask-context-fold" aria-expanded={false} onClick={() => setUnfolded(true)} title="Show all of it">
-          <span>{ask.context}</span>
-          <span className="ask-context-more">More</span>
-        </button>
-      ))}
+      {ask.context && !compact && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {ask.context && compact && (
+        <div className={`ask-context-fold${unfolded ? " open" : ""}`}>
+          <div className="ask-context"><Linkify text={ask.context} /></div>
+          {/* One button for both, so the keyboard stays on it. */}
+          <button className="link-button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>{unfolded ? "Less" : "More"}</button>
+        </div>
+      )}
       {(ask.attachments?.length ?? 0) > 0 && (
         <div className="ask-files">
           {ask.attachments!.map((path) => <AttachedFile key={path} path={path} session={session.key} onPreview={onPreview} />)}

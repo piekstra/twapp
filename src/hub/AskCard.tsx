@@ -6,6 +6,11 @@ import type { SessionView } from "./api";
 /** Asks the card to open and take the keyboard. */
 export const OPEN_ASKS_EVENT = "twapp:open-asks";
 
+/** Whether a click came from the mouse or trackpad. One from the keyboard
+ * cannot be meant for something else: a new item takes the focus off the
+ * button that had it. */
+const byPointer = (e: React.MouseEvent) => e.detail > 0;
+
 /** Whether `token` has been on screen for `ARM_MS`. */
 function useArmed(token: string | null): boolean {
   const [armed, setArmed] = useState<string | null>(null);
@@ -172,7 +177,7 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
         <div
           className="ask-card-head"
           onClickCapture={(e) => {
-            if (!cardArmed) e.stopPropagation();
+            if (!cardArmed && byPointer(e)) e.stopPropagation();
           }}
         >
           <span className="ask-card-from">
@@ -193,7 +198,7 @@ export default function AskCard({ sessions, viewing, now, onSelect, onPreview, o
         <div
           className={`ask-card-body${itemArmed ? "" : " arming"}`}
           onClickCapture={(e) => {
-            if (itemArmed) acted.current = true;
+            if (itemArmed || !byPointer(e)) acted.current = true;
             else {
               e.preventDefault();
               e.stopPropagation();

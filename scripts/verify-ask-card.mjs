@@ -51,7 +51,7 @@ async function open(theme, { width = 1280, height = 820, layout = {}, aside = nu
       const buttons = document.querySelectorAll('.ask-card button');
       if (buttons.length === 0) return;
       seen.disconnect();
-      buttons.forEach((b) => { window.__early += 1; b.click(); });
+      buttons.forEach((b) => { window.__early += 1; b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); });
     }).observe(document, { childList: true, subtree: true });
     window.__writes = [];
     const listeners = {};
@@ -157,9 +157,15 @@ async function check(theme) {
   await card.locator('.ask-row.ask-decision').waitFor();
   await page.waitForTimeout(1100);
   await page.screenshot({ path: path.join(dir, `decision-${theme}.png`) });
-  assert.equal(await card.locator('.ask-context').count(), 0, 'the context starts folded');
-  await card.locator('.ask-context-fold').click();
-  assert.equal(await card.locator('.ask-context').innerText(), fixture.sessions[2].asks[0].context);
+  const context = card.locator('.ask-context');
+  const folded = (await context.boundingBox()).height;
+  // By keyboard, which stays on the button.
+  await card.getByRole('button', { name: 'More' }).focus();
+  await page.keyboard.press('Enter');
+  await card.getByRole('button', { name: 'Less', expanded: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Less', 'the keyboard stays on the button');
+  assert.equal(await context.innerText(), fixture.sessions[2].asks[0].context);
+  assert.ok((await context.boundingBox()).height > folded * 2, 'the context started folded to a line');
   assert.deepEqual(await outside(), []);
   await page.screenshot({ path: path.join(dir, `decision-context-${theme}.png`) });
   await card.locator('.ask-option').first().click();

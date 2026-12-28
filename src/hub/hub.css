@@ -4347,16 +4347,15 @@ html:not(.dark) .menu-item.danger {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-2);
-  font: 12px/1.45 var(--font-ui);
-  text-align: left;
-  cursor: pointer;
 }
 
-.ask-context-fold > span:first-child {
+.ask-context-fold.open {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.ask-context-fold:not(.open) .ask-context {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -4364,9 +4363,9 @@ html:not(.dark) .menu-item.danger {
   white-space: nowrap;
 }
 
-.ask-context-more {
+.ask-context-fold .link-button {
   flex: none;
-  color: var(--accent-text);
+  font-size: 12px;
 }
 
 .ask-command code.boxed {

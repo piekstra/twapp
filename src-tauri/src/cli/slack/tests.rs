@@ -2713,3 +2713,19 @@ fn a_route_that_always_posts_does_not_ask_where_the_user_is() {
     assert_eq!(posts(&slack), 1);
     assert!(!world.log().contains("at the Mac"));
 }
+
+#[test]
+fn an_ask_held_for_over_a_week_is_still_posted_when_the_user_leaves() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let later = chrono::Utc::now() + chrono::Duration::days(8);
+    engine.tick(&world.host, later);
+    assert_eq!(posts(&slack), 0);
+    *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
+    engine.tick(&world.host, later);
+    assert_eq!(world.state().posts.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), vec![ask.id]);
+}

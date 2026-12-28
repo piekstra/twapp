@@ -664,7 +664,8 @@ item: the session may be told twice, never not at all.
     and text to select; only `⌘⇧A` focuses it. When its item goes while the
     keyboard is in it, the focus stays on the card, and goes back to the
     terminal only after the user's own act there.
-  - Clicks do nothing until an item has shown for `ARM_MS`. The item's
+  - Clicks of the mouse do nothing until an item has shown for `ARM_MS`; one
+    from the keyboard counts, since a new item takes the focus off its button. The item's
     `updated_at` counts, so an item the agent changes starts again.
   - Approve on a command longer than its box waits until the box was scrolled
     to its end.
@@ -786,6 +787,9 @@ in `config.yaml` sets at least one route.
   An item kept back is not recorded: `post_new` passes over it, and the first
   pass that finds the user away posts it as new. `RouteShown.held` and
   `posted` tell the window which items were kept back and which have a card.
+  The card's older group has no part in this: whatever its age, an ask that is
+  still open is posted, since none waits longer than the user stays at the
+  Mac, and one from a suspended session is posted as `always` posts it.
   Items already posted are followed as ever. `slack.log` records each change
   between away and at the Mac, with its sign.
 - **Posting.** A decision or approval request is posted once, to its session's route,
