@@ -294,7 +294,7 @@ else the repository of a pull request URL with that number elsewhere in the
 command. Plain shell assignments earlier in the command (`r=owner/repo; ... -R
 $r`) are expanded first. One without a repository (the working directory's) is
 not read. The window reads `gh pr view --json title,url,statusCheckRollup` on
-the same schedule as a run below. Each check is a record, failed and
+the same schedule as a run below. Each check is a record, failed, waiting and
 unfinished ones first; a skipped check, and an older run of a check that ran
 again, are left out. The checks have ended when every one has finished, and
 none yet (just after a push) counts as still to come. The progress is the

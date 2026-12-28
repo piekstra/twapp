@@ -94,6 +94,9 @@ pub fn last_checks_ref(command: &str) -> Option<PrRef> {
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let checks = CHECKS.get_or_init(|| regex::Regex::new(r"\bgh pr checks\b([^;&|)\n]*)").expect("a valid pattern"));
     let url = URL.get_or_init(|| regex::Regex::new(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").expect("a valid pattern"));
+    if !command.contains("gh pr checks") {
+        return None;
+    }
     let command = expand(command);
     let args = checks.captures_iter(&command).last()?.get(1)?.as_str().to_string();
     if let Some(c) = url.captures(&args) {
@@ -247,7 +250,10 @@ impl GhRuns {
                     entry.busy = false;
                     match read {
                         Ok((detail, progress)) => {
-                            if detail.condition == FeedCondition::Ended {
+                            // A completed run stays completed. Checks do not:
+                            // workflows register over time, so a command that
+                            // still runs keeps reading them.
+                            if detail.condition == FeedCondition::Ended && matches!(key, Target::Run(_)) {
                                 entry.saw_completed.insert(command.clone());
                             }
                             entry.detail = Some(detail);
@@ -330,7 +336,7 @@ pub fn describe(run: &RunRef, summary: &Value, jobs: &Value) -> (FeedDetail, Opt
 
 /// What a pull request's checks, as `gh pr view --json
 /// title,url,statusCheckRollup` returns them, say: a feed with one record
-/// per check, failed and unfinished ones first, and how far they are by
+/// per check, failed, waiting and unfinished ones first, and how far they are by
 /// checks finished. A skipped check, which a workflow that did not apply
 /// leaves, is left out, and so is an older run of a check that ran again.
 /// With no check yet (just after a push or `gh pr ready`) they are taken as
@@ -344,9 +350,11 @@ pub fn describe_checks(pr: &PrRef, view: &Value) -> (FeedDetail, Option<u8>) {
             Some(w) if w != name => format!("{w} / {name}"),
             _ => name,
         };
-        let started = |c: &Value| c["startedAt"].as_str().unwrap_or("").to_string();
+        // A run not finished is the newest: a queued re-run has no start yet
+        // (gh prints none, or the year 1).
+        let newest = |c: &Value| (check_state(c).is_some_and(|(st, _)| st != "done" && st != "error"), c["startedAt"].as_str().unwrap_or("").to_string());
         match latest.iter_mut().find(|(t, _)| *t == title) {
-            Some(slot) if started(check) >= started(slot.1) => slot.1 = check,
+            Some(slot) if newest(check) >= newest(slot.1) => slot.1 = check,
             Some(_) => {}
             None => latest.push((title, check)),
         }
@@ -361,9 +369,10 @@ pub fn describe_checks(pr: &PrRef, view: &Value) -> (FeedDetail, Option<u8>) {
         .collect();
     let rank = |r: &FeedRecord| match r.state.as_str() {
         "error" => 0,
-        "working" => 1,
-        "idle" => 2,
-        _ => 3,
+        "blocked" => 1,
+        "working" => 2,
+        "idle" => 3,
+        _ => 4,
     };
     records.sort_by_key(rank);
     let finished = records.iter().filter(|r| r.state == "done" || r.state == "error").count();
@@ -552,9 +561,19 @@ mod tests {
             Ok(describe_checks(pr, &serde_json::json!({"title": "t", "statusCheckRollup": [{"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS"}]})))
         }
         let cmd = shell("a", RunState::Running, "gh pr checks 3 -R acme/app --watch 2>&1 | tail -3");
-        let out = gh.attach(vec![cmd], Instant::now(), checks);
+        let t0 = Instant::now();
+        let out = gh.attach(vec![cmd.clone()], t0, checks);
         assert_eq!(out[0].feed.as_ref().unwrap().app, "GitHub checks");
         assert_eq!(out[0].progress, Some(0));
+
+        fn ended(t: &Target) -> Result<(FeedDetail, Option<u8>), String> {
+            let Target::Checks(pr) = t else { return Err("checks only".into()) };
+            Ok(describe_checks(pr, &serde_json::json!({"statusCheckRollup": [{"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"}]})))
+        }
+        let out = gh.attach(vec![cmd.clone()], t0 + REFRESH, ended);
+        assert_eq!(out[0].feed.as_ref().unwrap().condition, FeedCondition::Ended);
+        let out = gh.attach(vec![cmd], t0 + REFRESH * 2, checks);
+        assert_eq!(out[0].feed.as_ref().unwrap().condition, FeedCondition::Running, "a check registered later is still read");
     }
 
     #[test]
@@ -570,14 +589,16 @@ mod tests {
             states,
             [
                 ("Vulnerability check".into(), "error".into(), Some("timed out".into())),
+                ("Deploy / Approve".into(), "blocked".into(), Some("waits for a deployment review".into())),
                 ("CI / Linux".into(), "working".into(), None),
                 ("CI / Darwin".into(), "idle".into(), Some("waits for a runner".into())),
+                ("CI / Lint".into(), "idle".into(), Some("waits for a runner".into())),
                 ("CI / Plan".into(), "done".into(), None),
                 ("deploy/preview".into(), "done".into(), None),
             ],
-            "skipped checks and the older run of Linux are left out"
+            "skipped checks and older runs of Linux and Lint (a queued re-run with no start) are left out"
         );
-        assert_eq!(progress, Some(60), "3 of 5 finished");
+        assert_eq!(progress, Some(42), "3 of 7 finished");
         assert_eq!(detail.links[0].url, "https://github.com/acme/app/pull/42/checks");
 
         let (detail, progress) = describe_checks(&pr, &serde_json::json!({"statusCheckRollup": []}));
