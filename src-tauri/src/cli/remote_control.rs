@@ -210,7 +210,7 @@ fn exit_code(reports: &[Report]) -> i32 {
 }
 
 fn print_json(v: &impl Serialize) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    println!("{}", serde_json::to_string_pretty(v).expect("names, paths and states serialize"));
 }
 
 pub fn cmd_restore(dirs: &[String], dry_run: bool, json: bool, timeout: u64) -> i32 {

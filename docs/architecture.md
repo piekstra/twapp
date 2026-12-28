@@ -1877,8 +1877,9 @@ terminal as a second reader, replays its output into a `vt100` screen of the
 terminal's size and reads the input box. A grey suggestion counts as empty.
 Shell mode, a menu or a screen it does not recognize counts as not free. It
 then pastes the fixed text, waits until the box shows that text alone, checks
-the session again, and presses Enter. If the box shows anything else it leaves
-the text there and says so.
+the session again, and presses Enter. A key the user types in the window
+meanwhile cancels the Enter (`Hub::enter_claimed`). If the box shows anything
+else it leaves the text there and says so.
 
 **What came of it** (`cli/remote_control.rs`). The command waits, 45 seconds
 unless `--timeout` says otherwise, until the status file has an id and the

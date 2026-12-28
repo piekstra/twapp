@@ -382,8 +382,8 @@ A command about a session acts on `--dir`, else on the session whose terminal ru
 | `twapp lane [priority\|background\|blocked\|parked]` | Show or set the session's lane |
 | `twapp suspend [--force]` | Stop the session's agent to free its memory; it stays in the window with its asks and blockers |
 | `twapp wake --last-active [--dry-run] [--json]` | Wake every session whose agent the last restart of the Mac stopped, or list them and how far waking them is |
-| `twapp remote-control list` | Show which running Claude sessions have Remote Control on, or lost it and how |
-| `twapp remote-control restore [--dir <dir>...] [--dry-run]` | Turn Remote Control back on in the idle sessions that lost it when you signed in to another Claude account |
+| `twapp remote-control list [--json]` | Show which running Claude sessions have Remote Control on, or lost it and how |
+| `twapp remote-control restore [--dir <dir>...] [--dry-run] [--timeout <s>] [--json]` | Turn Remote Control back on in the idle sessions that lost it when you signed in to another Claude account |
 | `twapp wake [--background]` | Start a suspended, closed or archived session's agent in the window, resuming its conversation, and print its message address |
 | `twapp close` | Stop the session and remove it from the window; its files stay |
 | `twapp blocker add\|list\|show\|note\|update\|check\|seen\|resolve\|remove` | What the session waits on outside itself |

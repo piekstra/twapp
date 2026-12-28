@@ -139,7 +139,9 @@ fn terminal_size(pid: u32) -> Option<(NonZeroU16, NonZeroU16)> {
         return None;
     }
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(Path::new("/dev").join(tty)).ok()?;
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: TIOCGWINSZ writes one `winsize` through the pointer, which is
+    // to a live one, and `file` keeps the descriptor open over the call.
     let read = unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
     if read != 0 {
         return None;
@@ -173,7 +175,9 @@ trait Terminal {
     fn claim(&mut self) -> bool;
     fn release(&mut self);
     fn paste(&mut self);
-    fn enter(&mut self);
+    /// Press Enter and let the window's messages in again; false when the
+    /// user typed meanwhile, and then nothing is pressed.
+    fn enter(&mut self) -> bool;
 }
 
 /// Type the command and enter it. `Ok(false)`: a dry run that would.
@@ -214,8 +218,9 @@ fn run(t: &mut dyn Terminal, dry_run: bool, wait: Duration) -> Result<bool, Outc
     if let Some(why) = t.busy() {
         return Err(Outcome::Stopped { why: format!("{} was typed and not entered: {}", COMMAND, why) });
     }
-    t.enter();
-    t.release();
+    if !t.enter() {
+        return Err(Outcome::Stopped { why: format!("{} was typed and not entered: the user typed there too; look at its terminal", COMMAND) });
+    }
     Ok(true)
 }
 
@@ -255,8 +260,9 @@ impl Terminal for Hosted<'_> {
     fn paste(&mut self) {
         self.hub.paste_remote_control(self.key);
     }
-    fn enter(&mut self) {
-        self.hub.press_enter(self.key);
+    fn enter(&mut self) -> bool {
+        self.claimed = false;
+        self.hub.enter_claimed(self.key)
     }
 }
 
@@ -393,12 +399,13 @@ mod tests {
         busy: VecDeque<Option<&'static str>>,
         prompts: VecDeque<Prompt>,
         drafted: bool,
+        user_types: bool,
         did: Vec<&'static str>,
     }
 
     impl Fake {
         fn new(busy: &[Option<&'static str>], prompts: &[Prompt]) -> Self {
-            Self { busy: busy.iter().copied().collect(), prompts: prompts.iter().cloned().collect(), drafted: false, did: Vec::new() }
+            Self { busy: busy.iter().copied().collect(), prompts: prompts.iter().cloned().collect(), drafted: false, user_types: false, did: Vec::new() }
         }
     }
 
@@ -422,8 +429,13 @@ mod tests {
         fn paste(&mut self) {
             self.did.push("paste");
         }
-        fn enter(&mut self) {
+        fn enter(&mut self) -> bool {
+            if self.user_types {
+                return false;
+            }
             self.did.push("enter");
+            self.drafted = false;
+            true
         }
     }
 
@@ -479,6 +491,12 @@ mod tests {
         let Err(Outcome::Stopped { why }) = run(&mut t, false, Duration::ZERO) else { panic!() };
         assert!(why.ends_with("it waits on the user (dialog open)"), "{}", why);
         assert_eq!(t.did, ["paste"]);
+
+        let mut t = Fake::new(&[None], &[Prompt::Empty, command()]);
+        t.user_types = true;
+        assert!(matches!(run(&mut t, false, Duration::ZERO), Err(Outcome::Stopped { .. })));
+        assert_eq!(t.did, ["paste"]);
+        assert!(t.drafted);
     }
 
     #[test]

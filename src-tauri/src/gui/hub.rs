@@ -508,6 +508,9 @@ struct HubSession {
     /// The user typed into the main tab since last pressing Enter there: a
     /// draft may sit in the harness's input, so the window sends nothing.
     draft: bool,
+    /// The window is typing a command into the main tab's input. Anything
+    /// the user types there ends the claim (`claim_input`).
+    claimed: bool,
     /// Memory and CPU of every process under the session's live terminals,
     /// main or not, as of the last refresh. `None` when none is live.
     resources: Option<Resources>,
@@ -574,6 +577,7 @@ impl HubSession {
             ticket_failed: Vec::new(),
             blocker_update_at: super::blockers::latest_update(Path::new(&key_for_blockers)),
             draft: false,
+            claimed: false,
             effort: None,
             launch_kind: None,
             context_check: None,
@@ -1486,13 +1490,29 @@ impl Hub {
     /// Mark the main tab's input as in use, so nothing else the window has
     /// for the session is pasted meanwhile. False when it already is.
     pub(super) fn claim_input(&self, key: &str) -> bool {
-        self.inner.lock().session(key).is_some_and(|s| !std::mem::replace(&mut s.draft, true))
+        self.inner.lock().session(key).is_some_and(|s| {
+            let free = !s.draft;
+            (s.draft, s.claimed) = (true, s.claimed || free);
+            free
+        })
     }
 
     pub(super) fn release_input(&self, key: &str) {
         if let Some(s) = self.inner.lock().session(key) {
-            s.draft = false;
+            (s.draft, s.claimed) = (false, false);
         }
+    }
+
+    /// Press Enter on what the claim was for and end the claim. False, and
+    /// nothing pressed, when the user typed since. Decided and queued under
+    /// one lock: `write` marks typing under it before it queues the keys, so
+    /// none can come between.
+    pub(super) fn enter_claimed(&self, key: &str) -> bool {
+        let mut inner = self.inner.lock();
+        let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
+        (s.draft, s.claimed) = (false, false);
+        self.press_enter(key);
+        true
     }
 
     /// Paste `/remote-control` into the main tab, without Enter. The text is
@@ -1501,7 +1521,7 @@ impl Hub {
         self.paste(key, super::remote_control::COMMAND, false);
     }
 
-    pub(super) fn press_enter(&self, key: &str) {
+    fn press_enter(&self, key: &str) {
         let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data: b"\r".to_vec() });
     }
 
@@ -2129,6 +2149,7 @@ impl Hub {
         if tab == MAIN_TAB {
             if let Some(s) = self.inner.lock().session(key) {
                 s.draft = draft_after(s.draft, &data);
+                s.claimed &= !draft_after(false, &data);
             }
         }
         // Sending a blocked session a message (such as asking it to check on
