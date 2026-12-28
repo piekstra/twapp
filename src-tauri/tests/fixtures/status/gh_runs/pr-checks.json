@@ -1,0 +1,14 @@
+{
+  "title": "Add a users command",
+  "url": "https://github.com/acme/app/pull/42",
+  "statusCheckRollup": [
+    {"__typename": "CheckRun", "name": "Plan", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SKIPPED", "startedAt": "2099-01-01T09:00:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/1"},
+    {"__typename": "CheckRun", "name": "Plan", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2099-01-01T09:01:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/2/job/2"},
+    {"__typename": "CheckRun", "name": "Linux", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2099-01-01T09:01:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/2/job/3"},
+    {"__typename": "CheckRun", "name": "Linux", "workflowName": "CI", "status": "IN_PROGRESS", "conclusion": "", "startedAt": "2099-01-01T09:05:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/3/job/4"},
+    {"__typename": "CheckRun", "name": "Darwin", "workflowName": "CI", "status": "QUEUED", "conclusion": "", "startedAt": "2099-01-01T09:05:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/3/job/5"},
+    {"__typename": "CheckRun", "name": "Vulnerability check", "workflowName": "Vulnerability check", "status": "COMPLETED", "conclusion": "TIMED_OUT", "startedAt": "2099-01-01T09:01:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/4/job/6"},
+    {"__typename": "CheckRun", "name": "Evidence", "workflowName": "PR evidence", "status": "COMPLETED", "conclusion": "SKIPPED", "startedAt": "2099-01-01T09:01:00Z", "detailsUrl": "https://github.com/acme/app/actions/runs/5/job/7"},
+    {"__typename": "StatusContext", "context": "deploy/preview", "state": "SUCCESS", "targetUrl": "https://preview.example.com/42"}
+  ]
+}

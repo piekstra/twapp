@@ -1,9 +1,11 @@
-//! GitHub Actions runs a command waits on (`gh run watch`, or a script that
-//! starts a workflow and waits), shown with the run's jobs as a status feed.
-//! The run is found by its URL in the command or in its output, which `gh
-//! workflow run` and `gh run watch` print, and read with `gh api` every
-//! `REFRESH` while it is in progress, through the poll context's
-//! `gh_run` (`gui::gh_runs::fetch`). The window never acts on the run.
+//! GitHub work a command waits on, shown as a status feed: a pull request's
+//! checks (`gh pr checks`), each check a record, or a GitHub Actions run
+//! (`gh run watch`, or a script that starts a workflow and waits), each job
+//! a record. A pull request is found in the command; a run by its URL in the
+//! command or in its output, which `gh workflow run` and `gh run watch`
+//! print. Either is read with `gh` every `REFRESH` while it is in progress,
+//! through the poll context's `gh_run` (`gui::gh_runs::fetch`). The window
+//! never acts on it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -34,6 +36,93 @@ impl RunRef {
     fn url(&self) -> String {
         format!("https://github.com/{}/{}/actions/runs/{}", self.owner, self.repo, self.id)
     }
+}
+
+/// A pull request: owner, repository and number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PrRef {
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+}
+
+/// What a command waits on: a pull request's checks or an Actions run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    Checks(PrRef),
+    Run(RunRef),
+}
+
+impl Target {
+    fn name(&self) -> String {
+        match self {
+            Target::Checks(p) => format!("checks of {}/{}#{}", p.owner, p.repo, p.number),
+            Target::Run(r) => format!("GitHub Actions run {}/{}#{}", r.owner, r.repo, r.id),
+        }
+    }
+}
+
+/// `$name` and `${name}` in `text` replaced by the values earlier plain
+/// assignments (`name=value`) give, so `r=acme/app; gh pr checks 3 -R $r`
+/// names its repository.
+fn expand(text: &str) -> String {
+    static ASSIGN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let assign = ASSIGN.get_or_init(|| regex::Regex::new(r#"(?:^|[;&|\s(])([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|()"'$`]+))"#).expect("a valid pattern"));
+    let mut vars: HashMap<String, String> = HashMap::new();
+    for c in assign.captures_iter(text) {
+        let value = c.get(2).or(c.get(3)).or(c.get(4)).map_or("", |m| m.as_str());
+        vars.insert(c[1].to_string(), value.to_string());
+    }
+    let mut names: Vec<&String> = vars.keys().collect();
+    // Longest names first, so `$rr` is not read as `$r` followed by `r`.
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut out = text.to_string();
+    for name in names {
+        let value = &vars[name];
+        out = out.replace(&format!("${{{name}}}"), value);
+        let re = regex::Regex::new(&format!(r"\${}\b", regex::escape(name))).expect("a valid pattern");
+        out = re.replace_all(&out, regex::NoExpand(value)).into_owned();
+    }
+    out
+}
+
+/// The pull request whose checks the last `gh pr checks` in `command` reads:
+/// a pull request URL, or a number with `-R`/`--repo` (else the repository of
+/// a pull request URL with that number elsewhere in the command).
+pub fn last_checks_ref(command: &str) -> Option<PrRef> {
+    static CHECKS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let checks = CHECKS.get_or_init(|| regex::Regex::new(r"\bgh pr checks\b([^;&|)\n]*)").expect("a valid pattern"));
+    let url = URL.get_or_init(|| regex::Regex::new(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)").expect("a valid pattern"));
+    let command = expand(command);
+    let args = checks.captures_iter(&command).last()?.get(1)?.as_str().to_string();
+    if let Some(c) = url.captures(&args) {
+        return Some(PrRef { owner: c[1].to_string(), repo: c[2].to_string(), number: c[3].parse().ok()? });
+    }
+    let words: Vec<&str> = args.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'')).collect();
+    let mut repo = None;
+    let mut number = None;
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        if w == "-R" || w == "--repo" {
+            repo = words.get(i + 1).copied();
+            i += 2;
+            continue;
+        }
+        if let Some(r) = w.strip_prefix("--repo=") {
+            repo = Some(r);
+        } else if let Some(n) = w.strip_prefix('#').unwrap_or(w).parse::<u64>().ok().filter(|_| number.is_none()) {
+            number = Some(n);
+        }
+        i += 1;
+    }
+    let number = number?;
+    if let Some((owner, repo)) = repo.and_then(|r| r.trim_start_matches("https://github.com/").split_once('/')) {
+        let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        return (ok(owner) && ok(repo)).then(|| PrRef { owner: owner.into(), repo: repo.into(), number });
+    }
+    url.captures_iter(&command).filter(|c| c[3].parse() == Ok(number)).last().map(|c| PrRef { owner: c[1].to_string(), repo: c[2].to_string(), number })
 }
 
 /// The last GitHub Actions run URL in `text`.
@@ -81,11 +170,11 @@ fn due(entry: &Entry, command: &str, running: bool, now: Instant) -> bool {
     !entry.read_after_end.contains(command) && (!asked_since_end || waited)
 }
 
-/// Reads a run and its jobs, or says why it could not.
-pub type Fetch = fn(&RunRef) -> Result<(FeedDetail, Option<u8>), String>;
+/// Reads what a command waits on, or says why it could not.
+pub type Fetch = fn(&Target) -> Result<(FeedDetail, Option<u8>), String>;
 
 /// A `Fetch` that reads nothing, for polls that are not the window's.
-pub fn no_fetch(_: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
+pub fn no_fetch(_: &Target) -> Result<(FeedDetail, Option<u8>), String> {
     Err("not read outside the window".into())
 }
 
@@ -95,7 +184,7 @@ type Searched = (u64, Option<RunRef>);
 /// The runs found so far and what GitHub last said about each.
 #[derive(Default, Clone)]
 pub struct GhRuns {
-    entries: Arc<Mutex<HashMap<RunRef, Entry>>>,
+    entries: Arc<Mutex<HashMap<Target, Entry>>>,
     /// The run each command's output names, by command id, with the output
     /// file's length when it was searched, so a file is searched again only
     /// once it grew.
@@ -122,8 +211,9 @@ impl GhRuns {
         found
     }
 
-    /// Give each of the agent's commands that waits on a GitHub Actions run
-    /// that run's jobs, asking GitHub with `fetch` when due (`due`). A
+    /// Give each of the agent's commands that waits on a pull request's
+    /// checks or a GitHub Actions run those checks or the run's jobs, asking
+    /// GitHub with `fetch` when due (`due`). A
     /// command a program's own status feed already describes is left as it
     /// is. A read that fails is tried again on the same terms, and the
     /// command shows what was last read, or only itself.
@@ -132,7 +222,9 @@ impl GhRuns {
             if run.feed.is_some() || !matches!(run.kind, RunKind::Shell | RunKind::Monitor) {
                 continue;
             }
-            let found = last_run_ref(&run.command).or_else(|| self.in_output(run));
+            let found = last_checks_ref(&run.command)
+                .map(Target::Checks)
+                .or_else(|| last_run_ref(&run.command).or_else(|| self.in_output(run)).map(Target::Run));
             let Some(found) = found else { continue };
             let running = run.state == RunState::Running;
             let ask = {
@@ -166,7 +258,7 @@ impl GhRuns {
                             }
                         }
                         Err(e) if entry.last_error.as_ref() != Some(&e) => {
-                            log::warn!("could not read GitHub Actions run {}/{}#{}: {e}", key.owner, key.repo, key.id);
+                            log::warn!("could not read {}: {e}", key.name());
                             entry.last_error = Some(e);
                         }
                         Err(_) => {}
@@ -236,6 +328,90 @@ pub fn describe(run: &RunRef, summary: &Value, jobs: &Value) -> (FeedDetail, Opt
     (detail, progress)
 }
 
+/// What a pull request's checks, as `gh pr view --json
+/// title,url,statusCheckRollup` returns them, say: a feed with one record
+/// per check, failed and unfinished ones first, and how far they are by
+/// checks finished. A skipped check, which a workflow that did not apply
+/// leaves, is left out, and so is an older run of a check that ran again.
+/// With no check yet (just after a push or `gh pr ready`) they are taken as
+/// still to come.
+pub fn describe_checks(pr: &PrRef, view: &Value) -> (FeedDetail, Option<u8>) {
+    let s = |v: &Value, k: &str| v[k].as_str().map(text).filter(|t| !t.is_empty());
+    let mut latest: Vec<(String, &Value)> = Vec::new();
+    for check in view["statusCheckRollup"].as_array().into_iter().flatten() {
+        let name = s(check, "name").or_else(|| s(check, "context")).unwrap_or_default();
+        let title = match s(check, "workflowName") {
+            Some(w) if w != name => format!("{w} / {name}"),
+            _ => name,
+        };
+        let started = |c: &Value| c["startedAt"].as_str().unwrap_or("").to_string();
+        match latest.iter_mut().find(|(t, _)| *t == title) {
+            Some(slot) if started(check) >= started(slot.1) => slot.1 = check,
+            Some(_) => {}
+            None => latest.push((title, check)),
+        }
+    }
+    let mut records: Vec<FeedRecord> = latest
+        .into_iter()
+        .filter_map(|(title, check)| {
+            let (state, msg) = check_state(check)?;
+            let kind = (state == "blocked").then(|| "permission".to_string());
+            Some(FeedRecord { id: Some(format!("check-{title}")), title: Some(title), state: state.into(), kind, progress: None, msg })
+        })
+        .collect();
+    let rank = |r: &FeedRecord| match r.state.as_str() {
+        "error" => 0,
+        "working" => 1,
+        "idle" => 2,
+        _ => 3,
+    };
+    records.sort_by_key(rank);
+    let finished = records.iter().filter(|r| r.state == "done" || r.state == "error").count();
+    let ended = !records.is_empty() && finished == records.len();
+    let url = s(view, "url").filter(|u| u.starts_with("https://github.com/")).unwrap_or_else(|| format!("https://github.com/{}/{}/pull/{}", pr.owner, pr.repo, pr.number));
+    let detail = FeedDetail {
+        run: format!("{}/{}#{}", pr.owner, pr.repo, pr.number),
+        app: "GitHub checks".into(),
+        version: None,
+        title: Some(match s(view, "title") {
+            Some(t) => format!("#{} {}", pr.number, t),
+            None => format!("#{}", pr.number),
+        }),
+        condition: if ended { FeedCondition::Ended } else { FeedCondition::Running },
+        root: None,
+        records,
+        links: vec![FeedLink { record: None, rel: None, label: format!("{}/{}#{} checks", pr.owner, pr.repo, pr.number), url: format!("{url}/checks") }],
+        actions: Vec::new(),
+        notes: Vec::new(),
+        end: None,
+        children: Vec::new(),
+    };
+    let total = detail.records.len();
+    let progress = (!ended && total > 0).then(|| (finished * 100 / total).min(99) as u8);
+    (detail, progress)
+}
+
+/// A check's state for a feed record and what it says, or nothing for a
+/// skipped check.
+fn check_state(check: &Value) -> Option<(&'static str, Option<String>)> {
+    let up = |k: &str| check[k].as_str().unwrap_or("").to_ascii_uppercase();
+    if check["__typename"] == "StatusContext" {
+        return Some(match up("state").as_str() {
+            "SUCCESS" => ("done", None),
+            "FAILURE" | "ERROR" => ("error", Some("failed".into())),
+            _ => ("working", None),
+        });
+    }
+    match (up("status").as_str(), up("conclusion").as_str()) {
+        ("COMPLETED", "SKIPPED") => None,
+        ("COMPLETED", "SUCCESS" | "NEUTRAL" | "") => Some(("done", None)),
+        ("COMPLETED", c) => Some(("error", Some(text(&c.to_ascii_lowercase().replace('_', " "))))),
+        ("WAITING", _) => Some(("blocked", Some("waits for a deployment review".into()))),
+        ("QUEUED" | "PENDING" | "REQUESTED", _) => Some(("idle", Some("waits for a runner".into()))),
+        _ => Some(("working", None)),
+    }
+}
+
 /// A job's state for a feed record, what it waits on, and what it is doing.
 fn job_state(job: &Value, steps: &[Value]) -> (&'static str, Option<&'static str>, Option<String>) {
     match (job["status"].as_str().unwrap_or(""), job["conclusion"].as_str()) {
@@ -286,7 +462,8 @@ mod tests {
     static READS: Mutex<Vec<bool>> = parking_lot::const_mutex(Vec::new());
     static COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    fn stand_in(r: &RunRef) -> Result<(FeedDetail, Option<u8>), String> {
+    fn stand_in(t: &Target) -> Result<(FeedDetail, Option<u8>), String> {
+        let Target::Run(r) = t else { return Err("a run only".into()) };
         let done = COMPLETED.load(std::sync::atomic::Ordering::SeqCst);
         READS.lock().push(done);
         let summary = serde_json::json!({"name": "ci", "status": if done { "completed" } else { "in_progress" }});
@@ -347,6 +524,64 @@ mod tests {
         let stuck = Entry { busy: true, asked: Some(now), ..Default::default() };
         assert!(!due(&stuck, "a", true, now + REFRESH));
         assert!(due(&stuck, "a", true, now + STUCK), "a read that hung no longer holds the run");
+    }
+
+    #[test]
+    fn the_pull_request_a_checks_command_reads_is_found() {
+        let pr = |o: &str, r: &str, n: u64| Some(PrRef { owner: o.into(), repo: r.into(), number: n });
+        assert_eq!(last_checks_ref("gh pr checks 42 -R acme/app --watch"), pr("acme", "app", 42));
+        assert_eq!(last_checks_ref("gh pr checks --watch --repo=acme/app.svc 7"), pr("acme", "app.svc", 7));
+        assert_eq!(last_checks_ref("gh pr checks https://github.com/acme/app/pull/9 --watch"), pr("acme", "app", 9));
+        assert_eq!(
+            last_checks_ref("r=acme/app; twapp who https://github.com/$r/pull/1171; gh pr ready 1171 -R $r; sleep 30; gh pr checks 1171 -R $r --watch >/dev/null 2>&1"),
+            pr("acme", "app", 1171),
+            "a repository named by a variable"
+        );
+        assert_eq!(last_checks_ref("R=\"acme/app\" && gh pr checks 3 --repo \"${R}\""), pr("acme", "app", 3));
+        assert_eq!(last_checks_ref("gh pr ready https://github.com/acme/app/pull/5 && gh pr checks 5 --watch"), pr("acme", "app", 5), "the repository of the same number's URL");
+        assert_eq!(last_checks_ref("gh pr checks 5 --watch"), None, "the repository is the working directory's, which is not known");
+        assert_eq!(last_checks_ref("gh pr view 5 -R acme/app"), None);
+        assert_eq!(last_checks_ref("gh pr checks 5 -R $unknown"), None);
+    }
+
+    #[test]
+    fn a_pull_request_is_read_for_a_checks_command() {
+        let gh = GhRuns::default();
+        fn checks(t: &Target) -> Result<(FeedDetail, Option<u8>), String> {
+            let Target::Checks(pr) = t else { return Err("checks only".into()) };
+            Ok(describe_checks(pr, &serde_json::json!({"title": "t", "statusCheckRollup": [{"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS"}]})))
+        }
+        let cmd = shell("a", RunState::Running, "gh pr checks 3 -R acme/app --watch 2>&1 | tail -3");
+        let out = gh.attach(vec![cmd], Instant::now(), checks);
+        assert_eq!(out[0].feed.as_ref().unwrap().app, "GitHub checks");
+        assert_eq!(out[0].progress, Some(0));
+    }
+
+    #[test]
+    fn checks_become_records_with_failures_first() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/status/gh_runs/pr-checks.json");
+        let view: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let pr = PrRef { owner: "acme".into(), repo: "app".into(), number: 42 };
+        let (detail, progress) = describe_checks(&pr, &view);
+        assert_eq!(detail.title.as_deref(), Some("#42 Add a users command"));
+        assert_eq!(detail.condition, FeedCondition::Running);
+        let states: Vec<_> = detail.records.iter().map(|r| (r.title.clone().unwrap(), r.state.clone(), r.msg.clone())).collect();
+        assert_eq!(
+            states,
+            [
+                ("Vulnerability check".into(), "error".into(), Some("timed out".into())),
+                ("CI / Linux".into(), "working".into(), None),
+                ("CI / Darwin".into(), "idle".into(), Some("waits for a runner".into())),
+                ("CI / Plan".into(), "done".into(), None),
+                ("deploy/preview".into(), "done".into(), None),
+            ],
+            "skipped checks and the older run of Linux are left out"
+        );
+        assert_eq!(progress, Some(60), "3 of 5 finished");
+        assert_eq!(detail.links[0].url, "https://github.com/acme/app/pull/42/checks");
+
+        let (detail, progress) = describe_checks(&pr, &serde_json::json!({"statusCheckRollup": []}));
+        assert_eq!((detail.condition, progress), (FeedCondition::Running, None), "no checks yet: still to come");
     }
 
     #[test]

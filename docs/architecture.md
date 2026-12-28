@@ -286,9 +286,23 @@ time or inode changed. The file of a run that is not running
 (ended, lost or unknown), and a file that is not a feed, is removed 24 hours
 after its last write.
 
+A command that reads a pull request's checks (`gh pr checks`, usually with
+`--watch`) gets those checks as its feed (`status/gh_runs.rs`), unless a
+program's own feed already describes it. The pull request is the last `gh pr
+checks` in the command: a pull request URL, or a number with `-R`/`--repo`, or
+else the repository of a pull request URL with that number elsewhere in the
+command. Plain shell assignments earlier in the command (`r=owner/repo; ... -R
+$r`) are expanded first. One without a repository (the working directory's) is
+not read. The window reads `gh pr view --json title,url,statusCheckRollup` on
+the same schedule as a run below. Each check is a record, failed and
+unfinished ones first; a skipped check, and an older run of a check that ran
+again, are left out. The checks have ended when every one has finished, and
+none yet (just after a push) counts as still to come. The progress is the
+share of checks finished, and the pull request's checks page is its link.
+
 A command that waits on a GitHub Actions run (`gh run watch`, or a script that
-starts a workflow and waits) gets the run's jobs as its feed
-(`status/gh_runs.rs`), unless a program's own feed already describes it. The
+starts a workflow and waits) gets the run's jobs as its feed, unless a
+program's own feed already describes it. The
 run is the last `https://github.com/<owner>/<repo>/actions/runs/<id>` in the
 command or in the last 64 KiB of its output file, which `gh workflow run` and
 `gh run watch` print. The window reads the run and its jobs with `gh api` on a
