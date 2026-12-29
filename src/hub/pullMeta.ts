@@ -23,6 +23,8 @@ export interface PullMeta {
 const MAX_VALUE = 120;
 const FIELD = /^([A-Z][A-Za-z0-9]*(?:[- ][A-Za-z0-9]+){0,2}):[ \t]+(\S.*)$/;
 const LINK_DEF = /^ {0,3}\[[^\]]+\]:\s*\S+/;
+/** A line that is only an HTML comment, such as a hidden marker an agent adds. */
+const COMMENT = /^\s*<!--[\s\S]*?-->\s*$/;
 const LINK_HEADING = /^#{1,6}[ \t]+(\[[^\]]+\](?:\([^)\s]+\)|\[[^\]]*\])?)[ \t]*#*[ \t]*$/;
 const FENCE = /^ {0,3}(```|~~~)/;
 
@@ -30,13 +32,16 @@ const FENCE = /^ {0,3}(```|~~~)/;
  * a link of its own. */
 const KEEP = /(`+)[\s\S]*?\1|!?\[[^\]]*\]\([^)]*\)|<[^>\s]+>/g;
 
-/** `owner/repo#12`, or `repo#12` in the pull request's own owner, as a link
+/** `owner/repo#12`, or `repo#12` in the pull request's own owner (a name
+ * with a lowercase letter, dot or hyphen), as a link
  * to that pull request on `host`; references already in a link or code are
  * left as they are. */
 export function linkRefs(text: string, repo: string, host = "github.com"): string {
   const owner = repo.split("/")[0];
   const link = (part: string) =>
-    part.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (_whole, lead: string, name: string, n: string) => {
+    part.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (whole, lead: string, name: string, n: string) => {
+      // A bare name in capitals is a word like PR#12 or C#7, not a repository.
+      if (!name.includes("/") && !/[a-z.-]/.test(name)) return whole;
       const full = name.includes("/") ? name : `${owner}/${name}`;
       return `${lead}[${name}#${n}](https://${host}/${full}/pull/${n})`;
     });
@@ -64,10 +69,10 @@ export function pullMeta(markdown: string): PullMeta {
   const fields: PullField[] = [];
   let i = lines.length - 1;
   for (;;) {
-    while (i >= 0 && !fenced.has(i) && (lines[i].trim() === "" || LINK_DEF.test(lines[i]))) i--;
+    while (i >= 0 && !fenced.has(i) && (lines[i].trim() === "" || LINK_DEF.test(lines[i]) || COMMENT.test(lines[i]))) i--;
     let start = i;
     while (start >= 0 && !fenced.has(start) && lines[start].trim() !== "") start--;
-    const block = lines.slice(start + 1, i + 1).map((l, k) => ({ at: start + 1 + k, line: l })).filter((b) => !LINK_DEF.test(b.line));
+    const block = lines.slice(start + 1, i + 1).map((l, k) => ({ at: start + 1 + k, line: l })).filter((b) => !LINK_DEF.test(b.line) && !COMMENT.test(b.line));
     const parsed = block.map((b) => ({ at: b.at, m: FIELD.exec(b.line.trim()) }));
     if (block.length === 0 || parsed.some(({ m }) => !m || m[2].length > MAX_VALUE)) break;
     fields.unshift(...parsed.map(({ m }) => ({ key: m![1], value: m![2].replace(/\.$/, "") })));
@@ -80,16 +85,24 @@ export function pullMeta(markdown: string): PullMeta {
   const heading = first >= 0 ? LINK_HEADING.exec(lines[first]) : null;
   if (heading && !taken.has(first)) {
     taken.add(first);
-    // A reference link takes its address from the definition, which a chip
-    // shown apart from the text cannot see.
-    const ref = /^\[([^\]]+)\](?:\[([^\]]*)\])?$/.exec(heading[1]);
-    const label = ref ? (ref[2] || ref[1]).toLowerCase() : null;
-    const def = label ? lines.map((l) => /^ {0,3}\[([^\]]+)\]:\s*(\S+)/.exec(l)).find((m) => m && m[1].toLowerCase() === label) : null;
-    fields.unshift({ key: null, value: ref && def ? `[${ref[1]}](${def[2]})` : heading[1] });
+    fields.unshift({ key: null, value: heading[1] });
   }
 
+  // Reference links take their address from the definitions, which a chip
+  // shown apart from the text cannot see.
+  const defs = new Map<string, string>();
+  lines.forEach((l, k) => {
+    const m = !fenced.has(k) && /^ {0,3}\[([^\]]+)\]:\s*(\S+)/.exec(l);
+    if (m && !defs.has(m[1].toLowerCase())) defs.set(m[1].toLowerCase(), m[2]);
+  });
+  const resolve = (value: string) =>
+    value.replace(/\[([^\]]+)\](?:\[([^\]]*)\])?(?![(:])/g, (whole, text: string, label?: string) => {
+      const url = defs.get((label || text).toLowerCase());
+      return url ? `[${text}](${url})` : whole;
+    });
+
   return {
-    fields,
+    fields: fields.map((f) => ({ ...f, value: resolve(f.value) })),
     rest: lines.filter((_, k) => !taken.has(k)).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
   };
 }

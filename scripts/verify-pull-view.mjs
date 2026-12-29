@@ -91,10 +91,10 @@ try {
     }
     if (TRAILERS) {
       const fields = dialog.locator('.pull-view-fields .pull-field');
-      assert.deepEqual(await fields.allInnerTexts().then((t) => t.map((x) => x.replace(/\s+/g, ' ').trim())), [
+      assert.deepEqual(await fields.allInnerTexts().then((t) => t.map((x) => x.replace(/\s+/g, ' ').replace(' : ', ': ').trim())), [
         'WEB-7',
-        'Requires-Deployed acme/api#41',
-        'Model Some Model (1M context, high effort) in Some Harness',
+        'Requires-Deployed: acme/api#41',
+        'Model: Some Model (1M context, high effort) in Some Harness',
       ]);
       assert.equal(await fields.nth(1).locator('a').getAttribute('href'), 'https://github.com/acme/api/pull/41');
       const text = await dialog.locator('.pull-view-overview .pull-view-markdown').first().innerText();

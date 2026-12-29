@@ -289,7 +289,7 @@ const Body = memo(function Body({ text, md }: { text: string; md: Md }) {
 
 /** What the description says about itself (`pullMeta`): a chip each, the
  * value's links live, wrapping rather than cut off. */
-function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
+const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
   const inline = useMemo(() => ({ ...md, p: ({ children }: { children?: React.ReactNode }) => <>{children}</> }), [md]);
   return (
     <ul className="pull-view-fields" aria-label="About this pull request">
@@ -297,7 +297,12 @@ function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
         const plain = f.value.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
         return (
           <li key={i} className={`chip pull-field${/^(none|n\/a|-)$/i.test(plain.trim()) ? " pull-field-none" : ""}`}>
-            {f.key && <span className="pull-field-key">{f.key}</span>}
+            {f.key && (
+              <span className="pull-field-key">
+                {f.key}
+                <span className="sr-only">: </span>
+              </span>
+            )}
             <span className="pull-field-value">
               <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline}>
                 {f.value}
@@ -308,7 +313,7 @@ function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
       })}
     </ul>
   );
-}
+});
 
 function Who({ author, at, now, children }: { author: string; at: string; now: number; children?: React.ReactNode }) {
   return (

@@ -38,6 +38,14 @@ describe("pullMeta", () => {
     expect(meta.rest).toBe(["Intro.", "", long, "", "Mixed: yes", "and a sentence"].join("\n"));
   });
 
+  it("reads past a hidden marker and resolves reference links in any value", () => {
+    const body = ["Change.", "", "<!-- twapp-session: 1234 -->", "Ticket: [ABC-9] and [the spec][s]", "Model: M", "", "[abc-9]: https://t.example/ABC-9", "[s]: https://docs.example/spec"].join("\n");
+    expect(pullMeta(body).fields).toEqual([
+      { key: "Ticket", value: "[ABC-9](https://t.example/ABC-9) and [the spec](https://docs.example/spec)" },
+      { key: "Model", value: "M" },
+    ]);
+  });
+
   it("does not take a URL or a heading with words besides the link", () => {
     const body = "## Fix for [ABC-1](https://x)\n\nhttps://example.com: see";
     expect(pullMeta(body).fields).toEqual([]);
@@ -56,6 +64,11 @@ describe("linkRefs", () => {
       expect(linkRefs(text, "acme/w")).toBe(text);
     }
     expect(linkRefs("`o/r#1` then o/r#2", "acme/w")).toBe("`o/r#1` then [o/r#2](https://github.com/o/r/pull/2)");
+  });
+
+  it("leaves capitalized words like PR#12 or C#7 as written", () => {
+    expect(linkRefs("PR#12, GH#3, C#7", "acme/w")).toBe("PR#12, GH#3, C#7");
+    expect(linkRefs("Service.Api#4", "acme/w")).toBe("[Service.Api#4](https://github.com/acme/Service.Api/pull/4)");
   });
 
   it("uses the forge's host", () => {
