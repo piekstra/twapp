@@ -47,8 +47,8 @@ import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
 import Overview from "./Overview";
 import CommandPalette, { type PaletteCommand } from "./CommandPalette";
-import SwitchNote, { type Switch } from "./SwitchNote";
-import { moveStands, moveTo } from "./switchMove";
+import SwitchNote from "./SwitchNote";
+import { moveStands, moveTo, type Switch } from "./switchMove";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
 type UpdateInfo = { latestVersion: string; releaseNotes: string; releaseUrl: string; downloadUrl: string };

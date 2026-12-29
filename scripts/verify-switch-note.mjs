@@ -76,6 +76,28 @@ async function check(theme, options = {}, label = 'wide') {
   await page.keyboard.press('Enter');
   await note.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea')), true, 'the keyboard is back in the terminal');
+
+  // An answer the card sends into its session moves there too, and the card
+  // stays where it was under the pointer.
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      const out = await invoke(cmd, args);
+      return cmd === 'hub_ask_close' ? true : out;
+    };
+  });
+  await page.locator('.rail-row').filter({ hasText: before }).first().click();
+  await page.waitForTimeout(1100);
+  for (let i = 0; i < 4 && !(await card.innerText()).includes('Which numerals'); i++) await card.getByRole('button', { name: 'Next' }).click();
+  const decider = (await link.innerText()).trim();
+  const cardTop = (await box(page, '.ask-card')).y;
+  await page.waitForTimeout(1100);
+  await card.getByRole('button', { name: 'Tall numerals', exact: true }).click();
+  await note.waitFor();
+  assert.match(await note.innerText(), new RegExp(`Now in\\s+${decider}`), 'an answer sent into its session moves there');
+  assert.equal(await shown(page), decider);
+  if (await card.count()) assert.equal((await box(page, '.ask-card')).y, cardTop, 'the card does not move');
+  await page.screenshot({ path: path.join(dir, `switch-answer-${label}-${theme}.png`) });
   await page.close();
 }
 

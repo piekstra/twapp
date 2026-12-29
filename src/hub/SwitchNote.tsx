@@ -1,20 +1,12 @@
 import { useEffect, useState } from "react";
 import type { SessionView } from "./api";
+import type { Switch } from "./switchMove";
 
 /** How long the note stays when the pointer is not on it. */
 export const SWITCH_NOTE_MS = 6000;
 
-/** A move to another session that the user did not make in the list, such as
- * the card's answer going to the session it came from. */
-export interface Switch {
-  to: string;
-  from: string | null;
-  /** Counts moves, so a second one restarts the note and its flash. */
-  n: number;
-}
-
 /**
- * Says, above the card, which session the window moved to, with a way back,
+ * Says, under the card, which session the window moved to, with a way back,
  * so a move made by the card is seen as one. The window also tints the
  * terminal's edge in that session's color for a moment (`.switch-edge`) and
  * says the move on its own status line.

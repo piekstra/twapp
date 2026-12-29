@@ -1,4 +1,11 @@
-import type { Switch } from "./SwitchNote";
+/** A move to another session that the user did not make in the list, such as
+ * the card's answer going to the session it came from. */
+export interface Switch {
+  to: string;
+  from: string | null;
+  /** Counts moves, so a second one restarts the note and its flash. */
+  n: number;
+}
 
 /** The move the card makes to `key` from `selected`; none when it is already there. */
 export function moveTo(prev: Switch | null, key: string, selected: string | null): Switch | null {

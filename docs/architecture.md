@@ -671,7 +671,7 @@ item: the session may be told twice, never not at all.
   screen, which shows the dialog itself. When the card moves the window to
   another session (its session name, or an answer sent into that session),
   the terminal's edge flashes in that session's color and
-  `hub/SwitchNote.tsx` sits above the card for six seconds (held while the
+  `hub/SwitchNote.tsx` sits under the card (which stays where it was, under the pointer) for six seconds (held while the
   pointer or the keyboard is on it) with the session's name and Back (`⌘[`),
   said on a status line that is always there; a move the user makes anywhere
   else, or the overview, ends it (`hub/switchMove.ts`). Three rules keep a click or a key from

@@ -58,7 +58,7 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
   onPreview: (path: string, session: string) => void;
   /** Give the keyboard back to the terminal. */
   onLeave: () => void;
-  /** Shown above the card, in the same corner. */
+  /** Shown under the card, in the same corner, so the card does not move. */
   note?: React.ReactNode;
 }) {
   const [aside, setAside] = useState(loadAside);
@@ -173,18 +173,17 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
     return (
       <div className="ask-corner">
         {status}
-        {note}
         {items.length > 0 && <button className="ask-count" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpened(true)} title="Show what waits on you (⌘⇧A)">
           {items.length} waiting on you
         </button>}
         {check && <div className="ask-card"><CheckLine check={check} /></div>}
+        {note}
       </div>
     );
   }
   return (
     <div className="ask-corner">
       {status}
-      {note}
       <div
         ref={ref}
         className="ask-card"
@@ -263,6 +262,7 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
         </div>
         {check && <CheckLine check={check} />}
       </div>
+      {note}
     </div>
   );
 }
