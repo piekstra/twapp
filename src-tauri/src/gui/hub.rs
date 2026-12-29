@@ -3688,7 +3688,9 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         } else {
             None
         };
-        a.close(status, answer.as_deref().or(note), "user");
+        // A hand-back always closes with its own note, so it stays one.
+        let answer = if yours { None } else { answer.as_deref() };
+        a.close(status, answer.or(note), "user");
         Ok(())
     })?;
     // An approval is read by the process that asked for it.

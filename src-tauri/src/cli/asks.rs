@@ -186,9 +186,15 @@ impl Ask {
         self.delivered_at = None;
     }
 
-    /// Whether the user handed this action back for the session to do.
+    /// Whether the user handed this action back for the session to do: closed
+    /// by the user from the window with the hand-back note. The session's own
+    /// `action done` closes as the agent, so it cannot grant itself the
+    /// go-ahead.
     pub fn handed_back(&self) -> bool {
-        self.kind == AskKind::Action && self.status == AskStatus::Done && self.answer.as_deref() == Some(HANDED_BACK)
+        self.kind == AskKind::Action
+            && self.status == AskStatus::Done
+            && self.closed_by.as_deref() == Some("user")
+            && self.answer.as_deref() == Some(HANDED_BACK)
     }
 
     /// The text sent to the session when the user answers or finishes it
@@ -1157,6 +1163,9 @@ fn kind_command(kind: AskKind) -> &'static str {
 }
 
 fn close_cmd(id: &str, status: AskStatus, note: Option<String>, dir: Option<String>) -> Result<(), String> {
+    if note.as_deref().map(str::trim) == Some(HANDED_BACK) {
+        return Err("only the user hands an action back, from the window".into());
+    }
     update(&resolve_dir(dir.as_deref()), id, |a| {
         a.close(status, note.as_deref(), "agent");
         Ok(())
@@ -1566,6 +1575,10 @@ mod tests {
         assert!(!text.contains("rm -rf"), "the session's own context is not passed back as the user's go-ahead");
         ask.close(AskStatus::Done, None, "user");
         assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "done is still done");
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "agent");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "the session cannot hand an action back to itself");
+        let err = close_cmd(&ask.id, AskStatus::Done, Some(HANDED_BACK.into()), Some(d.to_string_lossy().into_owned())).unwrap_err();
+        assert!(err.contains("only the user"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
