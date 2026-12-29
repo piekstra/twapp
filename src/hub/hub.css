@@ -6839,9 +6839,12 @@ button.pull-title:focus-visible,
   align-items: baseline;
   gap: 6px;
   max-width: min(420px, 100%);
-  height: 22px;
-  padding: 0 8px;
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
   font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
   color: var(--text-1);
   background: var(--surface-2);
 }
@@ -6850,25 +6853,27 @@ button.pull-title:focus-visible,
   flex: none;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .pull-field-value {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .pull-field-none .pull-field-value {
-  color: var(--text-3);
+  color: var(--text-2);
+  font-style: italic;
 }
 
 .pull-field a {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
-.pull-field a:hover {
-  text-decoration: underline;
+.pull-field a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
 }

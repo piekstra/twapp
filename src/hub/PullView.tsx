@@ -9,7 +9,7 @@ import type { GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
 import { pullViewApi, sinceLabel, type Outcome, type PullEvent, type PullDeploy, type PullPicture, type PullThread, type PullView as View } from "./api";
 import { hunkTail, type DiffLine } from "./pullDiff";
 import { quietThread, standing, withoutPictures } from "./pullSummary";
-import { pullMeta, type PullField } from "./pullMeta";
+import { linkRefs, pullMeta, type PullField } from "./pullMeta";
 import { PULL_STATE } from "./SessionDetails";
 
 type Tab = "overview" | "conversation" | "checks" | "commits";
@@ -97,7 +97,15 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
   }, []);
 
   const md = useMemo(() => markdownComponents(onPreview), [onPreview]);
-  const meta = useMemo(() => (view ? pullMeta(withoutPictures(view.body), view.repo, view.forge) : null), [view]);
+  // Parsed apart from the forge; references become links only where the
+  // forge's pull request URLs have GitHub's shape.
+  const meta = useMemo(() => {
+    if (!view) return null;
+    const parsed = pullMeta(withoutPictures(view.body));
+    if (view.forge !== "GitHub") return parsed;
+    const host = new URL(view.url).host;
+    return { ...parsed, fields: parsed.fields.map((f) => ({ ...f, value: linkRefs(f.value, view.repo, host) })) };
+  }, [view]);
 
   // On the window, since focus falls to the page when a picture opened from
   // the view closes; in the capture phase, to see whether a picture is open
@@ -280,7 +288,7 @@ const Body = memo(function Body({ text, md }: { text: string; md: Md }) {
 });
 
 /** What the description says about itself (`pullMeta`): a chip each, the
- * value's links live, the whole value on hover. */
+ * value's links live, wrapping rather than cut off. */
 function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
   const inline = useMemo(() => ({ ...md, p: ({ children }: { children?: React.ReactNode }) => <>{children}</> }), [md]);
   return (
@@ -288,7 +296,7 @@ function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
       {fields.map((f, i) => {
         const plain = f.value.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
         return (
-          <li key={i} className={`chip pull-field${/^(none|n\/a|-)$/i.test(plain.trim()) ? " pull-field-none" : ""}`} title={f.key ? `${f.key}: ${plain}` : plain}>
+          <li key={i} className={`chip pull-field${/^(none|n\/a|-)$/i.test(plain.trim()) ? " pull-field-none" : ""}`}>
             {f.key && <span className="pull-field-key">{f.key}</span>}
             <span className="pull-field-value">
               <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline}>

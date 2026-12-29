@@ -9,7 +9,7 @@
 export interface PullField {
   /** The trailer's key; null for the link heading. */
   key: string | null;
-  /** Markdown, with references to pull requests made into links. */
+  /** Markdown, as written. */
   value: string;
 }
 
@@ -26,16 +26,30 @@ const LINK_DEF = /^ {0,3}\[[^\]]+\]:\s*\S+/;
 const LINK_HEADING = /^#{1,6}[ \t]+(\[[^\]]+\](?:\([^)\s]+\)|\[[^\]]*\])?)[ \t]*#*[ \t]*$/;
 const FENCE = /^ {0,3}(```|~~~)/;
 
-/** `owner/repo#12`, or `repo#12` in the pull request's own owner, as a link. */
+/** Links, code spans and autolinks, which a reference inside must not become
+ * a link of its own. */
+const KEEP = /(`+)[\s\S]*?\1|!?\[[^\]]*\]\([^)]*\)|<[^>\s]+>/g;
+
+/** `owner/repo#12`, or `repo#12` in the pull request's own owner, as a link
+ * to that pull request on `host`; references already in a link or code are
+ * left as they are. */
 export function linkRefs(text: string, repo: string, host = "github.com"): string {
   const owner = repo.split("/")[0];
-  return text.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (_whole, lead: string, name: string, n: string) => {
-    const full = name.includes("/") ? name : `${owner}/${name}`;
-    return `${lead}[${name}#${n}](https://${host}/${full}/pull/${n})`;
-  });
+  const link = (part: string) =>
+    part.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (_whole, lead: string, name: string, n: string) => {
+      const full = name.includes("/") ? name : `${owner}/${name}`;
+      return `${lead}[${name}#${n}](https://${host}/${full}/pull/${n})`;
+    });
+  let out = "";
+  let at = 0;
+  for (const m of text.matchAll(KEEP)) {
+    out += link(text.slice(at, m.index)) + m[0];
+    at = m.index! + m[0].length;
+  }
+  return out + link(text.slice(at));
 }
 
-export function pullMeta(markdown: string, repo: string, forge = "GitHub"): PullMeta {
+export function pullMeta(markdown: string): PullMeta {
   const lines = markdown.split("\n");
   const fenced = new Set<number>();
   for (let i = 0, open = false; i < lines.length; i++) {
@@ -74,9 +88,8 @@ export function pullMeta(markdown: string, repo: string, forge = "GitHub"): Pull
     fields.unshift({ key: null, value: ref && def ? `[${ref[1]}](${def[2]})` : heading[1] });
   }
 
-  const github = forge === "GitHub";
   return {
-    fields: fields.map((f) => ({ ...f, value: github ? linkRefs(f.value, repo) : f.value })),
+    fields,
     rest: lines.filter((_, k) => !taken.has(k)).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
   };
 }
