@@ -101,7 +101,23 @@ async function check(theme, options = {}, label = 'wide') {
   await page.close();
 }
 
+// With reduced motion, no flash and no slide; the note still says the move.
+async function reduced(theme) {
+  const page = await open(theme);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const card = page.locator('.ask-card');
+  await card.waitFor();
+  await page.waitForTimeout(1100);
+  await card.locator('.ask-card-from .link-button').click();
+  const note = page.locator('.switch-note');
+  await note.waitFor();
+  assert.equal(await page.locator('.switch-edge').evaluate((e) => getComputedStyle(e).display), 'none', 'no flash');
+  assert.equal(await note.evaluate((e) => getComputedStyle(e).animationName), 'none', 'no slide');
+  await page.close();
+}
+
 try {
+  await Promise.all(['light', 'dark'].map(reduced));
   await Promise.all(['light', 'dark'].flatMap((theme) => [
     check(theme),
     check(theme, { width: 900, height: 600, layout: { sidebarWidth: 480 } }, 'narrow'),

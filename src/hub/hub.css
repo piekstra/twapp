@@ -6881,7 +6881,7 @@ button.pull-title:focus-visible,
 .switch-note kbd {
   margin-left: 4px;
   font-family: var(--font-ui);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 @keyframes switch-note-in {
