@@ -668,8 +668,16 @@ item: the session may be told twice, never not at all.
   is free text; it is due when it names no condition, or a date or time that
   has come (`isDue`). Permission dialogs reach the window apart from the asks
   (`SessionView.dialogs`) and show on the card alone, except in the session on
-  screen, which shows the dialog itself. Three rules keep a click or a key
-  from landing by accident:
+  screen, which shows the dialog itself. When the card moves the window to
+  another session (its session name, or an answer sent into that session),
+  the terminal's edge flashes in that session's color and
+  `hub/SwitchNote.tsx` sits under the card (which stays where it was, under the pointer) for six seconds (held while the
+  pointer or the keyboard is on it) with the session's name and Back (`⌘[`),
+  said on a status line that is always there; a move the user makes anywhere
+  else, or the overview, ends it (`hub/switchMove.ts`, wired by
+  `hub/useSwitchMove.ts`, which reads the selection when the move happens:
+  an answer's move comes only after its request returns). Three rules keep a click or a key from
+  landing by accident:
   - A press on the card is kept from moving the focus, apart from text fields
     and text to select; only `⌘⇧A` focuses it. When its item goes while the
     keyboard is in it, the focus stays on the card, and goes back to the

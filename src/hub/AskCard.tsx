@@ -48,7 +48,7 @@ function CheckLine({ check }: { check: AskCheckView }) {
  * Later folds it to a count. It takes the keyboard only from `⌘⇧A` or a click
  * into its text field.
  */
-export default function AskCard({ sessions, check, viewing, now, onSelect, onPreview, onLeave }: {
+export default function AskCard({ sessions, check, viewing, now, onSelect, onPreview, onLeave, note }: {
   sessions: SessionView[];
   check: AskCheckView | null;
   /** The session whose agent is on screen. */
@@ -58,6 +58,8 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
   onPreview: (path: string, session: string) => void;
   /** Give the keyboard back to the terminal. */
   onLeave: () => void;
+  /** Shown under the card, in the same corner, so the card does not move. */
+  note?: React.ReactNode;
 }) {
   const [aside, setAside] = useState(loadAside);
   const [opened, setOpened] = useState(false);
@@ -175,6 +177,7 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
           {items.length} waiting on you
         </button>}
         {check && <div className="ask-card"><CheckLine check={check} /></div>}
+        {note}
       </div>
     );
   }
@@ -259,6 +262,7 @@ export default function AskCard({ sessions, check, viewing, now, onSelect, onPre
         </div>
         {check && <CheckLine check={check} />}
       </div>
+      {note}
     </div>
   );
 }

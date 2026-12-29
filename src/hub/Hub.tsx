@@ -47,6 +47,8 @@ import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
 import Overview from "./Overview";
 import CommandPalette, { type PaletteCommand } from "./CommandPalette";
+import SwitchNote from "./SwitchNote";
+import { useSwitchMove } from "./useSwitchMove";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
 type UpdateInfo = { latestVersion: string; releaseNotes: string; releaseUrl: string; downloadUrl: string };
@@ -347,6 +349,11 @@ export default function Hub() {
   const goBack = useCallback(() => {
     if (previous) selectSession(previous.key);
   }, [previous, selectSession]);
+
+  // A move the card made: said over the terminal until it times out or the
+  // user goes elsewhere.
+  const focusTerminal = useCallback(() => manager.focus(), [manager]);
+  const move = useSwitchMove({ selected, showingTerminal, sessions, selectSession, focus: focusTerminal, previous, goBack });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -1179,6 +1186,12 @@ export default function Hub() {
                 manager.pasteImage();
               }}
             />
+            {/* Always there, since a live region added with its words already
+                in it often goes unsaid. */}
+            <span className="sr-only" role="status">{move.target ? `Now in ${move.target.name}.${move.from ? " ⌘[ goes back." : ""}` : ""}</span>
+            {move.moved && move.target && showingTerminal && (
+              <div key={move.moved.n} className="switch-edge" style={{ borderColor: move.target.color }} aria-hidden="true" />
+            )}
             {current && activeTab === "main" && (
               <RunPill
                 key={current.key}
@@ -1195,9 +1208,10 @@ export default function Hub() {
                 check={hub.askCheck}
                 viewing={showingTerminal && activeTab === "main" ? current.key : null}
                 now={now}
-                onSelect={selectSession}
+                onSelect={move.moveFromCard}
                 onPreview={(path, key) => previewRef.current?.open(path, key)}
                 onLeave={() => manager.focus()}
+                note={move.moved && move.target && <SwitchNote move={move.moved} to={move.target} from={move.from} onBack={move.moveBack} onDone={move.endMove} />}
               />
             )}
             {/* ptyd types the harness command into a login shell, so the
