@@ -1654,6 +1654,18 @@ impl Hub {
         }
     }
 
+    /// Select the session `key` when it is open in the window and a quick task
+    /// not done yet. Returns whether it was.
+    pub fn select_open_quick_task(&self, key: &str) -> bool {
+        let open = self.inner.lock().sessions.iter().any(|s| s.key == key);
+        if !open || !quick_task_open(read_session(Path::new(key)).ok().as_ref()) {
+            return false;
+        }
+        self.select(key);
+        self.emit_changed();
+        true
+    }
+
     pub fn select(&self, key: &str) {
         let previous = self.inner.lock().selected.clone();
         if let Some(prev) = previous.filter(|p| p != key) {
@@ -3650,6 +3662,11 @@ pub fn hub_blocker_send(key: String, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a session's data is a quick task that is not done yet.
+pub fn quick_task_open(data: Option<&crate::cli::session::SessionData>) -> bool {
+    data.and_then(|d| d.quick_task.as_ref()).is_some_and(|t| t.done.is_none())
+}
+
 /// Close a decision, action or follow-up from the window: `answered` (with
 /// the answer), `done`, `dropped`, `here` (a follow-up picked up in its
 /// session) or `yours` (an action handed back for the session to do itself). With `send`, the outcome is pasted into
@@ -4505,6 +4522,17 @@ mod tests {
         let dismissed = vec!["Session cookie rewrite".to_string()];
         assert_eq!(name_suggestion("login fix", Some(&summary("session cookie rewrite ")), &dismissed), None);
         assert_eq!(name_suggestion("login fix", None, &none), None);
+    }
+
+    #[test]
+    fn only_a_quick_task_not_done_counts_as_open() {
+        let mut data: crate::cli::session::SessionData = serde_json::from_value(serde_json::json!({"session_id": "a", "name": "Free up disk space"})).unwrap();
+        assert!(!quick_task_open(Some(&data)), "a session that is not a quick task");
+        data.quick_task = Some(Default::default());
+        assert!(quick_task_open(Some(&data)));
+        data.quick_task.as_mut().unwrap().done = Some(serde_json::from_value(serde_json::json!({"summary": "freed 30 GB", "at": "2099-01-01T09:00:00Z"})).unwrap());
+        assert!(!quick_task_open(Some(&data)), "done");
+        assert!(!quick_task_open(None), "gone");
     }
 
     #[test]

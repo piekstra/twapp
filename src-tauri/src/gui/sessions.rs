@@ -424,6 +424,57 @@ fn open_in_hub(args: &[String]) -> Result<String, String> {
         .open_argv(args, true)
 }
 
+/// The harness `provider` names, checked to be configured and found on PATH.
+fn launchable(provider: AgentProvider) -> Result<AgentProvider, String> {
+    let configured = crate::cli::config::get_configured_agent_providers();
+    if !configured.contains(&provider) {
+        return Err(format!("{} is not configured in twapp", provider.display_name()));
+    }
+    if crate::cli::config::locate_agent_provider_binary(provider).is_none() {
+        return Err(format!("{} is configured but its command was not found on PATH", provider.display_name()));
+    }
+    Ok(provider)
+}
+
+/// The disk cleanup quick task this window started, while it may still be
+/// open; held while one is being started, so two clicks start one.
+static DISK_CLEANUP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Start the quick task that frees disk space for every session, with the
+/// disk's current reading in its brief, or select the one this window
+/// started while it is open and not done. Returns its key.
+#[tauri::command]
+pub async fn start_disk_cleanup() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let hub = super::hub::hub().ok_or_else(|| "hub is not running".to_string())?;
+        let mut started = DISK_CLEANUP.lock().map_err(|e| e.to_string())?;
+        if let Some(key) = started.as_deref() {
+            if hub.select_open_quick_task(key) {
+                return Ok(key.to_string());
+            }
+        }
+        let state = crate::cli::disk::state().ok_or_else(|| "could not read the disk".to_string())?;
+        let provider = launchable(crate::cli::config::GlobalConfig::load()?.agent_provider)?;
+        let result = crate::cli::create_session_core(
+            None,
+            Some(crate::cli::disk::CLEANUP_NAME.to_string()),
+            None,
+            None,
+            provider,
+            false,
+            None,
+            None,
+            false,
+            crate::cli::NewSession { quick: true, brief: Some(crate::cli::disk::cleanup_brief(&state)), ..Default::default() },
+        )?;
+        let key = open_in_hub(&result.app_args)?;
+        *started = Some(key.clone());
+        Ok(key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn create_and_launch_session(
     ticket: Option<String>,
@@ -436,19 +487,7 @@ pub async fn create_and_launch_session(
 ) -> Result<String, String> {
     let provider = AgentProvider::parse(&provider)
         .ok_or_else(|| format!("Unknown agent harness: {}", provider))?;
-    let configured = crate::cli::config::get_configured_agent_providers();
-    if !configured.contains(&provider) {
-        return Err(format!(
-            "{} is not configured in twapp",
-            provider.display_name()
-        ));
-    }
-    if crate::cli::config::locate_agent_provider_binary(provider).is_none() {
-        return Err(format!(
-            "{} is configured but its command was not found on PATH",
-            provider.display_name()
-        ));
-    }
+    let provider = launchable(provider)?;
     if chrome && provider != AgentProvider::Claude {
         return Err("Chrome mode is only supported by the Claude harness".to_string());
     }

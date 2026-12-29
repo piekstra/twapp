@@ -1059,7 +1059,11 @@ export default function Hub() {
           <div className="window-banners">
             {hub.restart && <RestartNote restart={hub.restart} onSelect={hub.select} />}
             {hub.disk && showDiskNote && (
-              <DiskNote disk={hub.disk} onDismiss={(level) => setDiskDismissed((before) => dismissAt(before, level))} />
+              <DiskNote
+                disk={hub.disk}
+                onDismiss={(level) => setDiskDismissed((before) => dismissAt(before, level))}
+                onCleanUp={async () => selectSession(await invoke<string>("start_disk_cleanup"))}
+              />
             )}
             {owed.map((s) => <OwedNote key={s.key} session={s} onSelect={hub.select} />)}
             {slackStopped.map((r) => <SlackNote key={`${r.route} ${r.error}`} route={r} />)}
