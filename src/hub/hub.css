@@ -6824,6 +6824,60 @@ button.pull-title:focus-visible,
 .transcript article header { justify-content: space-between; margin-bottom: 6px; }
 .transcript article div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
 
+/* What the description says about itself: trailers and the ticket heading. */
+.pull-view-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pull-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(420px, 100%);
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--text-1);
+  background: var(--surface-2);
+}
+
+.pull-field-key {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.pull-field-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pull-field-none .pull-field-value {
+  color: var(--text-2);
+  font-style: italic;
+}
+
+.pull-field a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pull-field a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
 /* --- Moves the card made to another session --- */
 
 .switch-edge {

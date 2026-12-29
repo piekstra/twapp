@@ -1675,6 +1675,23 @@ checks, requested changes, open threads, then what waits and what is done),
 its deployments, the description with its pictures taken out, the pictures
 as a gallery, and the latest comments and reviews.
 
+What a description says about itself shows as chips under the head, on every
+tab, and is left out of the overview's description (`hub/pullMeta.ts`): the
+`Key: value` lines its last paragraphs consist of (git's trailer form, such
+as `Requires-Deployed: owner/repo#12` or `Model: ...`; a value over 120
+characters is prose and ends the run), and a first heading that is only a
+link, such as a ticket, with a reference link resolved from its definition.
+Hidden comment lines among the trailers (such as twapp's session marker) are
+skipped, and reference links in any value are resolved from the
+description's definitions. On GitHub, `PullView` makes an `owner/repo#12`,
+or a `repo#12` (the pull request's own owner) whose name has a lowercase
+letter, dot or hyphen, so `PR#12` stays a word, in a value a link on the pull request's own host, which
+opens the review view; one already inside a link or a code span is left as
+written. The parser knows no forge: `linkRefs` takes the forge's address
+for a pull request, which `PullView` gives as GitHub's. The overview's
+description is the text as written when nothing was taken. Lines like these in the middle
+of the text stay where they are, since there they may be prose.
+
 It reads the pull request when it opens, with `hub_pull_view`, and keeps
 nothing: `gui/pull_view/` builds one provider-neutral `PullView` and each
 forge has an adapter that fills it. GitHub's (`github.rs`) reads the pull

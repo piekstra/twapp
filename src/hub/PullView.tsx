@@ -9,6 +9,7 @@ import type { GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
 import { pullViewApi, sinceLabel, type Outcome, type PullEvent, type PullDeploy, type PullPicture, type PullThread, type PullView as View } from "./api";
 import { hunkTail, type DiffLine } from "./pullDiff";
 import { quietThread, standing, withoutPictures } from "./pullSummary";
+import { linkRefs, pullMeta, type PullField } from "./pullMeta";
 import { PULL_STATE } from "./SessionDetails";
 
 type Tab = "overview" | "conversation" | "checks" | "commits";
@@ -27,6 +28,8 @@ const OUTCOME_MARK: Record<Outcome, string> = { failure: "✕", pending: "●", 
 const REVIEW_STATE = { approved: "approved", changes_requested: "requested changes", commented: "commented", dismissed: "review dismissed" } as const;
 
 const REMARK = [remarkGfm];
+/** What a chip's value may render as. */
+const INLINE = ["a", "code", "em", "strong", "del"];
 // Descriptions and comments carry HTML (details, tables, hidden comments);
 // it renders through the sanitizer's GitHub rules, less pictures, which the
 // view shows from the forge's own copies, so nothing loads from an author's
@@ -96,6 +99,17 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
   }, []);
 
   const md = useMemo(() => markdownComponents(onPreview), [onPreview]);
+  // Parsed apart from the forge; references become links with GitHub's
+  // address for a pull request. TODO: with a second forge, the adapter sends
+  // that address with the view, so a second forge needs no change here.
+  const meta = useMemo(() => {
+    if (!view) return null;
+    const parsed = pullMeta(withoutPictures(view.body));
+    if (view.forge !== "GitHub") return parsed;
+    const host = new URL(view.url).host;
+    const href = (fullName: string, n: string) => `https://${host}/${fullName}/pull/${n}`;
+    return { ...parsed, fields: parsed.fields.map((f) => ({ ...f, value: linkRefs(f.value, view.repo, href) })) };
+  }, [view]);
 
   // On the window, since focus falls to the page when a picture opened from
   // the view closes; in the capture phase, to see whether a picture is open
@@ -219,6 +233,7 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
               </span>
             </div>
           )}
+          {meta && meta.fields.length > 0 && <Fields fields={meta.fields} md={md} />}
           {view && (
             <div className="pull-view-tabs" role="tablist" aria-label="Pull request">
               {TABS.map(({ key, label }, i) => {
@@ -252,7 +267,7 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
         <div className="pull-view-body" id="pull-view-panel" role={view ? "tabpanel" : undefined} aria-labelledby={view ? `pull-tab-${tab}` : undefined}>
           {error && <div className="file-preview-error">{error}</div>}
           {!view && !error && <div className="file-preview-loading">Reading the pull request…</div>}
-          {view && tab === "overview" && <Overview view={view} now={readAt} md={md} onTab={setTab} onGallery={gallery} />}
+          {view && tab === "overview" && <Overview view={view} description={meta?.rest ?? ""} now={readAt} md={md} onTab={setTab} onGallery={gallery} />}
           {view && tab === "conversation" && <Conversation view={view} now={readAt} md={md} onGallery={gallery} />}
           {view && tab === "checks" && <Checks view={view} />}
           {view && tab === "commits" && <Commits view={view} now={readAt} />}
@@ -273,6 +288,35 @@ const Body = memo(function Body({ text, md }: { text: string; md: Md }) {
         {shown}
       </Markdown>
     </div>
+  );
+});
+
+/** What the description says about itself (`pullMeta`): a chip each, the
+ * value's links live, wrapping rather than cut off. */
+const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: Md }) {
+  const inline = useMemo(() => ({ ...md, p: ({ children }: { children?: React.ReactNode }) => <>{children}</> }), [md]);
+  return (
+    <ul className="pull-view-fields" aria-label="About this pull request">
+      {fields.map((f, i) => {
+        return (
+          <li key={i} className={`chip pull-field${f.none ? " pull-field-none" : ""}`}>
+            {f.key && (
+              <span className="pull-field-key">
+                {f.key}
+                <span className="sr-only">: </span>
+              </span>
+            )}
+            <span className="pull-field-value">
+              {/* A value is one line of inline text: `-` or `1. x` is not a list, so a
+                  mark that would start a block is escaped. */}
+              <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline} allowedElements={INLINE} unwrapDisallowed>
+                {f.value.replace(/^(\s*)([-+*#>]|\d+[.)])/, "$1\\$2")}
+              </Markdown>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 });
 
@@ -310,7 +354,7 @@ function Pictures({ pictures, all, onGallery, now, small }: { pictures: PullPict
   );
 }
 
-function Overview({ view, now, md, onTab, onGallery }: { view: View; now: number; md: Md; onTab: (t: Tab) => void; onGallery: (p: PullPicture[], i: number) => void }) {
+function Overview({ view, description, now, md, onTab, onGallery }: { view: View; description: string; now: number; md: Md; onTab: (t: Tab) => void; onGallery: (p: PullPicture[], i: number) => void }) {
   const items = standing(view);
   const body = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -318,7 +362,7 @@ function Overview({ view, now, md, onTab, onGallery }: { view: View; now: number
   useEffect(() => {
     const el = body.current;
     if (el) setTall(el.scrollHeight > FOLDED_HEIGHT + 40);
-  }, [view.body]);
+  }, [description]);
   const latest = view.timeline.filter((e) => e.from === "person").slice(-LATEST_EVENTS).reverse();
   return (
     <div className="pull-view-overview">
@@ -340,7 +384,7 @@ function Overview({ view, now, md, onTab, onGallery }: { view: View; now: number
       {view.deploys.length > 0 && <Deploys deploys={view.deploys} now={now} merged={view.state === "merged"} />}
       <section className="pull-view-section" aria-label="Description">
         <div ref={body} className={`pull-view-summary${tall && !expanded ? " folded" : ""}`} style={tall && !expanded ? { maxHeight: FOLDED_HEIGHT } : undefined}>
-          {withoutPictures(view.body) ? <Body text={view.body} md={md} /> : <div className="pull-view-empty">No description.</div>}
+          {description ? <Body text={description} md={md} /> : <div className="pull-view-empty">No description.</div>}
         </div>
         {tall && (
           <button className="button ghost small" onClick={() => setExpanded(!expanded)}>
