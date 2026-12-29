@@ -98,7 +98,8 @@ export function pullMeta(markdown: string): PullMeta {
     let start = i;
     while (start >= 0 && !fenced.has(start) && lines[start].trim() !== "") start--;
     const block = lines.slice(start + 1, i + 1).map((l, k) => ({ at: start + 1 + k, line: l })).filter((b) => !LINK_DEF.test(b.line) && !COMMENT.test(b.line));
-    const parsed = block.map((b) => ({ at: b.at, m: FIELD.exec(b.line.trim()) }));
+    // Trailers start at the line's start; an indented one is code or a list item's.
+    const parsed = block.map((b) => ({ at: b.at, m: /^\s/.test(b.line) ? null : FIELD.exec(b.line.trimEnd()) }));
     if (block.length === 0 || parsed.some(({ m }) => !m || m[2].length > MAX_VALUE)) break;
     fields.unshift(...parsed.map(({ m }) => ({ key: m![1], value: m![2].replace(/\.$/, ""), none: false })));
     parsed.forEach(({ at }) => taken.add(at));

@@ -64,6 +64,12 @@ describe("pullMeta", () => {
     expect(pullMeta(`${code}\n\nModel: M`).rest).toBe(code);
   });
 
+  it("leaves indented lines: code and a list item's paragraph", () => {
+    for (const body of ["Log:\n\n    Status: 200\n    Took: 3ms", "1. Click X.\n\n   Expected: the chip shows."]) {
+      expect(pullMeta(body)).toEqual({ fields: [], rest: body });
+    }
+  });
+
   it("does not take a URL or a heading with words besides the link", () => {
     const body = "## Fix for [ABC-1](https://x)\n\nhttps://example.com: see";
     expect(pullMeta(body).fields).toEqual([]);
