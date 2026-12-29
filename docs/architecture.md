@@ -1868,8 +1868,13 @@ up space button (`start_disk_cleanup`) starts a quick task named "Free up disk
 space" with the reading in its brief (`disk::cleanup_brief`): find what takes
 the space on the whole disk, since each session cleans only its own files,
 delete what can be rebuilt or downloaded again and no process uses, record a
-decision for anything else, and mark itself done, which archives it. While
-one is open and not done, the button opens it instead of starting another.
+decision for anything else, and mark itself done, which archives it. The
+user's own files and Docker volumes are named as never to delete. While the
+task this window started is open and not done (`hub::quick_task_open`), the
+button selects it instead of starting another; it is tracked by key, not by
+name, and a lock makes two clicks start one. It is window-only: an agent
+that sees the disk low cleans its own files, and the user decides when a
+session should clean the whole disk.
 
 When free space falls under a threshold, the sessions working at that moment
 (`Hub::working_sessions`) each get one message, sent once the session waits

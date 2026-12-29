@@ -118,9 +118,11 @@ export default function DiskNote({ disk, onDismiss, onCleanUp }: { disk: DiskSta
         </span>
         <button
           className="button small"
-          disabled={starting}
+          aria-disabled={starting}
           title="Start a quick task that frees space on the whole disk, not only what one session made, and closes once done"
           onClick={async () => {
+            // Kept focusable while starting, so the keyboard stays on it.
+            if (starting) return;
             setStarting(true);
             setError(null);
             try {
