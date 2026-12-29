@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { isNoneValue, linkRefs, pullMeta } from "./pullMeta";
+import { isNoneValue, linkRefs as link, pullMeta } from "./pullMeta";
+
+const gh = (fullName: string, n: string) => `https://github.com/${fullName}/pull/${n}`;
+const linkRefs = (text: string, repo: string) => link(text, repo, gh);
 
 describe("pullMeta", () => {
   it("takes trailer lines at the end, past link definitions", () => {
@@ -55,6 +58,12 @@ describe("pullMeta", () => {
     expect(meta.rest).toBe("Text.");
   });
 
+  it("leaves the text as written when nothing is taken, and code's blank lines always", () => {
+    const code = ["    indented code", "", "```", "a", "", "", "b", "```"].join("\n");
+    expect(pullMeta(code).rest).toBe(code);
+    expect(pullMeta(`${code}\n\nModel: M`).rest).toBe(code);
+  });
+
   it("does not take a URL or a heading with words besides the link", () => {
     const body = "## Fix for [ABC-1](https://x)\n\nhttps://example.com: see";
     expect(pullMeta(body).fields).toEqual([]);
@@ -80,8 +89,8 @@ describe("linkRefs", () => {
     expect(linkRefs("Service.Api#4", "acme/w")).toBe("[Service.Api#4](https://github.com/acme/Service.Api/pull/4)");
   });
 
-  it("uses the forge's host", () => {
-    expect(linkRefs("o/r#3", "acme/w", "git.example.com")).toBe("[o/r#3](https://git.example.com/o/r/pull/3)");
+  it("uses the forge's address", () => {
+    expect(link("o/r#3", "acme/w", (f, n) => `https://git.example.com/${f}/-/merge_requests/${n}`)).toBe("[o/r#3](https://git.example.com/o/r/-/merge_requests/3)");
   });
 });
 

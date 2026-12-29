@@ -99,14 +99,16 @@ function PullView({ url, onClose, onPreview, onGallery }: Props) {
   }, []);
 
   const md = useMemo(() => markdownComponents(onPreview), [onPreview]);
-  // Parsed apart from the forge; references become links only where the
-  // forge's pull request URLs have GitHub's shape.
+  // Parsed apart from the forge; references become links with GitHub's
+  // address for a pull request. TODO: with a second forge, the adapter sends
+  // that address with the view, so a second forge needs no change here.
   const meta = useMemo(() => {
     if (!view) return null;
     const parsed = pullMeta(withoutPictures(view.body));
     if (view.forge !== "GitHub") return parsed;
     const host = new URL(view.url).host;
-    return { ...parsed, fields: parsed.fields.map((f) => ({ ...f, value: linkRefs(f.value, view.repo, host) })) };
+    const href = (fullName: string, n: string) => `https://${host}/${fullName}/pull/${n}`;
+    return { ...parsed, fields: parsed.fields.map((f) => ({ ...f, value: linkRefs(f.value, view.repo, href) })) };
   }, [view]);
 
   // On the window, since focus falls to the page when a picture opened from

@@ -1679,7 +1679,9 @@ description's definitions. On GitHub, `PullView` makes an `owner/repo#12`,
 or a `repo#12` (the pull request's own owner) whose name has a lowercase
 letter, dot or hyphen, so `PR#12` stays a word, in a value a link on the pull request's own host, which
 opens the review view; one already inside a link or a code span is left as
-written. The parser itself knows no forge. Lines like these in the middle
+written. The parser knows no forge: `linkRefs` takes the forge's address
+for a pull request, which `PullView` gives as GitHub's. The overview's
+description is the text as written when nothing was taken. Lines like these in the middle
 of the text stay where they are, since there they may be prose.
 
 It reads the pull request when it opens, with `hub_pull_view`, and keeps

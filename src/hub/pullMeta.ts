@@ -35,17 +35,16 @@ const FENCE = /^ {0,3}(```|~~~)/;
 const KEEP = /(`+)[\s\S]*?\1|!?\[[^\]]*\]\([^)]*\)|<[^>\s]+>/g;
 
 /** `owner/repo#12`, or `repo#12` in the pull request's own owner (a name
- * with a lowercase letter, dot or hyphen), as a link
- * to that pull request on `host`; references already in a link or code are
- * left as they are. */
-export function linkRefs(text: string, repo: string, host = "github.com"): string {
+ * with a lowercase letter, dot or hyphen), as a link to `href(owner/repo, n)`,
+ * the forge's address for it; references already in a link or code are left
+ * as they are. */
+export function linkRefs(text: string, repo: string, href: (fullName: string, n: string) => string): string {
   const owner = repo.split("/")[0];
   const link = (part: string) =>
     part.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (whole, lead: string, name: string, n: string) => {
       // A bare name in capitals is a word like PR#12 or C#7, not a repository.
       if (!name.includes("/") && !/[a-z.-]/.test(name)) return whole;
-      const full = name.includes("/") ? name : `${owner}/${name}`;
-      return `${lead}[${name}#${n}](https://${host}/${full}/pull/${n})`;
+      return `${lead}[${name}#${n}](${href(name.includes("/") ? name : `${owner}/${name}`, n)})`;
     });
   let out = "";
   let at = 0;
@@ -54,6 +53,24 @@ export function linkRefs(text: string, repo: string, host = "github.com"): strin
     at = m.index! + m[0].length;
   }
   return out + link(text.slice(at));
+}
+
+/** The text without the lines taken: unchanged when none were, and
+ * otherwise only the blank lines left beside a gap and at the ends go, so
+ * code keeps its blank lines and indentation. */
+function without(lines: string[], taken: Set<number>): string {
+  if (taken.size === 0) return lines.join("\n");
+  const kept: string[] = [];
+  lines.forEach((line, k) => {
+    if (taken.has(k)) return;
+    const blank = line.trim() === "";
+    const besideGap = taken.has(k - 1) || taken.has(k + 1);
+    if (blank && besideGap && (kept.length === 0 || kept[kept.length - 1].trim() === "")) return;
+    kept.push(line);
+  });
+  while (kept.length > 0 && kept[0].trim() === "") kept.shift();
+  while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
+  return kept.join("\n");
 }
 
 /** Whether a value says there is nothing: `none`, `n/a`, `-`, as text or a link's text. */
@@ -111,6 +128,6 @@ export function pullMeta(markdown: string): PullMeta {
 
   return {
     fields: fields.map((f) => ({ ...f, value: resolve(f.value), none: isNoneValue(f.value) })),
-    rest: lines.filter((_, k) => !taken.has(k)).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+    rest: without(lines, taken),
   };
 }
