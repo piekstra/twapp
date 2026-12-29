@@ -11,6 +11,8 @@ export interface PullField {
   key: string | null;
   /** Markdown, as written. */
   value: string;
+  /** The value says there is nothing, such as `none` or `n/a`. */
+  none: boolean;
 }
 
 export interface PullMeta {
@@ -54,8 +56,14 @@ export function linkRefs(text: string, repo: string, host = "github.com"): strin
   return out + link(text.slice(at));
 }
 
+/** Whether a value says there is nothing: `none`, `n/a`, `-`, as text or a link's text. */
+export function isNoneValue(value: string): boolean {
+  return /^(none|n\/a|-|—)\.?$/i.test(value.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim());
+}
+
 export function pullMeta(markdown: string): PullMeta {
-  const lines = markdown.split("\n");
+  // GitHub keeps what its editor wrote, line ends included.
+  const lines = markdown.split(/\r?\n/);
   const fenced = new Set<number>();
   for (let i = 0, open = false; i < lines.length; i++) {
     const fence = FENCE.test(lines[i]);
@@ -75,7 +83,7 @@ export function pullMeta(markdown: string): PullMeta {
     const block = lines.slice(start + 1, i + 1).map((l, k) => ({ at: start + 1 + k, line: l })).filter((b) => !LINK_DEF.test(b.line) && !COMMENT.test(b.line));
     const parsed = block.map((b) => ({ at: b.at, m: FIELD.exec(b.line.trim()) }));
     if (block.length === 0 || parsed.some(({ m }) => !m || m[2].length > MAX_VALUE)) break;
-    fields.unshift(...parsed.map(({ m }) => ({ key: m![1], value: m![2].replace(/\.$/, "") })));
+    fields.unshift(...parsed.map(({ m }) => ({ key: m![1], value: m![2].replace(/\.$/, ""), none: false })));
     parsed.forEach(({ at }) => taken.add(at));
     i = start;
   }
@@ -85,7 +93,7 @@ export function pullMeta(markdown: string): PullMeta {
   const heading = first >= 0 ? LINK_HEADING.exec(lines[first]) : null;
   if (heading && !taken.has(first)) {
     taken.add(first);
-    fields.unshift({ key: null, value: heading[1] });
+    fields.unshift({ key: null, value: heading[1], none: false });
   }
 
   // Reference links take their address from the definitions, which a chip
@@ -102,7 +110,7 @@ export function pullMeta(markdown: string): PullMeta {
     });
 
   return {
-    fields: fields.map((f) => ({ ...f, value: resolve(f.value) })),
+    fields: fields.map((f) => ({ ...f, value: resolve(f.value), none: isNoneValue(f.value) })),
     rest: lines.filter((_, k) => !taken.has(k)).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
   };
 }

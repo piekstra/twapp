@@ -294,9 +294,8 @@ const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: M
   return (
     <ul className="pull-view-fields" aria-label="About this pull request">
       {fields.map((f, i) => {
-        const plain = f.value.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
         return (
-          <li key={i} className={`chip pull-field${/^(none|n\/a|-)$/i.test(plain.trim()) ? " pull-field-none" : ""}`}>
+          <li key={i} className={`chip pull-field${f.none ? " pull-field-none" : ""}`}>
             {f.key && (
               <span className="pull-field-key">
                 {f.key}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkRefs, pullMeta } from "./pullMeta";
+import { isNoneValue, linkRefs, pullMeta } from "./pullMeta";
 
 describe("pullMeta", () => {
   it("takes trailer lines at the end, past link definitions", () => {
@@ -17,10 +17,10 @@ describe("pullMeta", () => {
     ].join("\n");
     const meta = pullMeta(body);
     expect(meta.fields).toEqual([
-      { key: null, value: "[ABC-12](https://tracker.example/browse/ABC-12)" },
-      { key: "Ran", value: "the tests, all pass" },
-      { key: "Requires-Deployed", value: "Service.Api#671" },
-      { key: "Model", value: "Some Model (1M context, high effort) in Some Harness" },
+      { key: null, value: "[ABC-12](https://tracker.example/browse/ABC-12)" , none: false },
+      { key: "Ran", value: "the tests, all pass" , none: false },
+      { key: "Requires-Deployed", value: "Service.Api#671" , none: false },
+      { key: "Model", value: "Some Model (1M context, high effort) in Some Harness" , none: false },
     ]);
     expect(meta.rest).toBe("Does the thing.\n\n[ABC-12]: https://tracker.example/browse/ABC-12");
   });
@@ -34,16 +34,25 @@ describe("pullMeta", () => {
     const long = `Ran: ${"x".repeat(130)}`;
     const body = ["Intro.", "", long, "", "Mixed: yes", "and a sentence", "", "Model: M"].join("\n");
     const meta = pullMeta(body);
-    expect(meta.fields).toEqual([{ key: "Model", value: "M" }]);
+    expect(meta.fields).toEqual([{ key: "Model", value: "M" , none: false }]);
     expect(meta.rest).toBe(["Intro.", "", long, "", "Mixed: yes", "and a sentence"].join("\n"));
   });
 
   it("reads past a hidden marker and resolves reference links in any value", () => {
     const body = ["Change.", "", "<!-- twapp-session: 1234 -->", "Ticket: [ABC-9] and [the spec][s]", "Model: M", "", "[abc-9]: https://t.example/ABC-9", "[s]: https://docs.example/spec"].join("\n");
     expect(pullMeta(body).fields).toEqual([
-      { key: "Ticket", value: "[ABC-9](https://t.example/ABC-9) and [the spec](https://docs.example/spec)" },
-      { key: "Model", value: "M" },
+      { key: "Ticket", value: "[ABC-9](https://t.example/ABC-9) and [the spec](https://docs.example/spec)" , none: false },
+      { key: "Model", value: "M" , none: false },
     ]);
+  });
+
+  it("reads text with CRLF line ends", () => {
+    const meta = pullMeta("## [ABC-1](https://t/ABC-1)\r\n\r\nText.\r\n\r\nRequires-Deployed: none\r\n");
+    expect(meta.fields).toEqual([
+      { key: null, value: "[ABC-1](https://t/ABC-1)", none: false },
+      { key: "Requires-Deployed", value: "none", none: true },
+    ]);
+    expect(meta.rest).toBe("Text.");
   });
 
   it("does not take a URL or a heading with words besides the link", () => {
@@ -73,5 +82,12 @@ describe("linkRefs", () => {
 
   it("uses the forge's host", () => {
     expect(linkRefs("o/r#3", "acme/w", "git.example.com")).toBe("[o/r#3](https://git.example.com/o/r/pull/3)");
+  });
+});
+
+describe("isNoneValue", () => {
+  it("knows the words for nothing", () => {
+    for (const v of ["none", "None.", "N/A", "-", "—", "[none](https://x)"]) expect(isNoneValue(v)).toBe(true);
+    for (const v of ["o/r#3", "nonexistent", "none yet"]) expect(isNoneValue(v)).toBe(false);
   });
 });
