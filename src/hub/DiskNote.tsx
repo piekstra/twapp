@@ -101,10 +101,13 @@ export function DiskAnnouncer({ disk }: { disk: DiskState | null }) {
   );
 }
 
-/** The note shown while free space is under a threshold. */
-export default function DiskNote({ disk, onDismiss }: { disk: DiskState; onDismiss: (level: Level) => void }) {
+/** The note shown while free space is under a threshold, with a button that
+ * starts a quick task to free space on the whole disk (`start_disk_cleanup`). */
+export default function DiskNote({ disk, onDismiss, onCleanUp }: { disk: DiskState; onDismiss: (level: Level) => void; onCleanUp: () => Promise<void> }) {
   const critical = disk.level === "critical";
   const guard = guardText(disk, Date.now());
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div className={`restart-note${critical ? " error" : " warn"}`}>
       <div className="restart-note-line">
@@ -113,6 +116,24 @@ export default function DiskNote({ disk, onDismiss }: { disk: DiskState; onDismi
             ? `Disk critically low: ${gb(disk.free_bytes)} free. Sessions stopped by a restart stay stopped until ${gb(disk.min_free_bytes)} is free.`
             : `Disk low: ${gb(disk.free_bytes)} free, under ${gb(disk.warn_below_bytes)}. Sessions at work are told when their turn ends.`}
         </span>
+        <button
+          className="button small"
+          disabled={starting}
+          title="Start a quick task that frees space on the whole disk, not only what one session made, and closes once done"
+          onClick={async () => {
+            setStarting(true);
+            setError(null);
+            try {
+              await onCleanUp();
+            } catch (e) {
+              setError(String(e));
+            } finally {
+              setStarting(false);
+            }
+          }}
+        >
+          Free up space
+        </button>
         <button
           className="button ghost small"
           onClick={() => {
@@ -125,6 +146,7 @@ export default function DiskNote({ disk, onDismiss }: { disk: DiskState; onDismi
         </button>
       </div>
       {guard && <div className="slack-note-why">{guard}</div>}
+      {error && <div className="slack-note-why" role="alert">{error}</div>}
     </div>
   );
 }

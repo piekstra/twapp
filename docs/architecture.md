@@ -1863,7 +1863,13 @@ only reads its file, using `at` (Unix seconds), `freed_kib` and the length of
 `removed`, and shows nothing of it when the file is missing or has another
 shape (logged once). It tells the frontend only when the
 whole GB, the level or the guard's pass changes. The panel footer shows the
-free space; below `disk.warn_below` a note says so (`DiskNote.tsx`).
+free space; below `disk.warn_below` a note says so (`DiskNote.tsx`). Its Free
+up space button (`start_disk_cleanup`) starts a quick task named "Free up disk
+space" with the reading in its brief (`disk::cleanup_brief`): find what takes
+the space on the whole disk, since each session cleans only its own files,
+delete what can be rebuilt or downloaded again and no process uses, record a
+decision for anything else, and mark itself done, which archives it. While
+one is open and not done, the button opens it instead of starting another.
 
 When free space falls under a threshold, the sessions working at that moment
 (`Hub::working_sessions`) each get one message, sent once the session waits

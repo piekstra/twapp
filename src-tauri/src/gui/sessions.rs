@@ -424,6 +424,36 @@ fn open_in_hub(args: &[String]) -> Result<String, String> {
         .open_argv(args, true)
 }
 
+/// Start the quick task that frees disk space for every session, with the
+/// disk's current reading in its brief, or open the one already started.
+/// Returns its key.
+#[tauri::command]
+pub async fn start_disk_cleanup() -> Result<String, String> {
+    let hub = super::hub::hub().ok_or_else(|| "hub is not running".to_string())?;
+    if let Some(key) = hub.open_quick_task_named(crate::cli::disk::CLEANUP_NAME) {
+        return Ok(key);
+    }
+    let state = crate::cli::disk::state().ok_or_else(|| "could not read the disk".to_string())?;
+    let provider = crate::cli::config::GlobalConfig::load().map(|c| c.agent_provider).unwrap_or(AgentProvider::Claude);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::cli::create_session_core(
+            None,
+            Some(crate::cli::disk::CLEANUP_NAME.to_string()),
+            None,
+            None,
+            provider,
+            false,
+            None,
+            None,
+            false,
+            crate::cli::NewSession { quick: true, brief: Some(crate::cli::disk::cleanup_brief(&state)), ..Default::default() },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    open_in_hub(&result.app_args)
+}
+
 #[tauri::command]
 pub async fn create_and_launch_session(
     ticket: Option<String>,

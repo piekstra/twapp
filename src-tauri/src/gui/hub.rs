@@ -1654,6 +1654,18 @@ impl Hub {
         }
     }
 
+    /// The key of an open quick task with this name that is not done yet,
+    /// selected, so a second start of the same task opens the first.
+    pub fn open_quick_task_named(&self, name: &str) -> Option<String> {
+        let key = {
+            let inner = self.inner.lock();
+            inner.sessions.iter().map(|s| s.view()).find(|v| v.name == name && v.quick_task.as_ref().is_some_and(|t| t.done.is_none())).map(|v| v.key)
+        }?;
+        self.select(&key);
+        self.emit_changed();
+        Some(key)
+    }
+
     pub fn select(&self, key: &str) {
         let previous = self.inner.lock().selected.clone();
         if let Some(prev) = previous.filter(|p| p != key) {

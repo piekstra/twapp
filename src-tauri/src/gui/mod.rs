@@ -142,6 +142,7 @@ pub fn run(args: GuiArgs) {
             config::add_default_permission,
             config::remove_default_permission,
             sessions::create_and_launch_session,
+            sessions::start_disk_cleanup,
             sessions::preflight_delete_session,
             sessions::rename_session,
             sessions::update_session_color,

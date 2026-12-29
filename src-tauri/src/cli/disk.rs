@@ -91,6 +91,35 @@ pub fn need(s: &DiskState, need_gb: u64) -> Need {
     Need { need_bytes, free_after_bytes, fits: free_after_bytes >= s.warn_below_bytes }
 }
 
+/// The name of the quick task that frees disk space for every session.
+pub const CLEANUP_NAME: &str = "Free up disk space";
+
+/// The brief of that quick task: free space on the whole disk, not only what
+/// one session made, without deleting anything someone still needs.
+pub fn cleanup_brief(s: &DiskState) -> String {
+    let gb = |b: u64| b / GB;
+    format!(
+        "The disk has {free} GB free of {total} GB, under the {warn} GB twapp warns at. Free space on the whole disk, \
+not only what this session made: other sessions each clean only their own files, so what no one owns stays.
+
+1. Find what takes the space: `twapp disk`, `twapp status --json` (each session's disk), and `du` on the large \
+folders of the home directory (work directories and their worktrees, build output such as Rust `target` and \
+`node_modules`, `~/Library/Caches`, package manager caches, Docker, Xcode DerivedData, downloads of releases). \
+List the largest items with their sizes.
+2. Delete what can be rebuilt or downloaded again and that no running process uses: build output of worktrees whose \
+work is merged or that nobody has touched for days, caches, old downloads. Look at each target before deleting it, \
+and check that no build runs in it (`pgrep -fl 'cargo|rustc|node|npm'`).
+3. Anything else (a worktree with uncommitted or unpushed work, a folder another session may be using, anything you \
+cannot tell is safe): do not delete it. Record one `twapp decision` listing those items with sizes and what each \
+is, and act on the answer.
+4. Aim for at least {target} GB free. Say how much each step freed, then `twapp done --summary \"<GB freed, from what>\"`.",
+        free = gb(s.free_bytes),
+        total = gb(s.total_bytes),
+        warn = gb(s.warn_below_bytes),
+        target = gb(s.warn_below_bytes) + 20,
+    )
+}
+
 pub fn guard_path() -> PathBuf {
     home().join(".local/state/disk-guard/last-run.json")
 }
@@ -237,6 +266,16 @@ mod tests {
             level: level(free_gb * GB, 80 * GB, 40 * GB),
             guard: None,
         }
+    }
+
+    #[test]
+    fn the_cleanup_brief_names_the_reading_and_what_not_to_delete() {
+        let brief = cleanup_brief(&at(63));
+        assert!(brief.starts_with("The disk has 63 GB free of 1000 GB, under the 80 GB twapp warns at."), "{brief}");
+        assert!(brief.contains("not only what this session made"));
+        assert!(brief.contains("do not delete it. Record one `twapp decision`"));
+        assert!(brief.contains("at least 100 GB free"));
+        assert!(brief.contains("twapp done --summary"));
     }
 
     #[test]
