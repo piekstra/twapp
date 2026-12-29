@@ -1,0 +1,82 @@
+/**
+ * What a pull request's description says about itself rather than about the
+ * change: `Key: value` lines at its end (git's trailer form, such as
+ * `Requires-Deployed: owner/repo#12` or `Model: ...`), and a first heading
+ * that is nothing but a link (a ticket). The view shows them as chips and
+ * leaves them out of the description it shows.
+ */
+
+export interface PullField {
+  /** The trailer's key; null for the link heading. */
+  key: string | null;
+  /** Markdown, with references to pull requests made into links. */
+  value: string;
+}
+
+export interface PullMeta {
+  fields: PullField[];
+  /** The description without them. */
+  rest: string;
+}
+
+/** Longer values are prose, not a field. */
+const MAX_VALUE = 120;
+const FIELD = /^([A-Z][A-Za-z0-9]*(?:[- ][A-Za-z0-9]+){0,2}):[ \t]+(\S.*)$/;
+const LINK_DEF = /^ {0,3}\[[^\]]+\]:\s*\S+/;
+const LINK_HEADING = /^#{1,6}[ \t]+(\[[^\]]+\](?:\([^)\s]+\)|\[[^\]]*\])?)[ \t]*#*[ \t]*$/;
+const FENCE = /^ {0,3}(```|~~~)/;
+
+/** `owner/repo#12`, or `repo#12` in the pull request's own owner, as a link. */
+export function linkRefs(text: string, repo: string, host = "github.com"): string {
+  const owner = repo.split("/")[0];
+  return text.replace(/(^|[\s(,])((?:[\w.-]+\/)?[\w.-]+)#(\d+)\b/g, (_whole, lead: string, name: string, n: string) => {
+    const full = name.includes("/") ? name : `${owner}/${name}`;
+    return `${lead}[${name}#${n}](https://${host}/${full}/pull/${n})`;
+  });
+}
+
+export function pullMeta(markdown: string, repo: string, forge = "GitHub"): PullMeta {
+  const lines = markdown.split("\n");
+  const fenced = new Set<number>();
+  for (let i = 0, open = false; i < lines.length; i++) {
+    const fence = FENCE.test(lines[i]);
+    if (open || fence) fenced.add(i);
+    if (fence) open = !open;
+  }
+
+  // From the end: trailer paragraphs, past blank lines and link definitions
+  // (which stay, since the text may use them).
+  const taken = new Set<number>();
+  const fields: PullField[] = [];
+  let i = lines.length - 1;
+  for (;;) {
+    while (i >= 0 && !fenced.has(i) && (lines[i].trim() === "" || LINK_DEF.test(lines[i]))) i--;
+    let start = i;
+    while (start >= 0 && !fenced.has(start) && lines[start].trim() !== "") start--;
+    const block = lines.slice(start + 1, i + 1).map((l, k) => ({ at: start + 1 + k, line: l })).filter((b) => !LINK_DEF.test(b.line));
+    const parsed = block.map((b) => ({ at: b.at, m: FIELD.exec(b.line.trim()) }));
+    if (block.length === 0 || parsed.some(({ m }) => !m || m[2].length > MAX_VALUE)) break;
+    fields.unshift(...parsed.map(({ m }) => ({ key: m![1], value: m![2].replace(/\.$/, "") })));
+    parsed.forEach(({ at }) => taken.add(at));
+    i = start;
+  }
+
+  // A first heading that is only a link: the ticket the change is for.
+  const first = lines.findIndex((l, k) => !fenced.has(k) && l.trim() !== "");
+  const heading = first >= 0 ? LINK_HEADING.exec(lines[first]) : null;
+  if (heading && !taken.has(first)) {
+    taken.add(first);
+    // A reference link takes its address from the definition, which a chip
+    // shown apart from the text cannot see.
+    const ref = /^\[([^\]]+)\](?:\[([^\]]*)\])?$/.exec(heading[1]);
+    const label = ref ? (ref[2] || ref[1]).toLowerCase() : null;
+    const def = label ? lines.map((l) => /^ {0,3}\[([^\]]+)\]:\s*(\S+)/.exec(l)).find((m) => m && m[1].toLowerCase() === label) : null;
+    fields.unshift({ key: null, value: ref && def ? `[${ref[1]}](${def[2]})` : heading[1] });
+  }
+
+  const github = forge === "GitHub";
+  return {
+    fields: fields.map((f) => ({ ...f, value: github ? linkRefs(f.value, repo) : f.value })),
+    rest: lines.filter((_, k) => !taken.has(k)).join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+  };
+}
