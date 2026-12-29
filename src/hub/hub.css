@@ -6877,3 +6877,83 @@ button.pull-title:focus-visible,
   outline-offset: 1px;
   border-radius: 2px;
 }
+
+/* --- Moves the card made to another session --- */
+
+.switch-edge {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 3px solid;
+  pointer-events: none;
+  animation: switch-edge 1.2s ease-out forwards;
+}
+
+@keyframes switch-edge {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.switch-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 8px 6px 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+  animation: switch-note-in 0.25s ease-out;
+}
+
+.switch-note-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.switch-note-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-note .button {
+  flex: none;
+}
+
+.switch-note kbd {
+  margin-left: 4px;
+  font-family: var(--font-ui);
+  color: var(--text-2);
+}
+
+@keyframes switch-note-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch-edge {
+    display: none;
+  }
+  .switch-note {
+    animation: none;
+  }
+}
