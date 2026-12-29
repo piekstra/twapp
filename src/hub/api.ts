@@ -569,7 +569,7 @@ export const hubApi = {
   dismissName: (key: string, name: string) => invoke("hub_dismiss_name", { key, name }),
   dismissTicket: (key: string, ticket: string) => invoke("hub_dismiss_ticket", { key, ticket }),
   /** Resolves true when the outcome was pasted into the session for the user to submit. */
-  askClose: (key: string, id: string, outcome: "answered" | "done" | "dropped" | "here", answer: string | null, send: boolean) =>
+  askClose: (key: string, id: string, outcome: "answered" | "done" | "dropped" | "here" | "yours", answer: string | null, send: boolean) =>
     invoke<boolean>("hub_ask_close", { key, id, outcome, answer, send }),
   /** Send a Codex session again what has not reached it. */
   owedSend: (key: string) => invoke("hub_owed_send", { key }),

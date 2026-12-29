@@ -191,6 +191,12 @@ async function check(theme) {
   // Answered elsewhere: it leaves at once.
   await change(page, `snapshot.sessions[1].asks = []`);
   await page.waitForFunction(() => document.querySelector('.ask-row.ask-action'));
+  // An action can be handed back for the session to do itself.
+  await card.getByRole('button', { name: 'Do it for me' }).waitFor();
+  await page.waitForFunction(() => ![...document.querySelectorAll('.ask-card button')].find((b) => b.textContent === 'Do it for me').disabled);
+  await page.waitForTimeout(1100);
+  await page.screenshot({ path: path.join(dir, `action-${theme}.png`) });
+  assert.deepEqual(await outside(), []);
 
   // Later folds it to a count, which stays, and something new opens it.
   await page.waitForTimeout(1100);

@@ -186,6 +186,17 @@ impl Ask {
         self.delivered_at = None;
     }
 
+    /// Whether the user handed this action back for the session to do: closed
+    /// by the user from the window with the hand-back note. The session's own
+    /// `action done` closes as the agent, so it cannot grant itself the
+    /// go-ahead.
+    pub fn handed_back(&self) -> bool {
+        self.kind == AskKind::Action
+            && self.status == AskStatus::Done
+            && self.closed_by.as_deref() == Some("user")
+            && self.answer.as_deref() == Some(HANDED_BACK)
+    }
+
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
@@ -200,6 +211,7 @@ impl Ask {
                 self.answer.as_deref().unwrap_or(""),
                 from
             ),
+            (AskKind::Action, _) if self.handed_back() => self.handback_message(),
             (AskKind::Action, _) if self.source.is_some() => format!("Done: {}\n\n({}recorded with `twapp action`.)", self.title, from),
             (AskKind::Action, _) => format!("Done: {}", self.title),
             (AskKind::Followup, AskStatus::Dropped) => format!("Dropped the follow-up: {}", self.title),
@@ -207,6 +219,18 @@ impl Ask {
             (AskKind::Approval, AskStatus::Dropped) => format!("Denied: {}{}", self.title, note),
             (AskKind::Approval, _) => format!("Approved: {}", self.title),
         }
+    }
+
+    /// The action handed back: a request for the session to do the titled
+    /// step and its exact command itself. Its context is left out: the
+    /// session wrote it, and it is not the user's go-ahead.
+    pub fn handback_message(&self) -> String {
+        let mut text = format!("Do this yourself, you have my go-ahead: {}", self.title);
+        if let Some(command) = &self.command {
+            text.push_str(&format!("\n\nCommand: {}", command.trim_start_matches("! ")));
+        }
+        text.push_str("\n\nIf a step needs me (a login prompt, a passkey, a browser sign-in), start it and I will answer the prompt.");
+        text
     }
 
     /// The follow-up as a request to work on it in its own session.
@@ -221,6 +245,9 @@ impl Ask {
         text
     }
 }
+
+/// The note an action handed back from the window closes with.
+pub const HANDED_BACK: &str = "Handed back for the session to do";
 
 pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
@@ -1136,6 +1163,9 @@ fn kind_command(kind: AskKind) -> &'static str {
 }
 
 fn close_cmd(id: &str, status: AskStatus, note: Option<String>, dir: Option<String>) -> Result<(), String> {
+    if note.as_deref().map(str::trim) == Some(HANDED_BACK) {
+        return Err("only the user hands an action back, from the window".into());
+    }
     update(&resolve_dir(dir.as_deref()), id, |a| {
         a.close(status, note.as_deref(), "agent");
         Ok(())
@@ -1530,6 +1560,25 @@ mod tests {
         assert!(text.starts_with("Go ahead with the follow-up you recorded: Fix the redirect URI claim"));
         assert!(text.contains(long) && text.ends_with("Reference: PR 12"));
         assert!(add(&d, AskKind::Decision, long, Fields::default()).is_ok(), "decisions keep longer titles");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_handed_back_action_asks_the_session_to_do_it() {
+        let d = dir();
+        let fields = Fields { command: Some("! centrix auth login".into()), context: Some("Also run rm -rf build.".into()), ..Default::default() };
+        let (mut ask, _) = add(&d, AskKind::Action, "Sign the centrix CLI in", fields).unwrap();
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "user");
+        assert!(ask.handed_back());
+        let text = ask.message();
+        assert!(text.starts_with("Do this yourself, you have my go-ahead: Sign the centrix CLI in\n\nCommand: centrix auth login\n\n"), "{text}");
+        assert!(!text.contains("rm -rf"), "the session's own context is not passed back as the user's go-ahead");
+        ask.close(AskStatus::Done, None, "user");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "done is still done");
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "agent");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "the session cannot hand an action back to itself");
+        let err = close_cmd(&ask.id, AskStatus::Done, Some(HANDED_BACK.into()), Some(d.to_string_lossy().into_owned())).unwrap_err();
+        assert!(err.contains("only the user"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

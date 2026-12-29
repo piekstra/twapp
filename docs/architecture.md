@@ -651,7 +651,13 @@ item: the session may be told twice, never not at all.
   clipboard API can refuse a write) or opened in a new shell tab of the session
   with the command typed in and not run, which works the same for every
   harness. An action is marked done, optionally with a note pasted the same
-  way. A follow-up can
+  way, or, when its session runs, handed back once its command was read to
+  the end: closed as done by the user with the note `asks::HANDED_BACK`
+  (`Ask::handed_back`; the session's own `action done` closes as the agent
+  and refuses that note, so it cannot grant itself the go-ahead), and its message
+  (`Ask::message`, which `action wait` also delivers) is "Do this yourself,
+  you have my go-ahead: ..." with its exact command. The context is left
+  out: the session wrote it, and it is not the user's go-ahead. A follow-up can
   start a new session named after it, with the follow-up as its prefilled
   prompt, or, when its own session runs, be pasted into that session as
   "Go ahead with the follow-up you recorded: ..."; either marks it picked up.
