@@ -11,9 +11,11 @@ export const SWITCH_NOTE_MS = 6000;
  * terminal's edge in that session's color for a moment (`.switch-edge`) and
  * says the move on its own status line.
  */
-export default function SwitchNote({ move, sessions, onBack, onDone }: {
+export default function SwitchNote({ move, to, from, onBack, onDone }: {
   move: Switch;
-  sessions: SessionView[];
+  to: SessionView;
+  /** Where the move came from, when that session is still open. */
+  from: SessionView | null;
   onBack: (key: string) => void;
   /** `refocus` when the user closed it, so the keyboard goes back to the terminal. */
   onDone: (refocus?: boolean) => void;
@@ -28,13 +30,12 @@ export default function SwitchNote({ move, sessions, onBack, onDone }: {
     return () => clearTimeout(timer);
   }, [move.n, held, onDone]);
 
-  const to = sessions.find((s) => s.key === move.to);
-  const from = sessions.find((s) => s.key === move.from && s.key !== move.to);
-  if (!to) return null;
   return (
       <div
         key={move.n}
         className="switch-note"
+        role="group"
+        aria-label="Session switch"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setFocused(true)}
@@ -52,7 +53,7 @@ export default function SwitchNote({ move, sessions, onBack, onDone }: {
             Back <kbd>⌘[</kbd>
           </button>
         )}
-        <button className="icon-button" onClick={() => onDone(true)} aria-label="Close">×</button>
+        <button className="icon-button" onClick={() => onDone(true)} aria-label="Dismiss the session switch note">×</button>
       </div>
   );
 }

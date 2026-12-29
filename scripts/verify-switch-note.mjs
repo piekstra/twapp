@@ -65,12 +65,12 @@ async function check(theme, options = {}, label = 'wide') {
   assert.equal(await note.count(), 0, 'gone after the overview');
   assert.equal(await page.locator('.switch-edge').count(), 0, 'no second flash');
 
-  // The keyboard in the note holds it; Close sends the keyboard back to the terminal.
+  // The keyboard in the note holds it; Dismiss sends the keyboard back to the terminal.
   await page.locator('.rail-row').filter({ hasText: before }).first().click();
   await page.waitForTimeout(1100);
   await link.click();
   await note.waitFor();
-  await note.getByRole('button', { name: 'Close' }).focus();
+  await note.getByRole('button', { name: /^Dismiss/ }).focus();
   await page.waitForTimeout(6500);
   assert.equal(await note.count(), 1, 'held while the keyboard is in it');
   await page.keyboard.press('Enter');
