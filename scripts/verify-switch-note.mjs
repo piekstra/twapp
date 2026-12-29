@@ -1,0 +1,68 @@
+// Checks the note a move by the card to another session leaves over the
+// terminal: who it moved to, a way back, and that it clears the status pill.
+// Run with the dev server up: node scripts/verify-switch-note.mjs
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+process.env.TWAPP_ASK_CARD_LIB = '1';
+const { open, browser, dir } = await import('./verify-ask-card.mjs');
+
+const box = (page, selector) => page.locator(selector).first().boundingBox();
+const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+const shown = (page) => page.locator('.panel-title').first().innerText().then((t) => t.trim());
+
+async function check(theme, options = {}, label = 'wide') {
+  const page = await open(theme, options);
+  const card = page.locator('.ask-card');
+  await card.waitFor();
+  await page.waitForTimeout(1100);
+  const before = await shown(page);
+  const link = card.locator('.ask-card-from .link-button');
+  const target = (await link.innerText()).trim();
+  assert.notEqual(target, before, 'the card names another session');
+  await link.click();
+
+  const note = page.locator('.switch-note');
+  await note.waitFor();
+  await page.screenshot({ path: path.join(dir, `switch-flash-${label}-${theme}.png`) });
+  assert.match(await note.innerText(), new RegExp(`Now in\\s+${target}`));
+  assert.equal(await shown(page), target, 'the window moved');
+  assert.equal(await page.locator('.switch-edge').count(), 1, 'the terminal edge is tinted');
+  const back = note.getByRole('button', { name: /^Back to / });
+  assert.equal(await back.count(), 1, 'a way back');
+  const place = await box(page, '.switch-note');
+  const host = await box(page, '.hub-terminal-stack');
+  assert.ok(place.x >= host.x && place.x + place.width <= host.x + host.width, `inside the terminal (${label})`);
+  for (const other of ['.run-pill', '.ask-card', '.ask-count']) {
+    if (await page.locator(other).count()) assert.ok(apart(place, await box(page, other)), `clear of ${other} (${label})`);
+  }
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(dir, `switch-${label}-${theme}.png`) });
+
+  // Hovering holds it past its time; leaving lets it go.
+  await note.hover();
+  await page.waitForTimeout(6500);
+  assert.equal(await note.count(), 1, 'held while the pointer is on it');
+
+  await back.click();
+  await note.waitFor({ state: 'detached' });
+  assert.equal(await shown(page), before, 'Back returns to where the user was');
+
+  // A move the user makes in the list clears the note at once.
+  await link.click().catch(() => {});
+  if (await note.count()) {
+    await page.keyboard.press('Meta+BracketLeft');
+    await note.waitFor({ state: 'detached' });
+  }
+  await page.close();
+}
+
+try {
+  await Promise.all(['light', 'dark'].flatMap((theme) => [
+    check(theme),
+    check(theme, { width: 900, height: 600, layout: { sidebarWidth: 480 } }, 'narrow'),
+  ]));
+  console.log(JSON.stringify({ artifacts: dir, checked: 4 }));
+} finally {
+  await browser.close();
+}
