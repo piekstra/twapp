@@ -132,7 +132,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
       setBusy(false);
     }
   };
-  const close = (outcome: "answered" | "done" | "dropped" | "here", text: string | null, send: boolean) =>
+  const close = (outcome: "answered" | "done" | "dropped" | "here" | "yours", text: string | null, send: boolean) =>
     run(async () => {
       const sent = await hubApi.askClose(session.key, ask.id, outcome, text, send);
       if (sent) focusTerminal(onSelect, session.key);
@@ -207,6 +207,11 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
         )}
         {ask.kind === "action" && (
           <>
+            {running && (
+              <button className="button small" disabled={busy} onClick={() => close("yours", null, true)} title="Paste a request for the session to do this itself, with your go-ahead, for you to send">
+                Do it for me
+              </button>
+            )}
             <button className="button small" disabled={busy} onClick={() => close("done", null, false)}>Done</button>
             {running && (
               <button className="button ghost small" disabled={busy} onClick={() => close("done", null, true)} title="Mark it done and paste a note saying so into the session, for you to send">

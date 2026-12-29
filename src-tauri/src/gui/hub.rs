@@ -3651,7 +3651,8 @@ pub fn hub_blocker_send(key: String, id: String) -> Result<(), String> {
 }
 
 /// Close a decision, action or follow-up from the window: `answered` (with
-/// the answer), `done` or `dropped`. With `send`, the outcome is pasted into
+/// the answer), `done`, `dropped`, `here` (a follow-up picked up in its
+/// session) or `yours` (an action handed back for the session to do itself). With `send`, the outcome is pasted into
 /// the session for the user to submit; a decision is always sent when the
 /// session runs, since its work waits on the answer. To a Codex session the
 /// window submits it itself (`cli::owed`), running or not. Returns whether it
@@ -3661,8 +3662,9 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
     use crate::cli::asks::{AskKind, AskStatus};
     let hub = require_hub()?;
     let here = outcome == "here";
+    let yours = outcome == "yours";
     let status = match outcome.as_str() {
-        "answered" | "done" | "here" => AskStatus::Done,
+        "answered" | "done" | "here" | "yours" => AskStatus::Done,
         "dropped" => AskStatus::Dropped,
         other => return Err(format!("unknown outcome {}", other)),
     };
@@ -3673,15 +3675,31 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         if here && a.kind != AskKind::Followup {
             return Err("only a follow-up is picked up in its session".into());
         }
+        if yours && a.kind != AskKind::Action {
+            return Err("only an action is handed back to its session".into());
+        }
         if a.kind == AskKind::Approval && !a.live(chrono::Utc::now()) {
             return Err("the session no longer waits for this".into());
         }
-        a.close(status, answer.as_deref().or(here.then_some("Picked up in this session")), "user");
+        let note = if here {
+            Some("Picked up in this session")
+        } else if yours {
+            Some("Handed back for the session to do")
+        } else {
+            None
+        };
+        a.close(status, answer.as_deref().or(note), "user");
         Ok(())
     })?;
     // An approval is read by the process that asked for it.
-    let send = (send || here || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
-    let text = if here { ask.pickup_message() } else { ask.message() };
+    let send = (send || here || yours || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
+    let text = if here {
+        ask.pickup_message()
+    } else if yours {
+        ask.handback_message()
+    } else {
+        ask.message()
+    };
     if send && crate::cli::owed::is_codex(Path::new(&key)) {
         let owed = crate::cli::owed::owe_answer(Path::new(&key), &ask, &text);
         hub.emit_changed();

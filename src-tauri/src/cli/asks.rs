@@ -209,6 +209,23 @@ impl Ask {
         }
     }
 
+    /// The action handed back: a request for the session to do it itself,
+    /// with the user's go-ahead.
+    pub fn handback_message(&self) -> String {
+        let mut text = format!("Do this yourself, you have my go-ahead: {}", self.title);
+        if let Some(command) = &self.command {
+            text.push_str(&format!("\n\nCommand: {}", command.trim_start_matches("! ")));
+        }
+        if let Some(context) = &self.context {
+            text.push_str(&format!("\n\n{}", context));
+        }
+        if let Some(reference) = &self.reference {
+            text.push_str(&format!("\n\nReference: {}", reference));
+        }
+        text.push_str("\n\nIf a step needs me (a login prompt, a passkey, a browser sign-in), start it and I will answer the prompt.");
+        text
+    }
+
     /// The follow-up as a request to work on it in its own session.
     pub fn pickup_message(&self) -> String {
         let mut text = format!("Go ahead with the follow-up you recorded: {}", self.title);
@@ -1530,6 +1547,18 @@ mod tests {
         assert!(text.starts_with("Go ahead with the follow-up you recorded: Fix the redirect URI claim"));
         assert!(text.contains(long) && text.ends_with("Reference: PR 12"));
         assert!(add(&d, AskKind::Decision, long, Fields::default()).is_ok(), "decisions keep longer titles");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_handed_back_action_asks_the_session_to_do_it() {
+        let d = dir();
+        let fields = Fields { command: Some("! centrix auth login".into()), context: Some("The e2e flow needs it.".into()), ..Default::default() };
+        let (ask, _) = add(&d, AskKind::Action, "Sign the centrix CLI in", fields).unwrap();
+        let text = ask.handback_message();
+        assert!(text.starts_with("Do this yourself, you have my go-ahead: Sign the centrix CLI in"));
+        assert!(text.contains("\n\nCommand: centrix auth login\n\nThe e2e flow needs it."), "{text}");
+        assert!(text.ends_with("I will answer the prompt."));
         let _ = std::fs::remove_dir_all(&d);
     }
 
