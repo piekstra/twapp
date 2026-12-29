@@ -28,6 +28,8 @@ const OUTCOME_MARK: Record<Outcome, string> = { failure: "✕", pending: "●", 
 const REVIEW_STATE = { approved: "approved", changes_requested: "requested changes", commented: "commented", dismissed: "review dismissed" } as const;
 
 const REMARK = [remarkGfm];
+/** What a chip's value may render as. */
+const INLINE = ["a", "code", "em", "strong", "del"];
 // Descriptions and comments carry HTML (details, tables, hidden comments);
 // it renders through the sanitizer's GitHub rules, less pictures, which the
 // view shows from the forge's own copies, so nothing loads from an author's
@@ -303,8 +305,10 @@ const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: M
               </span>
             )}
             <span className="pull-field-value">
-              <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline}>
-                {f.value}
+              {/* A value is one line of inline text: `-` or `1. x` is not a list, so a
+                  mark that would start a block is escaped. */}
+              <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline} allowedElements={INLINE} unwrapDisallowed>
+                {f.value.replace(/^(\s*)([-+*#>]|\d+[.)])/, "$1\\$2")}
               </Markdown>
             </span>
           </li>

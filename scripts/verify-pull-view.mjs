@@ -17,7 +17,7 @@ const view = JSON.parse(await fs.readFile(process.env.PULL_VIEW_FIXTURE || new U
 // What a description says about itself, at its start and end: chips, not text.
 const TRAILERS = !process.env.PULL_VIEW_FIXTURE;
 if (TRAILERS) {
-  view.body = `## [WEB-7]\n\n${view.body}\n\nRequires-Deployed: acme/api#41\nModel: Some Model (1M context, high effort) in Some Harness.\n\n[WEB-7]: https://tracker.example/browse/WEB-7`;
+  view.body = `## [WEB-7]\n\n${view.body}\n\nRequires-Deployed: acme/api#41\nRollback: -\nModel: Some Model (1M context, high effort) in Some Harness.\n\n[WEB-7]: https://tracker.example/browse/WEB-7`;
 }
 const dir = process.env.TWAPP_ARTIFACT_DIR || await fs.mkdtemp(path.join(os.tmpdir(), 'twapp-pull-view-'));
 await fs.mkdir(dir, { recursive: true });
@@ -94,9 +94,11 @@ try {
       assert.deepEqual(await fields.allInnerTexts().then((t) => t.map((x) => x.replace(/\s+/g, ' ').replace(' : ', ': ').trim())), [
         'WEB-7',
         'Requires-Deployed: acme/api#41',
+        'Rollback: -',
         'Model: Some Model (1M context, high effort) in Some Harness',
       ]);
       assert.equal(await fields.nth(1).locator('a').getAttribute('href'), 'https://github.com/acme/api/pull/41');
+      assert.equal(await fields.nth(2).evaluate((e) => e.classList.contains('pull-field-none') && !e.querySelector('ul, ol, h1, h2, blockquote')), true, 'a dash is a dimmed value, not a list');
       const text = await dialog.locator('.pull-view-overview .pull-view-markdown').first().innerText();
       assert.ok(!/Requires-Deployed|Model:|WEB-7/.test(text), 'they are not in the description as well');
       const head = await dialog.locator('.pull-view-head').boundingBox();
