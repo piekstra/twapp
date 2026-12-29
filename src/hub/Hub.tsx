@@ -48,6 +48,7 @@ import StartingOverlay from "./StartingOverlay";
 import Overview from "./Overview";
 import CommandPalette, { type PaletteCommand } from "./CommandPalette";
 import SwitchNote, { type Switch } from "./SwitchNote";
+import { moveStands, moveTo } from "./switchMove";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
 type UpdateInfo = { latestVersion: string; releaseNotes: string; releaseUrl: string; downloadUrl: string };
@@ -354,15 +355,27 @@ export default function Hub() {
   const [moved, setMoved] = useState<Switch | null>(null);
   const moveFromCard = useCallback(
     (key: string) => {
-      if (key !== selected) setMoved((m) => ({ to: key, from: selected, n: (m?.n ?? 0) + 1 }));
+      setMoved((m) => moveTo(m, key, selected));
       selectSession(key);
     },
     [selected, selectSession],
   );
   useEffect(() => {
-    if (moved && selected !== moved.to) setMoved(null);
-  }, [selected, moved]);
-  const endMove = useCallback(() => setMoved(null), []);
+    if (moved && !moveStands(moved, selected, showingTerminal)) setMoved(null);
+  }, [selected, moved, showingTerminal]);
+  // Said by a status line that is always there, since a live region added
+  // with its words already in it often goes unsaid.
+  const movedName = moved ? sessions.find((s) => s.key === moved.to)?.name : undefined;
+  // From the note's buttons, the keyboard goes back to the terminal rather
+  // than to nothing when the note goes.
+  const endMove = useCallback((refocus?: boolean) => {
+    setMoved(null);
+    if (refocus) manager.focus();
+  }, [manager]);
+  const moveBack = useCallback((key: string) => {
+    selectSession(key);
+    manager.focus();
+  }, [selectSession, manager]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -1195,6 +1208,7 @@ export default function Hub() {
                 manager.pasteImage();
               }}
             />
+            <span className="sr-only" role="status">{movedName ? `Now in ${movedName}` : ""}</span>
             {moved && showingTerminal && (
               <div key={moved.n} className="switch-edge" style={{ borderColor: sessions.find((s) => s.key === moved.to)?.color }} aria-hidden="true" />
             )}
@@ -1217,7 +1231,7 @@ export default function Hub() {
                 onSelect={moveFromCard}
                 onPreview={(path, key) => previewRef.current?.open(path, key)}
                 onLeave={() => manager.focus()}
-                note={moved && <SwitchNote move={moved} sessions={sessions} onBack={selectSession} onDone={endMove} />}
+                note={moved && <SwitchNote move={moved} sessions={sessions} onBack={moveBack} onDone={endMove} />}
               />
             )}
             {/* ptyd types the harness command into a login shell, so the

@@ -672,8 +672,9 @@ item: the session may be told twice, never not at all.
   another session (its session name, or an answer sent into that session),
   the terminal's edge flashes in that session's color and
   `hub/SwitchNote.tsx` sits above the card for six seconds (held while the
-  pointer is on it) with the session's name and Back (`⌘[`); a move the user
-  makes anywhere else clears it. Three rules keep a click or a key from
+  pointer or the keyboard is on it) with the session's name and Back (`⌘[`),
+  said on a status line that is always there; a move the user makes anywhere
+  else, or the overview, ends it (`hub/switchMove.ts`). Three rules keep a click or a key from
   landing by accident:
   - A press on the card is kept from moving the focus, apart from text fields
     and text to select; only `⌘⇧A` focuses it. When its item goes while the

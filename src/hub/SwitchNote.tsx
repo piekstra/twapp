@@ -16,18 +16,23 @@ export interface Switch {
 /**
  * Says, above the card, which session the window moved to, with a way back,
  * so a move made by the card is seen as one. The window also tints the
- * terminal's edge in that session's color for a moment (`.switch-edge`).
+ * terminal's edge in that session's color for a moment (`.switch-edge`) and
+ * says the move on its own status line.
  */
 export default function SwitchNote({ move, sessions, onBack, onDone }: {
   move: Switch;
   sessions: SessionView[];
   onBack: (key: string) => void;
-  onDone: () => void;
+  /** `refocus` when the user closed it, so the keyboard goes back to the terminal. */
+  onDone: (refocus?: boolean) => void;
 }) {
-  const [held, setHeld] = useState(false);
+  // Held while the pointer is on it or the keyboard is in it.
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const held = hovered || focused;
   useEffect(() => {
     if (held) return;
-    const timer = setTimeout(onDone, SWITCH_NOTE_MS);
+    const timer = setTimeout(() => onDone(), SWITCH_NOTE_MS);
     return () => clearTimeout(timer);
   }, [move.n, held, onDone]);
 
@@ -38,9 +43,12 @@ export default function SwitchNote({ move, sessions, onBack, onDone }: {
       <div
         key={move.n}
         className="switch-note"
-        role="status"
-        onMouseEnter={() => setHeld(true)}
-        onMouseLeave={() => setHeld(false)}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+        }}
         onMouseDown={(e) => e.preventDefault()}
       >
         <span className="switch-note-dot" style={{ background: to.color }} />
@@ -52,7 +60,7 @@ export default function SwitchNote({ move, sessions, onBack, onDone }: {
             Back <kbd>⌘[</kbd>
           </button>
         )}
-        <button className="icon-button" onClick={onDone} aria-label="Close">×</button>
+        <button className="icon-button" onClick={() => onDone(true)} aria-label="Close">×</button>
       </div>
   );
 }

@@ -49,11 +49,33 @@ async function check(theme, options = {}, label = 'wide') {
   assert.equal(await shown(page), before, 'Back returns to where the user was');
 
   // A move the user makes in the list clears the note at once.
-  await link.click().catch(() => {});
-  if (await note.count()) {
-    await page.keyboard.press('Meta+BracketLeft');
-    await note.waitFor({ state: 'detached' });
-  }
+  await link.click();
+  await note.waitFor();
+  assert.equal(await page.locator('.hub-terminal-stack .sr-only[role="status"]', { hasText: `Now in ${target}` }).count(), 1, 'said on a status line that was already there');
+  await page.locator('.rail-row:not(.selected)').filter({ hasNotText: target }).first().click();
+  await note.waitFor({ state: 'detached' });
+
+  // As does the overview: coming back does not show it, or flash, again.
+  await link.click();
+  await note.waitFor();
+  await page.keyboard.press('Meta+0');
+  await page.locator('.hub-terminal-area').waitFor({ state: 'hidden' });
+  await page.keyboard.press('Meta+0');
+  await page.locator('.hub-terminal-area').waitFor();
+  assert.equal(await note.count(), 0, 'gone after the overview');
+  assert.equal(await page.locator('.switch-edge').count(), 0, 'no second flash');
+
+  // The keyboard in the note holds it; Close sends the keyboard back to the terminal.
+  await page.locator('.rail-row').filter({ hasText: before }).first().click();
+  await page.waitForTimeout(1100);
+  await link.click();
+  await note.waitFor();
+  await note.getByRole('button', { name: 'Close' }).focus();
+  await page.waitForTimeout(6500);
+  assert.equal(await note.count(), 1, 'held while the keyboard is in it');
+  await page.keyboard.press('Enter');
+  await note.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea')), true, 'the keyboard is back in the terminal');
   await page.close();
 }
 
