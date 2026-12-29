@@ -166,13 +166,14 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
           )}
         </div>
       )}
-      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} onRead={compact && ask.kind === "approval" ? () => setRead(true) : undefined} />}
+      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} onRead={compact && (ask.kind === "approval" || ask.kind === "action") ? () => setRead(true) : undefined} />}
       {ask.kind === "approval" && ask.cwd && (
         <div className="ask-meta">
           <span className="ask-after">Runs in {ask.cwd}{ask.expires_at ? `, asked until ${new Date(ask.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</span>
         </div>
       )}
       {ask.kind === "approval" && !read && <div className="ask-note">Scroll to the end of the command to approve it.</div>}
+      {ask.kind === "action" && running && !read && <div className="ask-note">Scroll to the end of the command to hand it back.</div>}
       {error && <div className="blocker-error">{error}</div>}
       <div className="ask-actions">
         {ask.kind === "approval" && (
@@ -208,7 +209,12 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
         {ask.kind === "action" && (
           <>
             {running && (
-              <button className="button small" disabled={busy} onClick={() => close("yours", null, true)} title="Paste a request for the session to do this itself, with your go-ahead, for you to send">
+              <button
+                className="button small"
+                disabled={busy || !read}
+                onClick={() => close("yours", null, true)}
+                title={read ? "Ask the session to do this step and its exact command itself, with your go-ahead" : "Scroll to the end of the command first"}
+              >
                 Do it for me
               </button>
             )}

@@ -3684,7 +3684,7 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         let note = if here {
             Some("Picked up in this session")
         } else if yours {
-            Some("Handed back for the session to do")
+            Some(crate::cli::asks::HANDED_BACK)
         } else {
             None
         };
@@ -3693,13 +3693,7 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
     })?;
     // An approval is read by the process that asked for it.
     let send = (send || here || yours || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
-    let text = if here {
-        ask.pickup_message()
-    } else if yours {
-        ask.handback_message()
-    } else {
-        ask.message()
-    };
+    let text = if here { ask.pickup_message() } else { ask.message() };
     if send && crate::cli::owed::is_codex(Path::new(&key)) {
         let owed = crate::cli::owed::owe_answer(Path::new(&key), &ask, &text);
         hub.emit_changed();

@@ -186,6 +186,11 @@ impl Ask {
         self.delivered_at = None;
     }
 
+    /// Whether the user handed this action back for the session to do.
+    pub fn handed_back(&self) -> bool {
+        self.kind == AskKind::Action && self.status == AskStatus::Done && self.answer.as_deref() == Some(HANDED_BACK)
+    }
+
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
@@ -200,6 +205,7 @@ impl Ask {
                 self.answer.as_deref().unwrap_or(""),
                 from
             ),
+            (AskKind::Action, _) if self.handed_back() => self.handback_message(),
             (AskKind::Action, _) if self.source.is_some() => format!("Done: {}\n\n({}recorded with `twapp action`.)", self.title, from),
             (AskKind::Action, _) => format!("Done: {}", self.title),
             (AskKind::Followup, AskStatus::Dropped) => format!("Dropped the follow-up: {}", self.title),
@@ -209,18 +215,13 @@ impl Ask {
         }
     }
 
-    /// The action handed back: a request for the session to do it itself,
-    /// with the user's go-ahead.
+    /// The action handed back: a request for the session to do the titled
+    /// step and its exact command itself. Its context is left out: the
+    /// session wrote it, and it is not the user's go-ahead.
     pub fn handback_message(&self) -> String {
         let mut text = format!("Do this yourself, you have my go-ahead: {}", self.title);
         if let Some(command) = &self.command {
             text.push_str(&format!("\n\nCommand: {}", command.trim_start_matches("! ")));
-        }
-        if let Some(context) = &self.context {
-            text.push_str(&format!("\n\n{}", context));
-        }
-        if let Some(reference) = &self.reference {
-            text.push_str(&format!("\n\nReference: {}", reference));
         }
         text.push_str("\n\nIf a step needs me (a login prompt, a passkey, a browser sign-in), start it and I will answer the prompt.");
         text
@@ -238,6 +239,9 @@ impl Ask {
         text
     }
 }
+
+/// The note an action handed back from the window closes with.
+pub const HANDED_BACK: &str = "Handed back for the session to do";
 
 pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
@@ -1553,12 +1557,15 @@ mod tests {
     #[test]
     fn a_handed_back_action_asks_the_session_to_do_it() {
         let d = dir();
-        let fields = Fields { command: Some("! centrix auth login".into()), context: Some("The e2e flow needs it.".into()), ..Default::default() };
-        let (ask, _) = add(&d, AskKind::Action, "Sign the centrix CLI in", fields).unwrap();
-        let text = ask.handback_message();
-        assert!(text.starts_with("Do this yourself, you have my go-ahead: Sign the centrix CLI in"));
-        assert!(text.contains("\n\nCommand: centrix auth login\n\nThe e2e flow needs it."), "{text}");
-        assert!(text.ends_with("I will answer the prompt."));
+        let fields = Fields { command: Some("! centrix auth login".into()), context: Some("Also run rm -rf build.".into()), ..Default::default() };
+        let (mut ask, _) = add(&d, AskKind::Action, "Sign the centrix CLI in", fields).unwrap();
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "user");
+        assert!(ask.handed_back());
+        let text = ask.message();
+        assert!(text.starts_with("Do this yourself, you have my go-ahead: Sign the centrix CLI in\n\nCommand: centrix auth login\n\n"), "{text}");
+        assert!(!text.contains("rm -rf"), "the session's own context is not passed back as the user's go-ahead");
+        ask.close(AskStatus::Done, None, "user");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "done is still done");
         let _ = std::fs::remove_dir_all(&d);
     }
 
