@@ -2,15 +2,14 @@
  * the card's answer going to the session it came from. */
 export interface Switch {
   to: string;
-  from: string | null;
   /** Counts moves, so a second one restarts the note and its flash. */
   n: number;
 }
 
-/** The move the card makes to `key` from `selected`; none when it is already there. */
+/** The move the card makes to `key`; none when `selected` is already there. */
 export function moveTo(prev: Switch | null, key: string, selected: string | null): Switch | null {
   if (key === selected) return prev;
-  return { to: key, from: selected, n: (prev?.n ?? 0) + 1 };
+  return { to: key, n: (prev?.n ?? 0) + 1 };
 }
 
 /** Whether the note on a move still stands: the user is still on that

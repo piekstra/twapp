@@ -14,9 +14,9 @@ export const SWITCH_NOTE_MS = 6000;
 export default function SwitchNote({ move, to, from, onBack, onDone }: {
   move: Switch;
   to: SessionView;
-  /** Where the move came from, when that session is still open. */
+  /** Where Back (`⌘[`) goes. */
   from: SessionView | null;
-  onBack: (key: string) => void;
+  onBack: () => void;
   /** `refocus` when the user closed it, so the keyboard goes back to the terminal. */
   onDone: (refocus?: boolean) => void;
 }) {
@@ -49,7 +49,7 @@ export default function SwitchNote({ move, to, from, onBack, onDone }: {
           Now in <strong>{to.name}</strong>
         </span>
         {from && (
-          <button className="button ghost small" onClick={() => onBack(from.key)} aria-label={`Back to ${from.name}`} title={`Back to ${from.name} (⌘[)`}>
+          <button className="button ghost small" onClick={onBack} aria-label={`Back to ${from.name}`} title={`Back to ${from.name} (⌘[)`}>
             Back <kbd>⌘[</kbd>
           </button>
         )}

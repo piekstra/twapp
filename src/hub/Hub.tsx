@@ -353,7 +353,7 @@ export default function Hub() {
   // A move the card made: said over the terminal until it times out or the
   // user goes elsewhere.
   const focusTerminal = useCallback(() => manager.focus(), [manager]);
-  const move = useSwitchMove({ selected, showingTerminal, sessions, selectSession, focus: focusTerminal });
+  const move = useSwitchMove({ selected, showingTerminal, sessions, selectSession, focus: focusTerminal, previous, goBack });
 
   useEffect(() => {
     const host = hostRef.current;
