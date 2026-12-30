@@ -1,4 +1,4 @@
-<!-- instructions: c41b10b8cad5 -->
+<!-- instructions: 4110d0dba6a4 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.

@@ -1162,6 +1162,9 @@ pub fn create_session_core(
         let dir_name = ti.key.replace('/', "-").replace('#', "-");
         work_dir = session_dir(&dir_name)?;
         dir_already_existed = !new.quick && work_dir.exists();
+        if let Some(taken) = name_in_use(&work_dir).filter(|_| !new.quick) {
+            return Err(taken);
+        }
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
 
         let tf = work_dir.join(".twapp-ticket.json");
@@ -1467,6 +1470,15 @@ fn cmd_work(
     }
 
     0
+}
+
+/// Why a new named session cannot have `dir`: another session already lives
+/// there, and writing a new session file over its own would cut it off from
+/// its conversation.
+fn name_in_use(dir: &std::path::Path) -> Option<String> {
+    dir.join(".twapp-session.json").exists().then(|| {
+        format!("a session already uses {} (start it again with `twapp wake --dir {}`, or choose another name)", dir.display(), dir.display())
+    })
 }
 
 /// The line `twapp work` prints for the session it opened. A relay reads it
@@ -3458,6 +3470,16 @@ pub fn parse_cd_prefix(cmd: &str) -> Option<String> {
 #[cfg(test)]
 mod brief_tests {
     use super::*;
+
+    #[test]
+    fn a_new_named_session_never_takes_another_sessions_directory() {
+        let dir = std::env::temp_dir().join(format!("twapp-name-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(name_in_use(&dir), None, "an empty directory is free");
+        std::fs::write(dir.join(".twapp-session.json"), "{}").unwrap();
+        assert!(name_in_use(&dir).unwrap().contains("already uses"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_directory_line_has_the_form_a_relay_reads() {
