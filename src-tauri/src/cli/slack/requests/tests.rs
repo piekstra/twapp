@@ -19,6 +19,8 @@ struct FakeChannel {
     fail_react: RefCell<Option<CallError>>,
     /// Every reply hangs, as a call waiting on a keychain prompt does.
     hang_reply: Cell<bool>,
+    /// Every reaction hangs.
+    hang_react: Cell<bool>,
     /// Slack calls made, of any kind.
     calls: Cell<u32>,
 }
@@ -50,6 +52,9 @@ impl Channel for &FakeChannel {
     }
     fn react(&self, _: &Target, ts: &str, name: &str) -> Result<(), CallError> {
         self.calls.set(self.calls.get() + 1);
+        if self.hang_react.get() {
+            return Err(CallError::Hung("slck messages react gave no answer in 30 s".into()));
+        }
         // A message that is gone refuses reactions as well as replies.
         if let Some(e) = self.fail_reply.borrow().get(ts).filter(|e| e.contains("not_found")) {
             return Err(CallError::Failed(e.clone()));
@@ -792,4 +797,24 @@ fn after_a_call_hangs_the_session_still_gets_its_message_and_slack_is_left_alone
     let state = world.state();
     assert!(state.channels["crane"].retry_at.is_some(), "the channel waits");
     assert_eq!(state.channels["crane"].requests[0].unmarked, vec![ts(10)], "the ✅ waits too");
+}
+
+#[test]
+fn a_hang_after_an_ordinary_failure_still_backs_the_channel_off() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "one");
+    engine.tick(&desk, after(1));
+    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages send exited with 1: ratelimited".into());
+    slack.hang_react.set(true);
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    let state = world.state();
+    let channel = &state.channels["crane"];
+    let retry = at(channel.retry_at.as_deref()).expect("the channel backs off");
+    assert!(retry - after(20) >= chrono::Duration::minutes(30), "for half an hour: {:?}", channel.retry_at);
+    assert_eq!(desk.sent.borrow().len(), 1);
 }

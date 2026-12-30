@@ -650,7 +650,7 @@ impl<C: Channel> Requests<C> {
                     return Err(e);
                 }
                 let delivered = self.deliver(route, to, request, desk, save, true);
-                confirmed.and(read).and(delivered)
+                worst([confirmed, read, delivered])
             }
         }
     }
@@ -730,7 +730,7 @@ impl<C: Channel> Requests<C> {
         let confirmed = self.post_confirm(to, request);
         let slack = !matches!(confirmed, Err(CallError::Hung(_)));
         let delivered = self.deliver(route, to, request, desk, save, slack);
-        confirmed.and(delivered)
+        worst([confirmed, delivered])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -878,7 +878,6 @@ impl<C: Channel> Requests<C> {
     /// Send what the session is owed once it can take it, waking it first
     /// when its agent does not run, then mark what it has. Without `slack`,
     /// after a call that hung, only what needs no Slack call is done.
-    #[allow(clippy::too_many_arguments)]
     fn deliver(&self, route: &SlackRoute, to: &Target, request: &mut Request, desk: &dyn Desk, save: Save, slack: bool) -> Result<(), CallError> {
         let Some(key) = request.session.clone() else {
             return Ok(());
@@ -919,6 +918,20 @@ impl<C: Channel> Requests<C> {
         }
         Ok(())
     }
+}
+
+/// The error a step reports when several of its calls ran: one that hung,
+/// so the channel backs off, else the first.
+fn worst<const N: usize>(results: [Result<(), CallError>; N]) -> Result<(), CallError> {
+    let mut first = None;
+    for result in results {
+        match result {
+            Err(e @ CallError::Hung(_)) => return Err(e),
+            Err(e) if first.is_none() => first = Some(e),
+            _ => {}
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 fn due(request: &Request, every: chrono::Duration, now: chrono::DateTime<chrono::Utc>) -> bool {
