@@ -126,7 +126,7 @@ pub struct FollowupStart {
 pub fn followup_start(ask: &Ask, from: &str, separate: bool, effort: Option<String>) -> FollowupStart {
     let size = ask.size.unwrap_or(FollowupSize::Regular);
     let effort_sized = size == FollowupSize::Effort;
-    let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).or_else(|| effort_sized.then(|| effort_name(&ask.title)));
+    let effort = effort.map(|e| effort_name(&e)).filter(|e| !e.is_empty()).or_else(|| effort_sized.then(|| effort_name(&ask.title)));
     FollowupStart {
         name: crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS),
         quick: size == FollowupSize::Quick,
@@ -1610,6 +1610,9 @@ mod tests {
         let joined = followup_start(&sized(Some(FollowupSize::Quick)), "Sync work", false, Some("Sync retirement".into()));
         assert_eq!(joined.effort.as_deref(), Some("Sync retirement"));
         assert_eq!(joined.brief, regular.brief, "only an effort-sized brief says it may start sessions");
+        let dashed = followup_start(&sized(Some(FollowupSize::Effort)), "Sync work", false, Some(" Sync \u{2014} retirement ".into()));
+        assert_eq!(dashed.effort.as_deref(), Some("Sync - retirement"), "a given name is kept as the window keeps it");
+        assert!(dashed.brief.contains("the effort \"Sync - retirement\""), "{}", dashed.brief);
     }
 
     #[test]
