@@ -1094,6 +1094,15 @@ pub enum AskCommands {
         #[arg(long)]
         dir: Option<String>,
     },
+    /// Remind the user of an open decision now: the window posts a reply in
+    /// its Slack thread that mentions them, within a pass (about 20
+    /// seconds). The route also reminds on its own (`remind:` in config.yaml).
+    Bump {
+        id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
+        #[arg(long)]
+        dir: Option<String>,
+    },
     /// Wait until it is answered, done or dropped (in the window, in Slack or
     /// by the agent), then print what happened and exit. Run it in the
     /// background: its exit brings the answer into the session even while
@@ -1255,6 +1264,27 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
         AskCommands::Remove { id, dir } => {
             remove(&resolve_dir(dir.as_deref()), &id)?;
             super::hub_link::notify_changed();
+            Ok(())
+        }
+        AskCommands::Bump { id, dir } => {
+            if kind != AskKind::Decision {
+                return Err(format!("only a decision is in Slack to remind of; {}s stay in the window", kind.noun()));
+            }
+            let dir = resolve_dir(dir.as_deref());
+            let found: Vec<Ask> = load(&dir).into_iter().filter(|a| a.kind == kind && a.id.starts_with(&id)).collect();
+            let ask = match found.as_slice() {
+                [one] => one,
+                [] => return Err(format!("no decision {}", id)),
+                _ => return Err(format!("{} matches more than one item", id)),
+            };
+            if !ask.is_open() {
+                return Err(format!("decision {} is already closed", ask.id));
+            }
+            let link = super::slack::request_bump(&crate::gui::hub::session_key(&dir.to_string_lossy()), &ask.id)?;
+            println!(
+                "The window posts a reminder in the decision's Slack thread within about 20 seconds{}.",
+                link.map(|l| format!(": {}", l)).unwrap_or_default()
+            );
             Ok(())
         }
         AskCommands::Wait { id, timeout, dir } => {

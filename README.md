@@ -299,6 +299,11 @@ slack_asks:              # optional; decisions and approval requests posted to S
   when: away             # always (default) | away; away posts only while you are not at the Mac; a route can set its own
   away_after: 5          # minutes without keyboard or mouse after which you count as away; a route can set its own
   permission_dialogs: false   # also ask there about Claude Code's permission dialogs; a route can set its own
+  remind:                # a reply in an item's thread, mentioning you, while it stays open; on by default; `remind: false` turns it off; a route can set its own
+    after: 3             # hours after the post
+    every: 24            # hours between reminders
+    times: 3             # reminders at most
+    quiet: 22:00-08:00   # local times with none; `quiet: false` for none
   routes:                # the first route that matches a session wins
     - name: studio
       workspace: Studio  # shown to sessions; the slck profile picks the workspace
@@ -351,6 +356,8 @@ When a session raises a decision or an approval request, or an action you can do
 ### Decisions and approvals in Slack
 
 **While you are at the Mac.** With `when: away` under `slack_asks`, an item you are there to see is not posted: the window's card shows it. You count as away when the keyboard and mouse have been idle for `away_after` minutes (5 by default), when the screen is locked or asleep, or when the last thing you did was write to a Claude session through Remote Control. Items still open when you leave are then posted, within about 20 seconds; items already in Slack stay there, show in the window as well, and their cards are marked answered wherever you answer. When twapp cannot tell where you are, it posts. twapp reads these from macOS without asking for a permission. `~/.local/state/twapp/slack/slack.log` records each time you left or came back, and by which sign. Without `when`, or with any other value, everything is posted at once. The setting is about you being at the Mac, not about twapp being in front: while you work in another app, a new item waits in the window.
+
+**Reminders.** A decision or approval request still open in Slack 3 hours after it was posted gets a reply in its own thread that mentions you (and the teammates it asks), so Slack notifies you even if you do not follow the thread: "Still waiting on this one: <title>". Further reminders come at most once a day, never between 22:00 and 08:00 local time, and at most 3 times; they stop once the item is answered, done or dropped, none comes for an item posted more than 7 days ago, and with `when: away` none comes while you are at the Mac. `remind:` under `slack_asks` or a route changes this, and `remind: false` turns it off. A session can post one at once with `twapp decision bump <id>`, which counts toward no limit and moves the next reminder a day on. `slack.log` records each.
 
 With `slack_asks` routes set, the window posts each decision and approval request a session raises (all of them, or with `when: away` those open while you are away) to the channel of that session's route, so you can answer away from the window. A route matches sessions by effort, repository (`owner/repo`, or `repo` alone for the name), directory or name, and the first match wins, so put narrower routes first; the `default: true` route takes the rest, and a session no route matches stays out of Slack. `twapp slack route` also names the other routes a session matches. The panel shows a **Slack: Workspace #channel** line only while the session's route is failing or stopped, with the state and a `+N` badge when the session matches other routes too; a working route, or a session no route matches, shows no line. `twapp slack route` prints the route for the session it runs in, and `twapp status` lists the sessions on each route.
 

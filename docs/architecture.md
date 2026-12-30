@@ -845,6 +845,29 @@ in `config.yaml` sets at least one route.
   Mac, and one from a suspended session is posted as `always` posts it.
   Items already posted are followed as ever. `slack.log` records each change
   between away and at the Mac, with its sign.
+- **Reminders.** A route's `remind:` (`SlackRemind`, on by default: 3 hours
+  after the post, then every 24, at most 3, none between 22:00 and 08:00
+  local time, and none for a post over `REMIND_WITHIN`, 7 days, old, so
+  turning it on over old items mentions nobody about each at once) has `follow` reply in an open item's thread with a mention of
+  the owner and of whom the decision asks (`reminder`), since a reply alone
+  notifies nobody who does not follow the thread. `remind_due` judges it from
+  `Post.posted_at`, `reminded_at` and `reminders`, with the local time from
+  `Engine::local_time`; a route that holds asks while the user is at the Mac
+  holds its reminders too. The count, time and text are saved before the
+  call. A call that failed puts them back, so the reminder is tried again
+  once the route's calls go again; one that hung or confirmed nothing
+  (`Hung`, `Unsure`) may have posted, so it keeps them and is not sent again,
+  as with the whole of a command. `twapp decision bump` writes one file per
+  request into `bump/` beside the state file (`request_bump`), so two never
+  overwrite each other. Each pass reads them (`pending_bumps`) and posts one
+  reminder for an item's requests at once, quiet hours and the count aside,
+  setting `reminded_at` only; the files go once it is posted, or the item
+  closes, so a window that quits first posts it when it is back.
+  `Post.reminded` keeps each reminder's text, which `twapps_own` matches
+  exactly, so a reminder posted under the owner's name is never read as their
+  answer and the same words typed by a person still are. A build from before
+  reminders does not know them: going back to one with a reminder unread in
+  an open item's thread would read it as the owner's reply.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
@@ -1134,7 +1157,11 @@ in `config.yaml` sets at least one route.
   - `state.json`: each route's settings, start and last error; each post's
     route, message ts and permalink, the newest reply seen, and an answer
     waiting for its session; and the unconfirmed sends;
-  - `slack.log`: posts, answers and ignored replies.
+  - `slack.log`: posts, answers and ignored replies;
+  - `bump/`: one file for each `twapp decision bump` not yet posted.
+
+  Each post in `state.json` also keeps its reminders: how many the route
+  posted, when the last one went, and their texts.
 
   A `state.json` that does not parse is moved aside as
   `state.json.bad-<seconds>` and logged, and posting starts afresh from
