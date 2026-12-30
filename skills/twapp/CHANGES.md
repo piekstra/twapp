@@ -1,12 +1,12 @@
-<!-- instructions: ffa202cb50a5 -->
+<!-- instructions: 6ed4a91cc41b -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
 
-## 2026-12-30: decisions are cards of their own
-- Only an approval request asked within an hour of your previous approval card's answer goes into that card's thread; every decision is now posted as its own card in the channel.
+## 2026-12-30: every item is a card of its own
+- Every decision and approval request is now posted as its own card in the Slack channel; only a route whose `follow_ups:` setting allows it puts an item into the thread of your previous answered card.
 
 ## 2026-12-30: options that ask for words
 - A decision option ending in "(say what)", "(say how)", "(explain)", "(describe ...)", "(tell me ...)", "(say which)", "(say why)", "(say more)" or "(specify ...)", or "Other" or "Something else", waits after its button is pressed, and its answer arrives as "<option>: <the user's words>" (or the option alone after 10 minutes). Word an option that needs the user's words that way. A message the user writes in the decisions channel outside every thread can also answer your open decision, as free text, or reach you as a later reply on one answered within the hour.

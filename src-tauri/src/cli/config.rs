@@ -453,6 +453,39 @@ pub struct SlackRoute {
     /// A `requests:` value that names no channel id, kept so `twapp slack
     /// requests` can say why the route reads none.
     pub invalid_requests: Option<String>,
+    /// Which new items go into the thread of the session's card answered
+    /// shortly before, instead of the channel (`follow_ups:`).
+    pub follow_ups: SlackFollowUps,
+}
+
+/// `follow_ups:` on a route, or for all of them under `slack_asks:`: where a
+/// session's new item goes when its previous card on the route was answered
+/// in the last hour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackFollowUps {
+    /// Every item is a post of its own in the channel.
+    #[default]
+    Separate,
+    /// An approval request goes into the thread of the session's approval
+    /// card answered shortly before (a command asked again after a denial,
+    /// or the next try after a failed run); decisions are posts of their own.
+    Approvals,
+    /// Every decision and approval request goes into the thread of the
+    /// session's card answered shortly before.
+    All,
+}
+
+impl SlackFollowUps {
+    /// `separate` (or unset), `approvals` or `all`; anything else is
+    /// `separate`, the default.
+    fn parse(value: Option<&serde_yaml::Value>) -> Self {
+        match value.and_then(|v| v.as_str()).map(|v| v.trim().to_lowercase()).as_deref() {
+            Some("approvals") => Self::Approvals,
+            Some("all") => Self::All,
+            _ => Self::Separate,
+        }
+    }
 }
 
 /// A route's requests channel: the owner's top-level posts there go to the
@@ -641,6 +674,7 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             remind: parse_remind(entry.get("remind"), section.get("remind")),
             requests: parse_requests(entry.get("requests")).ok().flatten(),
             invalid_requests: parse_requests(entry.get("requests")).err(),
+            follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))),
         });
     }
     routes
@@ -1144,6 +1178,17 @@ mod slack_routes_tests {
         assert_eq!(of("", "      remind:\n        quiet: false\n").unwrap().quiet, None);
         let wrong = of("", "      remind:\n        after: soon\n        times: 0\n        quiet: late\n").unwrap();
         assert_eq!(wrong, default, "what does not parse keeps the default");
+    }
+
+    #[test]
+    fn follow_ups_are_separate_posts_unless_a_route_or_the_section_says_otherwise() {
+        use super::SlackFollowUps::*;
+        let of = |section: &str, route: &str| parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0).follow_ups;
+        assert_eq!(of("", ""), Separate);
+        assert_eq!(of("", "      follow_ups: approvals\n"), Approvals);
+        assert_eq!(of("  follow_ups: all\n", ""), All);
+        assert_eq!(of("  follow_ups: all\n", "      follow_ups: separate\n"), Separate);
+        assert_eq!(of("", "      follow_ups: threads\n"), Separate, "anything else is the default");
     }
 
     #[test]
