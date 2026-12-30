@@ -936,7 +936,15 @@ in `config.yaml` sets at least one route.
   on every pass (`as_route_allows`), and only a decision asks anyone: the
   asks file is the session's to write, so an id the user did not list, or
   one written into an approval request, is logged and neither mentioned nor
-  heard, and an approval with `answered_by` set approves nothing. Once an
+  heard, and an approval with `answered_by` set approves nothing. `decision
+  add --ask codeowners:<PR URL>` or `environment:<owner/repo>:<name>`
+  (`cli/reviewers.rs`) fills `asked` from GitHub when the item is added: the
+  CODEOWNERS rules (base branch; last matching rule wins, gitignore-style
+  patterns) for the changed files plus requested reviewers, or the
+  environment's `required_reviewers`; teams expand through the org's team
+  members, logins match `people:` `github:` entries, and the author and the
+  `gh` login are dropped. The result is stored like named people, so the
+  pass's `people:` filter still applies. Once an
   answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended

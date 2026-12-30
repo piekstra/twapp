@@ -25,6 +25,7 @@ pub mod pulls;
 pub mod quick;
 pub mod relay;
 pub mod remote_control;
+pub mod reviewers;
 pub mod reports;
 pub mod retired;
 pub mod session;

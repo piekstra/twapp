@@ -1,9 +1,12 @@
-<!-- instructions: 6be65a8aae1f -->
+<!-- instructions: 22db3ca3c410 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: ask code owners and environment reviewers
+- `twapp decision add ... --ask codeowners:<PR URL>` or `--ask environment:<owner/repo>:<environment>` asks the teammates GitHub lists for that review or deployment, when your route's `people:` gives their GitHub login; read Asking a teammate in the twapp skill again.
 
 ## 2026-12-30: relays start sessions
 - A relay starts a session for an ask no session holds when a colleague in the user's own workspace asked it, instead of recording a follow-up: read steps 3 and 6 of Running a relay in the twapp skill again and follow them as written (later replies to such a session pass the same account check).

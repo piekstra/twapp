@@ -1046,7 +1046,11 @@ pub enum AskCommands {
         /// a name, or user id, from the `people:` of the session's Slack
         /// route. The decision is posted to the route at once, mentioning
         /// them, and their reply or click answers it, for this question only.
-        #[arg(long = "ask", value_name = "PERSON")]
+        /// `codeowners:<PR URL>` asks the code owners of the files the pull
+        /// request changes (and its requested reviewers), and
+        /// `environment:<owner/repo>:<name>` an environment's required
+        /// reviewers, each mapped through `people:` entries with `github:`.
+        #[arg(long = "ask", value_name = "PERSON|SOURCE")]
         ask: Vec<String>,
         /// Print the id, then wait as `wait <id>` does (decisions and
         /// actions). Run it in the background: it exits with the answer or
@@ -1210,7 +1214,26 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             } else {
                 let routes = super::config::get_slack_routes();
                 let effort = super::hosted_effort(&dir);
-                resolve_asked(super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0.as_ref(), &ask_people)?
+                let route = super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0;
+                let mut sources = Vec::new();
+                let mut names = Vec::new();
+                for given in &ask_people {
+                    match super::reviewers::parse_source(given) {
+                        Some(source) => sources.push(source?),
+                        None => names.push(given.clone()),
+                    }
+                }
+                let named = resolve_asked(route.as_ref(), &names)?;
+                if sources.is_empty() {
+                    named
+                } else {
+                    let route = route.as_ref().ok_or("this session has no Slack route (`twapp slack route` says none), so no teammate can be asked; ask the user instead")?;
+                    let (asked, unmapped) = super::reviewers::resolve(route, &sources, &named, &super::reviewers::GhGithub)?;
+                    if !unmapped.is_empty() {
+                        eprintln!("Not asked, since route {}'s people: maps no Slack id to them: {}", route.name, unmapped.join(", "));
+                    }
+                    asked
+                }
             };
             let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked })?;
             super::hub_link::notify_changed();
