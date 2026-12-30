@@ -907,8 +907,11 @@ in `config.yaml` sets at least one route.
   <permalink>`, and a teammate's with `answered_by`, so `Ask::message` names
   it as theirs and as covering only that question, never as the user's.
   Whom a post asks is the item's `asked` filtered by the route's `people:`
-  on every pass (`as_route_allows`): the asks file is the session's to write,
-  so an id the user did not list is logged and neither mentioned nor heard, the thread gets "Recorded for <session>.", and `Ask::message`
+  on every pass (`as_route_allows`), and only a decision asks anyone: the
+  asks file is the session's to write, so an id the user did not list, or
+  one written into an approval request, is logged and neither mentioned nor
+  heard, and an approval with `answered_by` set approves nothing. Once an
+  answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended
   (agents it started may still work) and nothing is typed. What the terminal

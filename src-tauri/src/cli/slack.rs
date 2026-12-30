@@ -395,16 +395,19 @@ impl Post {
     /// Whether a reply or click by `user` answers it: the owner's, or a
     /// teammate's the decision asks.
     fn may_answer(&self, user: &str) -> bool {
-        user == self.owner || self.asked.iter().any(|a| a == user)
+        user == self.owner || (self.kind == AskKind::Decision && self.asked.iter().any(|a| a == user))
     }
 }
 
-/// The item as the route may show it: a decision asks only people the
-/// route's `people:` lists, and never its owner. The asks file is the
-/// session's to write, so whom it names is checked against the user's
-/// config every time.
+/// The item as the route may show it: only a decision asks anyone, and
+/// only people the route's `people:` lists, never its owner. The asks file
+/// is the session's to write, so whom it names is checked against the
+/// user's config every time.
 fn as_route_allows(ask: &Ask, route: &SlackRoute) -> Ask {
     let mut ask = ask.clone();
+    if ask.kind != AskKind::Decision {
+        ask.asked.clear();
+    }
     ask.asked.retain(|a| a.id != route.owner && route.people.iter().any(|p| p.id == a.id));
     ask
 }
@@ -2114,7 +2117,8 @@ impl<S: Slack> Engine<S> {
             if allowed.asked.len() != ask.asked.len() {
                 let refused: Vec<&str> = ask.asked.iter().filter(|a| !allowed.asked.iter().any(|b| b.id == a.id)).map(|a| a.id.as_str()).collect();
                 if !state.posts.iter().any(|p| p.session == session && p.ask == ask.id) {
-                    log_line(&self.state_path, &format!("{} {} from {} names {}, not among route {}'s people; not asked", ask.kind.noun(), ask.id, session, refused.join(", "), route.name));
+                    let why = if ask.kind == AskKind::Decision { format!("not among route {}'s people", route.name) } else { "but only a decision asks anyone".to_string() };
+                    log_line(&self.state_path, &format!("{} {} from {} names {}, {}; not asked", ask.kind.noun(), ask.id, session, refused.join(", "), why));
                 }
             }
             let ask = &allowed;

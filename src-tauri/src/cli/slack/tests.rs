@@ -2952,6 +2952,26 @@ fn a_person_the_route_does_not_list_is_neither_mentioned_nor_heard() {
 }
 
 #[test]
+fn a_teammate_named_on_an_approval_by_hand_cannot_approve_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    // `--ask` refuses approvals, but the asks file is the session's to write.
+    let ask = world.approval("git push origin v1.2.0");
+    world.change(&ask.id, |a| a.asked = vec![asks::Asked { id: DANA.into(), name: "Dana".into() }]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert!(post.asked.is_empty(), "only a decision asks anyone");
+    assert!(!slack.text(&post.ts).contains(DANA), "{}", slack.text(&post.ts));
+
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", DANA, "twapp_approve", &approvals::key(&ask))]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "only the owner approves a command");
+}
+
+#[test]
 fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
     let stage = |state: &str, i: usize| asks::Stage { state: state.into(), text: format!("step {} {}", i, "x".repeat(100)), url: None };
     let mut many: Vec<asks::Stage> = (0..40).map(|i| stage("done", i)).collect();

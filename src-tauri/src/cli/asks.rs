@@ -240,19 +240,18 @@ impl Ask {
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
+        if let (AskKind::Decision, AskStatus::Done, Some(by)) = (self.kind, self.status, &self.answered_by) {
+            return format!(
+                "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
+                self.title,
+                by.name,
+                by.id,
+                self.answer.as_deref().unwrap_or(""),
+                by.name,
+                from
+            );
+        }
         match (self.kind, self.status) {
-            (AskKind::Decision, AskStatus::Done) if self.answered_by.is_some() => {
-                let by = self.answered_by.as_ref().unwrap();
-                format!(
-                    "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
-                    self.title,
-                    by.name,
-                    by.id,
-                    self.answer.as_deref().unwrap_or(""),
-                    by.name,
-                    from
-                )
-            }
             (AskKind::Decision, AskStatus::Dropped) => format!("Dropped the decision: {}{}", self.title, note),
             (AskKind::Action, AskStatus::Dropped) => format!("Dropped the action: {}{}", self.title, note),
             (AskKind::Decision, _) => format!(
