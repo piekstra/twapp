@@ -122,6 +122,9 @@ describe("condensed", () => {
     expect(condensed("Model", "**Big** (high)")).toBeNull();
     expect(condensed("Model", "A &amp; B (high)")).toBeNull();
     expect(condensed("Model", "[M](https://x) (see)")).toBeNull();
+    expect(condensed("Model", "www.example.com (staging)")).toBeNull();
+    expect(condensed("Model", "ops@example.com (on call)")).toBeNull();
+    expect(condensed("Model", "A \\(B\\) (high)")).toBeNull();
     expect(condensed("Model", "none")).toBeNull();
   });
 });

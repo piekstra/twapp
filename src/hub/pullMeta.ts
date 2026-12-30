@@ -137,9 +137,10 @@ export function pullMeta(markdown: string): PullMeta {
  * the view can show the name and dim the rest: `{ main: "Claude Opus 5.5",
  * details: ["200K context", "medium effort", "Claude Code"] }`. Null for any
  * other key or shape, and for a value with anything Markdown would render
- * (links, emphasis, code, entities), which keeps its usual chip. */
+ * (links, bare `www.` hosts and email addresses, emphasis, code, escapes,
+ * entities), which keeps its usual chip. */
 export function condensed(key: string | null, value: string): { main: string; details: string[] } | null {
-  if (key?.toLowerCase() !== "model" || /[[\]`<>*_~&]|:\/\//.test(value)) return null;
+  if (key?.toLowerCase() !== "model" || /[[\]`<>*_~&\\@]|:\/\/|\bwww\./i.test(value)) return null;
   const m = /^([^()]+?)\s*\(([^()]+)\)(?:\s+in\s+([^().]+?))?\.?$/.exec(value.trim());
   if (!m) return null;
   const details = m[2].split(",").map((d) => d.trim()).filter(Boolean);
