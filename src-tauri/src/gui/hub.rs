@@ -3788,11 +3788,12 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         // would leave a second copy at the prompt. It is pasted only once the
         // answer is no longer left to the wait (`Ask::left_to_wait`) and the
         // wait has not taken it. A window that quits meanwhile pastes nothing;
-        // the wait still gives it unless it ends first.
-        let (dir, id) = (key.clone(), ask.id.clone());
+        // the wait still gives it unless it ends first. An item closed again
+        // since (a changed answer) is the newer close's to deliver.
+        let (dir, id, closed_at) = (key.clone(), ask.id.clone(), ask.closed_at.clone());
         std::thread::spawn(move || {
             let pasted = paste_unless_taken(
-                || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id),
+                || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id && a.closed_at == closed_at),
                 || {
                     if let Some(hub) = self::hub().filter(|h| h.is_hosted_running(&dir)) {
                         hub.write(&dir, MAIN_TAB, paste_bytes(&text));
