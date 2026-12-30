@@ -9,7 +9,7 @@ import type { GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
 import { pullViewApi, sinceLabel, type Outcome, type PullEvent, type PullDeploy, type PullPicture, type PullThread, type PullView as View } from "./api";
 import { hunkTail, type DiffLine } from "./pullDiff";
 import { quietThread, standing, withoutPictures } from "./pullSummary";
-import { linkRefs, pullMeta, type PullField } from "./pullMeta";
+import { condensed, linkRefs, pullMeta, type PullField } from "./pullMeta";
 import { PULL_STATE } from "./SessionDetails";
 
 type Tab = "overview" | "conversation" | "checks" | "commits";
@@ -298,21 +298,29 @@ const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: M
   return (
     <ul className="pull-view-fields" aria-label="About this pull request">
       {fields.map((f, i) => {
+        const short = condensed(f.key, f.value);
         return (
-          <li key={i} className={`chip pull-field${f.none ? " pull-field-none" : ""}`}>
+          <li key={i} className={`chip pull-field${f.none ? " pull-field-none" : ""}`} title={short ? f.value : undefined}>
             {f.key && (
               <span className="pull-field-key">
                 {f.key}
                 <span className="sr-only">: </span>
               </span>
             )}
-            <span className="pull-field-value">
-              {/* A value is one line of inline text: `-` or `1. x` is not a list, so a
-                  mark that would start a block is escaped. */}
-              <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline} allowedElements={INLINE} unwrapDisallowed>
-                {f.value.replace(/^(\s*)([-+*#>]|\d+[.)])/, "$1\\$2")}
-              </Markdown>
-            </span>
+            {short ? (
+              <span className="pull-field-value">
+                {short.main}
+                <span className="pull-field-details"> {short.details.join(" · ")}</span>
+              </span>
+            ) : (
+              <span className="pull-field-value">
+                {/* A value is one line of inline text: `-` or `1. x` is not a list, so a
+                    mark that would start a block is escaped. */}
+                <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE} components={inline} allowedElements={INLINE} unwrapDisallowed>
+                  {f.value.replace(/^(\s*)([-+*#>]|\d+[.)])/, "$1\\$2")}
+                </Markdown>
+              </span>
+            )}
           </li>
         );
       })}

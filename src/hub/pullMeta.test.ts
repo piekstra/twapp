@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isNoneValue, linkRefs as link, pullMeta } from "./pullMeta";
+import { condensed, isNoneValue, linkRefs as link, pullMeta } from "./pullMeta";
 
 const gh = (fullName: string, n: string) => `https://github.com/${fullName}/pull/${n}`;
 const linkRefs = (text: string, repo: string) => link(text, repo, gh);
@@ -104,5 +104,27 @@ describe("isNoneValue", () => {
   it("knows the words for nothing", () => {
     for (const v of ["none", "None.", "N/A", "-", "—", "[none](https://x)"]) expect(isNoneValue(v)).toBe(true);
     for (const v of ["o/r#3", "nonexistent", "none yet"]) expect(isNoneValue(v)).toBe(false);
+  });
+});
+
+describe("condensed", () => {
+  it("splits a model line", () => {
+    expect(condensed("Model", "Claude Opus 5.5 (200K context, medium effort) in Claude Code.")).toEqual({
+      main: "Claude Opus 5.5",
+      details: ["200K context", "medium effort", "Claude Code"],
+    });
+    expect(condensed("model", "gpt-x (high)")).toEqual({ main: "gpt-x", details: ["high"] });
+  });
+  it("leaves other fields and anything Markdown renders alone", () => {
+    expect(condensed("Risk", "Low (UI only)")).toBeNull();
+    expect(condensed(null, "Some Model (high)")).toBeNull();
+    expect(condensed("Model", "https://example.com/x (staging)")).toBeNull();
+    expect(condensed("Model", "**Big** (high)")).toBeNull();
+    expect(condensed("Model", "A &amp; B (high)")).toBeNull();
+    expect(condensed("Model", "[M](https://x) (see)")).toBeNull();
+    expect(condensed("Model", "www.example.com (staging)")).toBeNull();
+    expect(condensed("Model", "ops@example.com (on call)")).toBeNull();
+    expect(condensed("Model", "A \\(B\\) (high)")).toBeNull();
+    expect(condensed("Model", "none")).toBeNull();
   });
 });
