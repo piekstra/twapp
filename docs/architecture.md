@@ -845,6 +845,21 @@ in `config.yaml` sets at least one route.
   Mac, and one from a suspended session is posted as `always` posts it.
   Items already posted are followed as ever. `slack.log` records each change
   between away and at the Mac, with its sign.
+- **Reminders.** A route's `remind:` (`SlackRemind`, on by default: 3 hours
+  after the post, then every 24, at most 3, none between 22:00 and 08:00
+  local time, and none for a post over `REMIND_WITHIN`, 7 days, old, so
+  turning it on over old items mentions nobody about each at once) has `follow` reply in an open item's thread with a mention of
+  the owner and of whom the decision asks (`reminder`), since a reply alone
+  notifies nobody who does not follow the thread. `remind_due` judges it from
+  `Post.posted_at`, `reminded_at` and `reminders`, with the local time from
+  `Engine::local_time`; a route that holds asks while the user is at the Mac
+  holds its reminders too. The count and time are saved before the call and
+  put back when it fails, so the reminder is tried again once the route's
+  calls go again. `twapp decision bump` writes the item to `bump.json` beside
+  the state file (`request_bump`); the next pass takes it and posts a
+  reminder at once, quiet hours and the count aside, and sets `reminded_at`
+  only. `twapps_own` knows a reminder (`is_reminder`), so one posted under
+  the owner's name is never read as their answer.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,

@@ -725,6 +725,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         names: vec![],
         people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into() }],
         invalid_people: vec![],
+        remind: None,
     }
 }
 
@@ -1560,6 +1561,8 @@ fn a_reply_link_is_made_from_its_threads() {
             late: Vec::new(),
             gone: false,
         asked: Vec::new(),
+        reminders: 0,
+        reminded_at: None,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -3042,4 +3045,157 @@ fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
     let crowded: Vec<asks::Stage> = (0..60).map(|i| stage("working", i)).collect();
     let shown = stages(&crowded).unwrap();
     assert!(shown.chars().count() <= SECTION_CHARS && shown.ends_with(" more"), "{}", shown);
+}
+
+fn reminding_route() -> SlackRoute {
+    SlackRoute { remind: Some(crate::cli::config::SlackRemind::default()), ..route("studio", "C0TEST0001", OWNER) }
+}
+
+fn noon(_: chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime {
+    chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()
+}
+
+fn night(_: chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime {
+    chrono::NaiveTime::from_hms_opt(23, 30, 0).unwrap()
+}
+
+/// The reminders posted in threads so far.
+fn reminders(slack: &FakeSlack) -> Vec<String> {
+    slack.calls.borrow().iter().filter(|c| c.starts_with("reply ") && c.contains("Still waiting on")).cloned().collect()
+}
+
+#[test]
+fn an_open_decision_is_reminded_of_after_three_hours_then_daily_three_times_never_at_night() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![reminding_route()], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    let ask = world.add(AskKind::Decision, "Which <font>?", &["Small", "Large"]);
+    engine.tick(&world.host, start);
+    let ts = world.state().posts[0].ts.clone();
+    let hours = |h: i64, m: i64| start + chrono::Duration::hours(h) + chrono::Duration::minutes(m);
+
+    engine.tick(&world.host, hours(2, 59));
+    assert!(reminders(&slack).is_empty(), "not before three hours");
+    engine.tick(&world.host, hours(3, 0));
+    assert_eq!(reminders(&slack), vec![format!("reply C0TEST0001 {} <@{}> Still waiting on this one: Which &lt;font&gt;?", ts, OWNER)]);
+    engine.tick(&world.host, hours(3, 1));
+    engine.tick(&world.host, hours(26, 59));
+    assert_eq!(reminders(&slack).len(), 1, "at most once a day");
+
+    engine.local_time = night;
+    engine.tick(&world.host, hours(27, 0));
+    assert_eq!(reminders(&slack).len(), 1, "none in the quiet hours");
+    engine.local_time = noon;
+    engine.tick(&world.host, hours(32, 0));
+    assert_eq!(reminders(&slack).len(), 2, "the one held for the night goes in the morning");
+    engine.tick(&world.host, hours(56, 0));
+    engine.tick(&world.host, hours(90, 0));
+    assert_eq!(reminders(&slack).len(), 3);
+    assert_eq!(world.state().posts[0].reminders, 3);
+    assert!(world.log().contains(&format!("reminded the owner of decision {} from {} in its thread (reminder 3 of 3)", ask.id, world.session)), "{}", world.log());
+    assert!(!slack.calls.borrow().iter().any(|c| c.starts_with("reply") && c.contains("Recorded")), "a reminder is not taken for an answer");
+}
+
+#[test]
+fn a_reminder_stops_once_the_item_is_answered_and_waits_while_the_user_is_at_the_mac() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![SlackRoute { when: SlackWhen::Away, ..reminding_route() }], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let other = world.add(AskKind::Decision, "Which colour?", &[]);
+    engine.tick(&world.host, start);
+    assert_eq!(world.state().posts.len(), 2);
+
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, start + chrono::Duration::hours(4));
+    assert!(reminders(&slack).is_empty(), "the window shows it while the user is there");
+
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    *world.host.signals.borrow_mut() = Signals::default();
+    engine.tick(&world.host, start + chrono::Duration::hours(5));
+    let sent = reminders(&slack);
+    assert_eq!(sent.len(), 1, "{:?}", sent);
+    assert!(sent[0].ends_with("Which colour?"), "only the open one: {:?}", sent);
+    assert_eq!(world.state().posts.iter().map(|p| (p.ask.clone(), p.reminders)).collect::<Vec<_>>(), vec![(ask.id.clone(), 0), (other.id.clone(), 1)]);
+}
+
+#[test]
+fn a_bump_reminds_at_once_mentions_whom_it_asks_and_counts_toward_no_limit() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![SlackRoute { remind: None, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    engine.local_time = night;
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let state_path = world.dir.join("state/state.json");
+    assert!(request_bump_at(&state_path, &world.session, &ask.id).unwrap_err().contains("is not in Slack"));
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.asked = vec![asks::Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+
+    assert_eq!(request_bump_at(&state_path, &world.session, &ask.id).unwrap(), Some(format!("https://example.slack.com/p{}", ts.replace('.', ""))));
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(reminders(&slack), vec![format!("reply C0TEST0001 {} <@{}> <@U0DANA0001> Still waiting on this one: Which font?", ts, OWNER)], "once, at night too, with the route's reminders off");
+    let post = &world.state().posts[0];
+    assert_eq!((post.reminders, post.reminded_at.is_some()), (0, true));
+
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(request_bump_at(&state_path, &world.session, &ask.id).unwrap_err().contains("closed"));
+}
+
+#[test]
+fn twapps_reminders_are_its_own_and_not_answers() {
+    let post = Post { from: Some(PostedFrom { session: "clock work".into(), effort: None }), ..world_post() };
+    for own in ["<@U0OWNER001> Still waiting on this one: Which font?", "<@U0OWNER001> <@U0DANA0001> Still waiting on your approval: Deploy"] {
+        assert!(twapps_own(&post, own), "{}", own);
+    }
+    for theirs in ["Still waiting on this one: mine", "<@U0OWNER001> 2", "Large"] {
+        assert!(!twapps_own(&post, theirs), "{}", theirs);
+    }
+}
+
+fn world_post() -> Post {
+    serde_json::from_value(serde_json::json!({
+        "session": "/s", "ask": "d1", "kind": "decision", "route": "studio", "profile": "studio", "channel": "C0TEST0001",
+        "owner": OWNER, "ts": "1790000000.000001", "posted_at": "2026-12-30T12:00:00Z", "shown": ""
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_reminder_is_due_only_past_its_times_and_under_its_count() {
+    let remind = crate::cli::config::SlackRemind::default();
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).unwrap().with_timezone(&chrono::Utc);
+    let t = |h| chrono::NaiveTime::from_hms_opt(h, 0, 0).unwrap();
+    let mut post = world_post();
+    assert!(!remind_due(&post, &remind, at("2026-12-30T14:59:00Z"), t(12)));
+    assert!(remind_due(&post, &remind, at("2026-12-30T15:00:00Z"), t(12)));
+    assert!(!remind_due(&post, &remind, at("2026-12-30T15:00:00Z"), t(22)));
+    post.reminded_at = Some("2026-12-30T13:00:00Z".into());
+    assert!(!remind_due(&post, &remind, at("2026-12-31T12:59:00Z"), t(12)), "a bump an hour in puts the next a day after it");
+    assert!(remind_due(&post, &remind, at("2026-12-31T13:00:00Z"), t(12)));
+    assert!(!remind_due(&post, &remind, at("2027-01-06T12:00:00Z"), t(12)), "not of a post a week old");
+    post.reminders = 3;
+    assert!(!remind_due(&post, &remind, at("2027-01-05T13:00:00Z"), t(12)));
 }
