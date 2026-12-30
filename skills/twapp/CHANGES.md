@@ -1,4 +1,4 @@
-<!-- instructions: 1d7608087771 -->
+<!-- instructions: 95c742dd0cd1 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
@@ -6,7 +6,7 @@ What changed in the twapp skill and in the session context twapp starts every ag
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
 
 ## 2026-12-30: relays start sessions
-- A relay that finds no session holding an ask starts one for it with `twapp work --background --brief`, instead of recording a follow-up.
+- A relay that finds no session holding an ask starts one for it (`twapp work --separate --background --brief`, at most three until the user has seen them), with a brief framed as a relayed message whose only task is to answer, instead of recording a follow-up.
 
 ## 2026-12-30: reminders in Slack
 - twapp reminds the user of a decision still open in Slack in its own thread, with a mention, on its own. When the work cannot go on without the answer, `twapp decision bump <id>` posts that reminder at once; use it once, not on a loop.
