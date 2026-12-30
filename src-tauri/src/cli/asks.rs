@@ -132,6 +132,10 @@ pub struct Ask {
     /// For an approval: how its command ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// For an approval: the stages its command's programs report in status
+    /// feeds, as they stood when last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
     /// The user's replies in its Slack thread after it was answered, oldest
     /// first. They are notes: the answer stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -156,6 +160,18 @@ pub struct Ask {
 pub struct Asked {
     pub id: String,
     pub name: String,
+}
+
+/// One stage an approved command's program reports: a run, or a step of
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    /// `idle`, `working`, `blocked`, `done` or `error`.
+    pub state: String,
+    pub text: String,
+    /// The URL the program gave for it; Slack links only an `https` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A reply given in Slack after the item was answered.
@@ -382,11 +398,11 @@ pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
 
 /// Add an approval request, made by `of` with the id it gets. Unlike the
 /// other kinds, one with the same title is another request.
-pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result<Ask, String> {
+pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Result<Ask, String>) -> Result<Ask, String> {
     with_lock(|| {
         let mut asks = load_for_update(dir)?;
         close_stale(&mut asks);
-        let ask = of(uuid::Uuid::new_v4().to_string());
+        let ask = of(uuid::Uuid::new_v4().to_string())?;
         asks.push(ask.clone());
         save(dir, &asks)?;
         Ok(ask)
@@ -847,6 +863,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 expires_at: None,
                 dialog: false,
                 result: None,
+                stages: Vec::new(),
                 later_replies: Vec::new(),
                 stands_at: None,
                 asked: fields.asked,
@@ -1561,6 +1578,7 @@ mod tests {
             expires_at: None,
             dialog: false,
             result: None,
+            stages: Vec::new(),
             later_replies: Vec::new(),
             stands_at: None,
             asked: Vec::new(),

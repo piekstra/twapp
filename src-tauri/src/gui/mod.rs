@@ -10,6 +10,7 @@ pub mod efforts;
 pub mod gh_runs;
 pub mod hub;
 pub mod import;
+pub mod instructions;
 pub mod last_active;
 pub mod notes;
 mod owed;

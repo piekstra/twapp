@@ -68,6 +68,7 @@ use super::config::{SlackRoute, SlackWhen};
 use super::presence::{Away, Signals};
 
 pub mod clicks;
+mod links;
 
 /// What an error says when `slck` itself could not be run.
 const NOT_STARTED: &str = "starting slck";
@@ -856,14 +857,20 @@ fn unescape(text: &str) -> String {
 /// `text` escaped and cut to fit `limit` characters once escaped, without
 /// cutting an escape in half.
 fn mrkdwn(text: &str, limit: usize) -> String {
-    let mut keep = limit;
+    fit(text, limit, escape)
+}
+
+/// `text` cut so that `write` makes it at most `limit` characters, cutting
+/// the text rather than what `write` made of it (an escape, a link).
+fn fit(text: &str, limit: usize, write: impl Fn(&str) -> String) -> String {
+    let mut keep = text.chars().count().min(limit);
     loop {
-        let escaped = escape(&crate::summary::truncate_chars(text, keep));
-        let length = escaped.chars().count();
+        let written = write(&crate::summary::truncate_chars(text, keep));
+        let length = written.chars().count();
         if length <= limit || keep <= 4 {
-            return escaped;
+            return written;
         }
-        // Shrink in proportion to how far escaping grew it.
+        // Shrink in proportion to how far writing grew it.
         keep = (keep * limit / length).min(keep - 1);
     }
 }
@@ -1038,8 +1045,11 @@ fn whole_command(ask: &Ask) -> Option<Card> {
 /// command, and when and where it applies.
 fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json::Value> {
     let mut blocks = Vec::new();
+    // The context and notes as written, to tell which addresses they link.
+    let mut written: Vec<String> = Vec::new();
     if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
-        blocks.push(section(mrkdwn(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
+        written.push(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS));
+        blocks.push(section(written[0].clone()));
     }
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
     let count = ask.options.len().min(shown);
@@ -1084,15 +1094,29 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
     }
     let mut notes = Vec::new();
     if let Some(after) = &ask.after {
-        notes.push(format!("*After*\n{}", mrkdwn(after, FIELD_CHARS - 10)));
+        notes.push(format!("*After*\n{}", links::linked(after, FIELD_CHARS - 10)));
     }
     if let Some(reference) = &ask.reference {
-        notes.push(format!("*Ref*\n{}", mrkdwn(reference, FIELD_CHARS - 10)));
+        notes.push(format!("*Ref*\n{}", links::linked(reference, FIELD_CHARS - 10)));
     }
     blocks.extend(fields(&notes));
+    written.extend(notes);
+    blocks.extend(links_line(ask, &written.iter().map(String::as_str).collect::<Vec<_>>()));
     blocks.extend(pictures(ask, post));
     blocks.extend(files_line(ask, post));
     blocks
+}
+
+/// The addresses in the title and the command, which Slack shows as plain
+/// text (a header, a preformatted block), as links under the item. Those
+/// the card already links (in `shown`, its written context and notes) are
+/// left out; one the context mentions only past its cut is listed.
+fn links_line(ask: &Ask, shown: &[&str]) -> Option<serde_json::Value> {
+    let listed: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()], |u| !shown.iter().any(|t| links::links_to(t, u)))
+        .into_iter()
+        .map(links::link)
+        .collect();
+    (!listed.is_empty()).then(|| context(&[format!(":link: {}", listed.join("  ·  "))]))
 }
 
 /// The plain text: who asks what, cut short.
@@ -1312,9 +1336,53 @@ pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: 
     blocks.extend(body(ask, chosen, post));
     blocks.push(serde_json::json!({"type": "divider"}));
     blocks.push(section(outcome.clone()));
+    if let Some(stages) = stages(&ask.stages) {
+        blocks.push(section(stages));
+    }
     blocks.push(context(&[closed_by(ask, owner)]));
     let plain = unescape(&outcome).replace('*', "");
     Card { text: format!("{}. {}", summary_line(ask.kind, &ask.title, from), escape(&crate::summary::truncate_chars(&plain, 300))), blocks }
+}
+
+/// An approved command's stages, a line each with a mark for its state and
+/// a link where its program gave one; a stage that may not show in Slack is
+/// left out. When they do not fit, the finished ones are counted on one line
+/// first, then what is left is cut with a count of the rest.
+fn stages(stages: &[asks::Stage]) -> Option<String> {
+    let shown: Vec<&asks::Stage> = stages.iter().filter(|s| approvals::stage_shows(s)).collect();
+    let line = |stage: &asks::Stage| {
+        let mark = match stage.state.as_str() {
+            "done" => ":white_check_mark:",
+            "working" => ":large_blue_circle:",
+            "blocked" => ":double_vertical_bar:",
+            "error" => ":x:",
+            _ => ":white_circle:",
+        };
+        let text = escape(&crate::summary::truncate_chars(&stage.text, 120));
+        match stage.url.as_deref().filter(|u| is_link(u)) {
+            Some(url) => format!("{} <{}|{}>", mark, url, text),
+            None => format!("{} {}", mark, text),
+        }
+    };
+    let mut lines: Vec<String> = shown.iter().map(|s| line(s)).collect();
+    let length = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+    if length(&lines) > SECTION_CHARS {
+        let done = shown.iter().filter(|s| s.state == "done").count();
+        lines = shown.iter().filter(|s| s.state != "done").map(|s| line(s)).collect();
+        if done > 0 {
+            lines.insert(0, format!(":white_check_mark: {} done", done));
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let more = format!("and {} more", lines.len() - i);
+        if length(&kept) + l.chars().count() + 1 + more.chars().count() > SECTION_CHARS {
+            kept.push(more);
+            break;
+        }
+        kept.push(l.clone());
+    }
+    (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
 /// A decision's answer from a reply: a number or an option's own words pick

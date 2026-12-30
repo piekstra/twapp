@@ -31,6 +31,7 @@ fn decision(options: &[&str]) -> Ask {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
         asked: Vec::new(),
@@ -112,6 +113,35 @@ fn shown(card: &Card) -> String {
 
 fn from(session: &str) -> Origin<'_> {
     Origin { session, effort: Some("Clock & more") }
+}
+
+#[test]
+fn a_card_links_the_addresses_it_carries() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.title = "Deploy api 10.1.869 (https://github.com/acme/ingester/pull/967)".into();
+    ask.context = Some("Diff: https://github.com/acme/api/compare/10.1.860...10.1.869.".into());
+    ask.command = Some("mdep release api --evidence https://github.com/acme/ingester/pull/967 --ticket https://acme.atlassian.net/browse/WEB-9441".into());
+    ask.reference = Some("https://github.com/acme/api/pull/12".into());
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains("Diff: <https://github.com/acme/api/compare/10.1.860...10.1.869|acme/api 10.1.860…10.1.869>."), "{}", text);
+    assert!(text.contains("*Ref*\n<https://github.com/acme/api/pull/12|acme/api#12>"), "{}", text);
+    assert!(
+        text.contains(":link: <https://github.com/acme/ingester/pull/967|acme/ingester#967>  ·  <https://acme.atlassian.net/browse/WEB-9441|WEB-9441 (acme)>\n"),
+        "the title's and the command's, each once: {}",
+        text
+    );
+    assert_eq!(text.matches("ingester/pull/967|").count(), 1);
+}
+
+#[test]
+fn an_address_the_context_cut_off_is_still_linked_under_the_item() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.command = Some("deploy --evidence https://github.com/acme/api/pull/7".into());
+    ask.context = Some(format!("{} https://github.com/acme/api/pull/7", "word ".repeat(500)));
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|acme/api#7>"), "{}", text);
 }
 
 #[test]
@@ -1741,6 +1771,7 @@ fn slck_round_trip() {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
         asked: Vec::new(),
@@ -1772,7 +1803,7 @@ fn slck_round_trip() {
 impl World {
     /// An approval request held by this process.
     fn approval(&self, command: &str) -> Ask {
-        asks::add_approval(Path::new(&self.session), |id| Ask {
+        asks::add_approval(Path::new(&self.session), |id| Ok(Ask {
             id,
             kind: AskKind::Approval,
             title: "Push the tag".into(),
@@ -1783,7 +1814,7 @@ impl World {
             created_at: chrono::Utc::now().to_rfc3339(),
             expires_at: Some((chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()),
             ..decision(&[])
-        })
+        }))
         .unwrap()
     }
     fn change(&self, id: &str, change: impl FnOnce(&mut Ask)) {
@@ -1840,9 +1871,26 @@ fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
     assert!(engine.urgent);
 
+    // What its programs report shows on the same card as it changes.
+    let stage = |state: &str, text: &str, url: Option<&str>| asks::Stage { state: state.into(), text: text.into(), url: url.map(str::to_string) };
+    world.change(&ask.id, |a| {
+        a.stages = vec![
+            stage("working", "Release api <2.4.1>", Some("https://ci.example.com/runs/7")),
+            stage("done", "Upload", Some("https://files.example.com/a?token=abcdef123456")),
+            stage("blocked", "prd gate", Some("http://ci.example.com/gate")),
+        ]
+    });
+    engine.tick(&world.host, chrono::Utc::now());
+    let shown = slack.text(&post.ts);
+    // A stage that looks like it holds a secret is left out, and only an https link is linked.
+    assert!(shown.contains(":large_blue_circle: <https://ci.example.com/runs/7|Release api &lt;2.4.1&gt;>\n:double_vertical_bar: prd gate\n"), "{}", shown);
+    assert!(!shown.contains("token="), "{}", shown);
+    assert_eq!(world.state().posts.len(), 1, "edited, not posted again");
+
     world.change(&ask.id, |a| a.result = Some("It ran and succeeded".into()));
     engine.tick(&world.host, chrono::Utc::now());
-    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\n:large_blue_circle:"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("prd gate\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
     assert!(!engine.urgent && world.state().posts[0].finished());
 }
 
@@ -2901,4 +2949,16 @@ fn a_person_the_route_does_not_list_is_neither_mentioned_nor_heard() {
     world.read_all(&mut engine);
     assert!(world.ask(&ask.id).is_open());
     assert!(world.state().posts[0].asked.is_empty());
+}
+
+#[test]
+fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
+    let stage = |state: &str, i: usize| asks::Stage { state: state.into(), text: format!("step {} {}", i, "x".repeat(100)), url: None };
+    let mut many: Vec<asks::Stage> = (0..40).map(|i| stage("done", i)).collect();
+    many.push(stage("working", 40));
+    let shown = stages(&many).unwrap();
+    assert!(shown.starts_with(":white_check_mark: 40 done\n:large_blue_circle: step 40"), "{}", shown);
+    let crowded: Vec<asks::Stage> = (0..60).map(|i| stage("working", i)).collect();
+    let shown = stages(&crowded).unwrap();
+    assert!(shown.chars().count() <= SECTION_CHARS && shown.ends_with(" more"), "{}", shown);
 }

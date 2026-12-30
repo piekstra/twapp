@@ -537,7 +537,8 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
-`--attach <file>` (decisions and actions, repeatable) records files the user
+`--attach <file>` (decisions and actions, and `approval run`, repeatable;
+an approval's are staged under the id `add_approval` gives it) records files the user
 needs to see: `attachment_paths` resolves each from the current directory and
 refuses a missing path, a directory, more than `ATTACH_MOST` (10) files, one
 past `ATTACH_BYTES` (20 MB), and anything that is not a picture or a video.
@@ -744,6 +745,12 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   holds in memory, never one read back. `take` uses the approval under the
   asks lock: the request must be unchanged, closed by `user` or `slack`, and
   not used before (`delivered_at`). How the command ended goes into `result`.
+  While it runs, the waiter reads the session's status feeds every few
+  seconds and keeps the runs whose process is the command's or below it
+  (`FeedsReader::runs_below`), a run once found staying its after its process
+  ends. Their runs and steps go into `stages`, changed at most every 30
+  seconds (the first and the last at once), so the Slack card that shows them
+  under its outcome is edited in place no more often.
   It first asks the window `prompting`, so a window from before approvals
   refuses the request instead of showing it nowhere.
 - **Ending.** A request is `live` while its process runs and its time is not
@@ -845,9 +852,19 @@ in `config.yaml` sets at least one route.
   - a header with the title;
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
-  - the context, cut at 2000 characters;
+  - the context, cut at 2000 characters, with each `http(s)` address in it
+    a link labeled by what it points at (`links.rs`: `owner/repo#12` for a
+    pull request, `owner/repo 1.0…1.2` for a comparison, `KEY-1 (site)` for
+    Jira, `project!12 (host)` for GitLab, else the whole host and the path
+    cut). A label never hides where the link goes: only `github.com` drops
+    out, and an address with a user name before its host or a path segment
+    a browser would resolve (`..`, `%2e`) is not given a short label. The
+    rest stays escaped, so only an address twapp found becomes a link;
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
+  - the After and Ref notes, linked the same way, and a line linking the
+    addresses in the title and the command, which Slack shows as plain text
+    (at most eight, each once);
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being
@@ -860,7 +877,8 @@ in `config.yaml` sets at least one route.
 
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
-  (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
+  (`&`, `<`, `>`), so it cannot mention anyone or form a link of its own
+  (only an address `links.rs` found becomes one, with twapp's label), and every
   field is cut to Block Kit's limits after escaping, never inside an escape;
   an option's room leaves out its number, its answer mark and the "and N
   more" after the thirtieth. `Card::over_limits` checks the assembled card
@@ -1895,6 +1913,30 @@ are woken (below); the rest resume only when selected.
 `restart.wake_sessions` sets `auto`, `ask` or `off`; a value or a file that
 cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
 step from what the window sees of it.
+
+### Instructions changed
+
+An agent holds the twapp skill and `hub::SESSION_CONTEXT` as they were when
+it started, so after a new build a running session does not know what
+changed. `skills/twapp/CHANGES.md`, installed beside the skill, lists the
+changes agents should act on, newest first, one dated `##` entry each, and
+its first line records the digest of the skill and the contexts it describes
+(`hub::SESSION_CONTEXT`, and `quick::CONTEXT` a quick task also gets);
+a test fails when either changes without the digest, so a change cannot ship
+without someone deciding whether it needs an entry. `gui/instructions.rs`
+keeps, in `~/.local/state/twapp/instructions.json`, the newest entry each
+session's agent knows, by heading: set when the window spawns its main tab,
+and when it is told. It reads the file once and changes it under a lock,
+writing a temporary file and renaming it; a record not renewed in 90 days is
+dropped. A recorded heading the changelog no longer has counts as no record,
+so a reworded heading does not send every entry again. Every 10 seconds it picks the first session that waits for input
+out of view (`Hub::idle_out_of_view`) and knows an older entry, and sends it
+the lines of the entries since (at most six entries) with
+`send_blocker_update`, so a Codex session gets it through `cli::owed`; a
+session with no record (started before this existed) gets the entries of the
+last 14 days. One session is told every 30 seconds, since each message
+starts a turn. A suspended or closed session is not told: it starts with the
+new instructions.
 
 ### Free disk space
 
