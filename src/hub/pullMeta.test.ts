@@ -108,16 +108,20 @@ describe("isNoneValue", () => {
 });
 
 describe("condensed", () => {
-  it("splits a value shaped like a model line", () => {
-    expect(condensed("Claude Opus 5.5 (200K context, medium effort) in Claude Code.")).toEqual({
+  it("splits a model line", () => {
+    expect(condensed("Model", "Claude Opus 5.5 (200K context, medium effort) in Claude Code.")).toEqual({
       main: "Claude Opus 5.5",
       details: ["200K context", "medium effort", "Claude Code"],
     });
-    expect(condensed("gpt-x (high)")).toEqual({ main: "gpt-x", details: ["high"] });
+    expect(condensed("model", "gpt-x (high)")).toEqual({ main: "gpt-x", details: ["high"] });
   });
-  it("leaves any other value alone", () => {
-    expect(condensed("owner/repo#12")).toBeNull();
-    expect(condensed("[ABC-1](https://x/ABC-1) (see)")).toBeNull();
-    expect(condensed("none")).toBeNull();
+  it("leaves other fields and anything Markdown renders alone", () => {
+    expect(condensed("Risk", "Low (UI only)")).toBeNull();
+    expect(condensed(null, "Some Model (high)")).toBeNull();
+    expect(condensed("Model", "https://example.com/x (staging)")).toBeNull();
+    expect(condensed("Model", "**Big** (high)")).toBeNull();
+    expect(condensed("Model", "A &amp; B (high)")).toBeNull();
+    expect(condensed("Model", "[M](https://x) (see)")).toBeNull();
+    expect(condensed("Model", "none")).toBeNull();
   });
 });

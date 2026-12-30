@@ -298,7 +298,7 @@ const Fields = memo(function Fields({ fields, md }: { fields: PullField[]; md: M
   return (
     <ul className="pull-view-fields" aria-label="About this pull request">
       {fields.map((f, i) => {
-        const short = condensed(f.value);
+        const short = condensed(f.key, f.value);
         return (
           <li key={i} className={`chip pull-field${f.none ? " pull-field-none" : ""}`} title={short ? f.value : undefined}>
             {f.key && (
