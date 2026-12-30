@@ -815,14 +815,20 @@ fn unescape(text: &str) -> String {
 /// `text` escaped and cut to fit `limit` characters once escaped, without
 /// cutting an escape in half.
 fn mrkdwn(text: &str, limit: usize) -> String {
-    let mut keep = limit;
+    fit(text, limit, escape)
+}
+
+/// `text` cut so that `write` makes it at most `limit` characters, cutting
+/// the text rather than what `write` made of it (an escape, a link).
+fn fit(text: &str, limit: usize, write: impl Fn(&str) -> String) -> String {
+    let mut keep = text.chars().count().min(limit);
     loop {
-        let escaped = escape(&crate::summary::truncate_chars(text, keep));
-        let length = escaped.chars().count();
+        let written = write(&crate::summary::truncate_chars(text, keep));
+        let length = written.chars().count();
         if length <= limit || keep <= 4 {
-            return escaped;
+            return written;
         }
-        // Shrink in proportion to how far escaping grew it.
+        // Shrink in proportion to how far writing grew it.
         keep = (keep * limit / length).min(keep - 1);
     }
 }

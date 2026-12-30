@@ -843,9 +843,13 @@ in `config.yaml` sets at least one route.
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
   - the context, cut at 2000 characters, with each `http(s)` address in it
-    a link labeled by what it points at (`links.rs`: `repo#12` for a pull
-    request, `repo 1.0…1.2` for a comparison, a Jira key); the rest stays
-    escaped, so only an address twapp found becomes a link, with its label;
+    a link labeled by what it points at (`links.rs`: `owner/repo#12` for a
+    pull request, `owner/repo 1.0…1.2` for a comparison, `KEY-1 (site)` for
+    Jira, `project!12 (host)` for GitLab, else the whole host and the path
+    cut). A label never hides where the link goes: only `github.com` drops
+    out, and an address with a user name before its host or a path segment
+    a browser would resolve (`..`, `%2e`) is not given a short label. The
+    rest stays escaped, so only an address twapp found becomes a link;
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
   - the After and Ref notes, linked the same way, and a line linking the

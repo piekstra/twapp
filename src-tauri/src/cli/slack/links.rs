@@ -46,10 +46,14 @@ pub fn label(url: &str) -> String {
     let host = parts.first().copied().unwrap_or_default().to_ascii_lowercase();
     let host = host.as_str();
     let path = &parts[1.min(parts.len())..];
+    // A segment a browser would resolve or decode (`..`, `%2e`, `\\`) can
+    // make the link open another path than the one labeled: such an address
+    // gets the plain label.
+    let plain = path.iter().all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['%', '\\']));
     let short = |s: &str| s.chars().take(7).collect::<String>();
     // Only a host twapp can name drops out of the label: a label must not
     // say one place while the link opens another.
-    if host == "github.com" {
+    if host == "github.com" && plain {
         // The owner stays: another owner's repository can have the same name.
         match path {
             [owner, repo, "pull" | "issues", n, ..] => return format!("{}/{}#{}", owner, repo, n),
@@ -64,7 +68,7 @@ pub fn label(url: &str) -> String {
             _ => {}
         }
     }
-    if let Some(dash) = path.iter().position(|p| *p == "-") {
+    if let Some(dash) = path.iter().position(|p| *p == "-").filter(|_| plain) {
         // GitLab: <group>/<project>/-/merge_requests/<n>, issues, compare.
         // Any host can run GitLab, so its name stays in the label.
         let project = dash.checked_sub(1).map(|i| path[i]).unwrap_or_default();
@@ -79,7 +83,7 @@ pub fn label(url: &str) -> String {
             _ => {}
         }
     }
-    if let ["browse", key, ..] = path {
+    if let (true, ["browse", key, ..]) = (plain, path) {
         if let Some(site) = host.strip_suffix(".atlassian.net").filter(|_| key.contains('-')) {
             // Anyone can have a site, so its name stays.
             return format!("{} ({})", key, site);
@@ -101,16 +105,7 @@ pub fn link(url: &str) -> String {
 /// characters once written, never cutting a link in half.
 pub fn linked(text: &str, limit: usize) -> String {
     let whole = addresses(text);
-    let mut keep = text.chars().count();
-    loop {
-        let cut = crate::summary::truncate_chars(text, keep);
-        let written = write(&cut, &whole);
-        let length = written.chars().count();
-        if length <= limit || keep <= 4 {
-            return written;
-        }
-        keep = (keep * limit / length).min(keep - 1);
-    }
+    super::fit(text, limit, |cut| write(cut, &whole))
 }
 
 /// `text` with each of its addresses that is one of `whole` (the uncut
@@ -178,6 +173,8 @@ mod tests {
         assert_eq!(label("https://github.evil.example/acme/api/pull/967"), "github.evil.example/acme/api/pull/967");
         assert_eq!(label("https://evil.example/browse/WEB-7"), "evil.example/browse/WEB-7");
         assert!(addresses("https://github.com@evil.example/acme/api/pull/967").is_empty(), "a user name before the host");
+        assert_eq!(label("https://github.com/acme/api/pull/9/../../../../evil/api/pull/1"), "github.com/acme/api/pull/9/../../../../evil/api...");
+        assert!(!label("https://github.com/acme/%2e%2e/evil/api/pull/1").contains('#'));
         let long = format!("https://github.com.acme.api.pull.967.{}.evil.example/x", "pad.".repeat(20));
         assert!(label(&long).contains(".evil.example"), "the whole host shows: {}", label(&long));
         assert_eq!(linked("see https://github.com@evil.example/a/b/pull/1", 3000), "see https://github.com@evil.example/a/b/pull/1");
