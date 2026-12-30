@@ -1,0 +1,127 @@
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { TicketInfo } from "../types";
+
+interface Props {
+  url: string;
+  onClose: () => void;
+}
+
+/**
+ * A ticket a link names (a Jira issue on the site jtk reads, or a GitHub
+ * issue), shown in place of the browser: where it stands, who has it and
+ * what it asks. A link the window cannot show goes to the browser instead.
+ */
+export default function TicketView({ url, onClose }: Props) {
+  const [ticket, setTicket] = useState<TicketInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const panel = useRef<HTMLDivElement>(null);
+  // Once only: the dev server runs effects twice.
+  const sentOn = useRef(false);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    invoke<TicketInfo | null>("preview_ticket", { url })
+      .then((t) => {
+        if (t) setTicket(t);
+        else {
+          if (!sentOn.current) openUrl(url).catch(console.error);
+          sentOn.current = true;
+          onClose();
+        }
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  }, [url, onClose]);
+  useEffect(load, [load]);
+  useEffect(() => panel.current?.focus(), []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const forge = ticket?.source === "github" ? "GitHub" : "Jira";
+  const facts: [string, string | null | undefined][] = ticket
+    ? [
+        ["Assignee", ticket.assignee || "Unassigned"],
+        ["Priority", ticket.priority],
+        ["Sprint", ticket.sprint],
+        ["Points", ticket.points],
+        ["Parent", ticket.epic],
+      ]
+    : [];
+
+  return (
+    <div className="file-preview-overlay ticket-view-overlay" onClick={onClose}>
+      <div
+        ref={panel}
+        tabIndex={-1}
+        className="file-preview-panel ticket-view"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ticket-view-title"
+      >
+        <div className="pull-view-head">
+          <div className="pull-view-title-row">
+            {ticket && <span className="ticket-key">{ticket.key}</span>}
+            <h2 id="ticket-view-title" className="pull-view-title" title={ticket?.title}>
+              {ticket?.title || (error ? "Could not read this ticket" : "Loading…")}
+            </h2>
+            <span className="spacer" />
+            <span className="sr-only" role="status">
+              {loading ? "Reading the ticket" : error ? "Could not read it" : ""}
+            </span>
+            <button className="button ghost small" disabled={loading} onClick={load} title="Read it again">
+              {loading && ticket ? "Refreshing…" : "Refresh"}
+            </button>
+            <button className="button ghost small" onClick={() => openUrl(ticket?.url || url).catch(console.error)}>
+              Open in {forge}
+            </button>
+            <button className="file-preview-close" onClick={onClose} aria-label="Close">
+              ✕
+            </button>
+          </div>
+          {ticket && (
+            <div className="pull-view-meta">
+              {ticket.type && <span className="chip">{ticket.type}</span>}
+              <span className={`chip status-chip status-${ticket.status.toLowerCase().replace(/\s+/g, "-")}`}>{ticket.status}</span>
+            </div>
+          )}
+        </div>
+        <div className="ticket-view-body">
+          {error && <div className="inline-error">{error}</div>}
+          {ticket && (
+            <>
+              <dl className="ticket-view-facts">
+                {facts
+                  .filter(([, v]) => v)
+                  .map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
+                    </div>
+                  ))}
+              </dl>
+              {ticket.description ? (
+                <div className="ticket-view-description">{ticket.description}</div>
+              ) : (
+                <p className="ticket-view-empty">No description.</p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

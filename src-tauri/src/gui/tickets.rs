@@ -76,6 +76,16 @@ fn write_ticket_file(
     Ok(value)
 }
 
+/// The ticket a link names, for the window's preview; null when the window
+/// cannot show it and the link goes to the browser.
+#[tauri::command]
+pub async fn preview_ticket(url: String) -> Result<Option<serde_json::Value>, String> {
+    let ticket = tauri::async_runtime::spawn_blocking(move || crate::cli::ticket::fetch_preview(&url))
+        .await
+        .map_err(|e| format!("Ticket fetch failed: {}", e))??;
+    ticket.map(|t| serde_json::to_value(&t).map_err(|e| e.to_string())).transpose()
+}
+
 #[tauri::command]
 pub async fn link_ticket(directory: String, key: String) -> Result<serde_json::Value, String> {
     let ticket = fetch_blocking(move || crate::cli::ticket::fetch_ticket(&key, false)).await?;

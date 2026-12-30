@@ -1754,6 +1754,21 @@ pull request already on screen, such as a comment's anchor, goes to the
 browser, which can scroll to it. The view loads on first use, since it
 carries an HTML parser.
 
+### Ticket view
+
+A ticket link anywhere in the window opens the ticket view
+(`hub/TicketView.tsx`) instead of the browser: its key, title, type, status,
+assignee, priority, sprint, points, parent and description, with Open in Jira
+(or GitHub). `openLink` sends a URL that `ticketUrl` takes for a possible
+ticket (a GitHub issue, or a `/browse/KEY` or `selectedIssue=KEY` page) to
+the view, which asks `preview_ticket` (`ticket::fetch_preview`). The backend
+shows a GitHub issue, and a Jira issue only from the site jtk reads
+(`jira_base_url`, matched by host), since another site's issue with the same
+key is not the one jtk would fetch; for any other link it returns nothing and
+the view sends the link to the browser. The view opens above the review view,
+so a ticket chip in a pull request's description opens over it, and Escape
+closes the ticket first.
+
 The view is for seeing what a pull request changes and where it stands
 without opening the forge, so it leaves files and diffs out. Its overview has
 where it stands (`standing` in `hub/pullSummary.ts`: conflicts, failing

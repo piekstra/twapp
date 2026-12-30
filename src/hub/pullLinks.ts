@@ -20,9 +20,30 @@ export function setPullOpener(fn: ((pull: string, link: string) => void) | null)
   opener = fn;
 }
 
-/** Open a link: a pull request in the review view, anything else in the browser. */
+/**
+ * Whether a URL may name a ticket the window can show: a GitHub issue, or a
+ * Jira issue page (`/browse/KEY`, or `selectedIssue=KEY`). The backend
+ * decides (`ticket::preview_ref`: only the Jira site jtk reads), and the
+ * view sends any other link on to the browser.
+ */
+export function ticketUrl(url: string): boolean {
+  const u = url.trim();
+  if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+(?:[/?#]|$)/.test(u)) return true;
+  return /^https?:\/\/[^/?#]+\/(?:[^?#]*\/)?browse\/[A-Za-z][A-Za-z0-9]*-\d+(?:[/?#]|$)/.test(u) || /^https?:\/\/[^?#]+\?(?:[^#]*&)?selectedIssue=[A-Za-z][A-Za-z0-9]*-\d+(?:[&#]|$)/.test(u);
+}
+
+let ticketOpener: ((url: string) => void) | null = null;
+
+/** Where ticket links open; the window sets its ticket view. */
+export function setTicketOpener(fn: ((url: string) => void) | null) {
+  ticketOpener = fn;
+}
+
+/** Open a link: a pull request in the review view, a ticket in the ticket
+ * view, anything else in the browser. */
 export function openLink(url: string) {
   const pull = pullUrl(url);
   if (pull && opener) opener(pull, url);
+  else if (ticketOpener && ticketUrl(url)) ticketOpener(url.trim());
   else openUrl(url).catch(console.error);
 }

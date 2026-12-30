@@ -115,6 +115,7 @@ pub fn run(args: GuiArgs) {
             config::set_theme_preference,
             tickets::link_ticket,
             tickets::refresh_ticket,
+            tickets::preview_ticket,
             tickets::unlink_ticket,
             sessions::fork_session,
             files::dev_reload,
