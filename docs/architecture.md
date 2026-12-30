@@ -769,6 +769,11 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   a request that seems to hold a secret, has control, invisible or
   reordering characters, or does not fit: its card has no words of the
   request and no buttons, and points to the window.
+- **Long context.** A context over 400 characters with more than one
+  paragraph shows its first paragraph on the card, then "More in this
+  thread" linked to a reply holding the whole of it (`folded`,
+  `whole_context`, `Post::more`), posted once, the same way as a long command;
+  it holds back no buttons. A shorter one shows whole.
 - **Permission dialogs.** While any route has `permission_dialogs: true`,
   Claude is launched with `--settings "$TWAPP_CLAUDE_SETTINGS"`, which adds a
   `PermissionRequest` hook running `twapp permission-hook`; the user's own
