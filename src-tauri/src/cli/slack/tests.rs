@@ -546,7 +546,10 @@ impl Slack for &FakeSlack {
     fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError> {
         self.call(format!("thread {} {}", to.channel, ts))?;
         self.threads.borrow_mut().push((ts.to_string(), card.clone()));
-        Ok(Posted { ts: "1790000001.000001".into(), permalink: Some("https://example.slack.com/whole".into()) })
+        // After the replies the tests write before it.
+        let reply = format!("1790000250.{:06}", self.threads.borrow().len());
+        self.cards.borrow_mut().insert(reply.clone(), card.clone());
+        Ok(Posted { ts: reply, permalink: Some("https://example.slack.com/whole".into()) })
     }
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
         self.call(format!("update {} {}", to.channel, ts))?;
@@ -1557,6 +1560,7 @@ fn a_reply_link_is_made_from_its_threads() {
             taken: false,
             whole: None,
             whole_context: None,
+            thread: None,
             late: Vec::new(),
             gone: false,
         asked: Vec::new(),
@@ -2699,7 +2703,8 @@ fn answered_threads_are_read_slower_for_two_days_and_after_the_open_ones() {
         world.add(AskKind::Decision, &format!("Open {}?", n), &[]);
     }
     engine.tick(&world.host, chrono::Utc::now());
-    let open: Vec<String> = world.state().posts.iter().filter(|p| !p.closed).map(|p| p.ts.clone()).collect();
+    // Asked soon after the answered ones, they are in their thread.
+    let open: Vec<String> = world.state().posts.iter().filter(|p| !p.closed).map(|p| p.root().to_string()).collect();
     slack.calls.borrow_mut().clear();
     world.read_all(&mut engine);
     let read: Vec<String> = slack.calls.borrow().iter().filter_map(|c| c.strip_prefix("replies C0TEST0001 ").map(str::to_string)).collect();
@@ -3042,4 +3047,44 @@ fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
     let crowded: Vec<asks::Stage> = (0..60).map(|i| stage("working", i)).collect();
     let shown = stages(&crowded).unwrap();
     assert!(shown.chars().count() <= SECTION_CHARS && shown.ends_with(" more"), "{}", shown);
+}
+
+#[test]
+fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_replies_after_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let parent = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "tell me more about the change?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(!world.ask(&first.id).is_open());
+    assert!(world.state().posts[0].closed);
+
+    // Asked again: in the first card's thread, not the channel.
+    let again = world.add(AskKind::Decision, "Merge it, now that you know more?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let threaded = world.state().posts.iter().find(|p| p.ask == again.id).cloned().unwrap();
+    assert_eq!(threaded.thread.as_deref(), Some(parent.as_str()));
+    assert!(slack.threads.borrow().iter().any(|(under, card)| *under == parent && card.text.contains("Merge it, now that you know more?")));
+
+    // A reply after it answers it, and is no later note on the first.
+    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "1"));
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&again.id).answer.as_deref(), Some("Yes"));
+    assert!(world.ask(&first.id).later_replies.is_empty(), "{:?}", world.ask(&first.id).later_replies);
+
+    // Long after the last answer, or before it, a new item goes to the channel.
+    let state = world.state();
+    let closed = chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap();
+    let at = |minutes: i64| (closed + chrono::Duration::minutes(minutes)).to_rfc3339();
+    let (session, route) = (state.posts[0].session.clone(), state.posts[0].route.clone());
+    assert_eq!(follows(&state, &session, &route, &at(30)).as_deref(), Some(parent.as_str()));
+    assert_eq!(follows(&state, &session, &route, &at(FOLLOW_UP_MINUTES + 120)), None);
+    assert_eq!(follows(&state, &session, &route, &at(-30)), None);
+    assert_eq!(follows(&state, "/elsewhere", &route, &at(30)), None, "another session's item");
 }

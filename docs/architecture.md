@@ -924,6 +924,16 @@ in `config.yaml` sets at least one route.
   sent in one message, so one that was busy for long does not take a turn for
   each. An approval's answer is not sent: the process that asked reads it. A post
   whose route was removed or changed is not read again.
+- **Follow-ups in the thread.** A new item from a session, made at most an
+  hour (`FOLLOW_UP_MINUTES`) after one of its cards on the same route was
+  answered, is posted in that card's thread instead of the channel (`follows`,
+  `Post::thread`), so a question asked again after a reply, or the next step
+  after an approved run, stays with what it follows. Everything a card sends
+  to its thread (the whole command or context, files, acknowledgements) goes
+  to that thread's root (`Post::root`), and each card takes only the replies
+  newer than itself and older than the next card in the thread
+  (`next_in_thread`), so an answer to the follow-up is no later reply on the
+  card before it.
 - **Replies after the answer.** An answered item's thread is read for 48
   hours after its card closed (`LATE_FOR`), however it was answered: every
   two minutes for an hour, then every ten. These reads take at most two of a
