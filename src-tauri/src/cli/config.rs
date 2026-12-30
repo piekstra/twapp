@@ -341,6 +341,71 @@ pub enum SlackWhen {
 
 const AWAY_AFTER_MINUTES: u64 = 5;
 
+/// When a route reminds the user, in the item's own thread, of a decision or
+/// approval request still open: `remind:` under `slack_asks` or a route
+/// (`remind: false` turns it off). On by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SlackRemind {
+    /// Minutes after the post before the first reminder (`after`, in hours).
+    pub after_minutes: u64,
+    /// Minutes between reminders (`every`, in hours).
+    pub every_minutes: u64,
+    /// How many reminders at most (`times`).
+    pub times: u32,
+    /// Local times between which none is posted (`quiet: 22:00-08:00`, or
+    /// `quiet: false`).
+    pub quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)>,
+}
+
+impl Default for SlackRemind {
+    fn default() -> Self {
+        Self {
+            after_minutes: 3 * 60,
+            every_minutes: 24 * 60,
+            times: 3,
+            quiet: Some((chrono::NaiveTime::from_hms_opt(22, 0, 0).expect("22:00 is a time"), chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is a time"))),
+        }
+    }
+}
+
+impl SlackRemind {
+    /// Whether `at`, a local time, falls in the quiet hours.
+    pub fn quiet_at(&self, at: chrono::NaiveTime) -> bool {
+        match self.quiet {
+            None => false,
+            Some((from, to)) if from <= to => from <= at && at < to,
+            Some((from, to)) => at >= from || at < to,
+        }
+    }
+}
+
+/// `remind:` of a route, each setting taken from the route, else the
+/// section, else the default; a value that does not parse keeps the default.
+fn parse_remind(route: Option<&serde_yaml::Value>, section: Option<&serde_yaml::Value>) -> Option<SlackRemind> {
+    let off = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_bool()) == Some(false);
+    if off(route) || (route.is_none() && off(section)) {
+        return None;
+    }
+    let get = |key: &str| route.and_then(|r| r.get(key)).or_else(|| section.and_then(|s| s.get(key)));
+    let hours = |key: &str| get(key).and_then(|v| v.as_f64()).filter(|h| (1.0 / 60.0..=24.0 * 30.0).contains(h)).map(|h| (h * 60.0).round() as u64);
+    let default = SlackRemind::default();
+    let quiet = match get("quiet") {
+        None => default.quiet,
+        Some(v) if v.as_bool() == Some(false) => None,
+        Some(v) => v
+            .as_str()
+            .and_then(|q| q.split_once('-'))
+            .and_then(|(a, b)| Some((chrono::NaiveTime::parse_from_str(a.trim(), "%H:%M").ok()?, chrono::NaiveTime::parse_from_str(b.trim(), "%H:%M").ok()?)))
+            .or(default.quiet),
+    };
+    Some(SlackRemind {
+        after_minutes: hours("after").unwrap_or(default.after_minutes),
+        every_minutes: hours("every").unwrap_or(default.every_minutes),
+        times: get("times").and_then(|v| v.as_u64()).filter(|t| (1..=20).contains(t)).map(|t| t as u32).unwrap_or(default.times),
+        quiet,
+    })
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -380,6 +445,8 @@ pub struct SlackRoute {
     /// Names under `people:` whose value is not a Slack user id, left out of
     /// `people`, so `--ask` can say why it refuses them.
     pub invalid_people: Vec<String>,
+    /// When it reminds the user of an item still open; none when off.
+    pub remind: Option<SlackRemind>,
 }
 
 /// One of a route's `people:`: a name sessions ask by, and the Slack user id
@@ -501,6 +568,7 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             names: patterns("names"),
             people: listed.iter().filter(|(_, id)| id.as_deref().is_some_and(is_slack_user)).map(|(name, id)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default() }).collect(),
             invalid_people: listed.iter().filter(|(_, id)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _)| name.clone()).collect(),
+            remind: parse_remind(entry.get("remind"), section.get("remind")),
         });
     }
     routes
@@ -986,6 +1054,24 @@ mod slack_routes_tests {
         }
         assert_eq!(of("  away_after: 0\n", "").1, 5);
         assert_eq!(of("  away_after: soon\n", "").1, 5);
+    }
+
+    #[test]
+    fn a_route_reminds_after_three_hours_daily_three_times_outside_the_night_unless_told_otherwise() {
+        let of = |section: &str, route: &str| parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0).remind;
+        let t = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        let default = of("", "").unwrap();
+        assert_eq!((default.after_minutes, default.every_minutes, default.times, default.quiet), (180, 1440, 3, Some((t(22, 0), t(8, 0)))));
+        assert!(default.quiet_at(t(23, 30)) && default.quiet_at(t(7, 59)) && !default.quiet_at(t(8, 0)) && !default.quiet_at(t(21, 59)));
+        assert_eq!(of("  remind: false\n", ""), None);
+        assert_eq!(of("", "      remind: false\n"), None);
+        assert!(of("  remind: false\n", "      remind:\n        after: 1\n").is_some(), "a route's own settings turn it on");
+        let set = of("  remind:\n    after: 0.5\n    times: 5\n", "      remind:\n        every: 6\n        quiet: 13:00-14:00\n").unwrap();
+        assert_eq!((set.after_minutes, set.every_minutes, set.times, set.quiet), (30, 360, 5, Some((t(13, 0), t(14, 0)))));
+        assert!(set.quiet_at(t(13, 30)) && !set.quiet_at(t(14, 0)));
+        assert_eq!(of("", "      remind:\n        quiet: false\n").unwrap().quiet, None);
+        let wrong = of("", "      remind:\n        after: soon\n        times: 0\n        quiet: late\n").unwrap();
+        assert_eq!(wrong, default, "what does not parse keeps the default");
     }
 
     #[test]
