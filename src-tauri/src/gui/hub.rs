@@ -3819,6 +3819,8 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
         .ok_or_else(|| format!("no item {}", id))?;
     let from = read_session(&dir).map(|d| d.name).unwrap_or_else(|_| key.clone());
     let name = crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS);
+    // Another follow-up with the same title may have started a session already.
+    let name = crate::cli::unused_session_name(&name)?;
     let mut prompt = format!("A follow-up from the session \"{}\": {}", from, ask.title);
     if let Some(context) = &ask.context {
         prompt.push_str(&format!("\n\n{}", context));

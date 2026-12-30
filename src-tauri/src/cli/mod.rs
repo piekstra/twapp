@@ -1176,13 +1176,7 @@ pub fn create_session_core(
         ticket_info = Some(ti);
     } else {
         let name = session_name.as_deref().unwrap();
-        let dir_name: String = name
-            .chars()
-            .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '-' || *c == '_')
-            .collect::<String>()
-            .trim()
-            .replace(|c: char| c.is_whitespace() || c == '_', "-");
-        work_dir = session_dir(&dir_name)?;
+        work_dir = session_dir(&name_slug(name))?;
         dir_already_existed = !new.quick && work_dir.exists();
         if let Some(taken) = name_in_use(&work_dir) {
             return Err(taken);
@@ -1479,6 +1473,30 @@ fn name_in_use(dir: &std::path::Path) -> Option<String> {
     dir.join(".twapp-session.json").exists().then(|| {
         format!("a session already uses {}, choose another name (or open that session: `twapp wake --dir {}`, after `twapp unarchive --dir {}` if it was archived)", dir.display(), dir.display(), dir.display())
     })
+}
+
+/// The directory name a `--name` session gets.
+fn name_slug(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '-' || *c == '_')
+        .collect::<String>()
+        .trim()
+        .replace(|c: char| c.is_whitespace() || c == '_', "-")
+}
+
+/// `name`, or `name 2`, `name 3` and on, the first no session uses: for a
+/// name the user did not type (a follow-up's title), which `create_session_core`
+/// would otherwise refuse.
+pub fn unused_session_name(name: &str) -> Result<String, String> {
+    let root = config::GlobalConfig::load()?.work_directory;
+    Ok(first_unused_name(name, |n| name_in_use(&root.join(name_slug(n))).is_some()))
+}
+
+fn first_unused_name(name: &str, used: impl Fn(&str) -> bool) -> String {
+    std::iter::once(name.to_string())
+        .chain((2..).map(|n| format!("{} {}", name, n)))
+        .find(|n| !used(n))
+        .unwrap_or_default()
 }
 
 /// The line `twapp work` prints for the session it opened. A relay reads it
@@ -3479,6 +3497,13 @@ mod brief_tests {
         std::fs::write(dir.join(".twapp-session.json"), "{}").unwrap();
         assert!(name_in_use(&dir).unwrap().contains("already uses"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_in_use_gets_the_next_number() {
+        let used = ["Fix it", "Fix it 2"];
+        assert_eq!(first_unused_name("Fix it", |n| used.contains(&n)), "Fix it 3");
+        assert_eq!(first_unused_name("Other", |n| used.contains(&n)), "Other");
     }
 
     #[test]
