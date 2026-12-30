@@ -1584,7 +1584,8 @@ content differs from the built-in copy.
 
 The context is fixed for the life of the harness process. An agent started
 by an older twapp hears what changed from `skills/twapp/CHANGES.md` once it
-is idle (`instructions.rs`), so it needs no restart. One started without the
+waits for input out of view (`gui/instructions.rs`, see Instructions
+changed), so it needs no restart. One started without the
 context at all (by hand in the main tab) does not know twapp's commands: the
 status poll reads each harness process's command line once per process and
 sets `stale_context` on the session when it lacks the context's opening

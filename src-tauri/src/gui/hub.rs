@@ -325,15 +325,15 @@ fn name_suggestion(name: &str, summary: Option<&Summary>, dismissed: &[String]) 
     Some(suggested.to_string())
 }
 
-/// Told to every harness twapp starts, so the agent knows its session is
-/// one of the user's twapp sessions and where the conventions are. No double
-/// quotes or backslashes, since Codex reads it inside a TOML string.
 /// How every version of `SESSION_CONTEXT` opens: an agent whose command line
 /// lacks it was started without twapp's instructions. One started with an
-/// older version hears what changed from `instructions.rs`, so a wording
+/// older version hears what changed from `gui/instructions.rs`, so a wording
 /// change asks for no restart.
 const CONTEXT_OPENING: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user.";
 
+/// Told to every harness twapp starts, so the agent knows its session is
+/// one of the user's twapp sessions and where the conventions are. No double
+/// quotes or backslashes, since Codex reads it inside a TOML string.
 pub const SESSION_CONTEXT: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user. \
 When the work waits on someone outside the session (a support case, a ticket, an email, a review, a reply to a chat message), record \
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
