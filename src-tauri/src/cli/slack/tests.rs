@@ -36,6 +36,7 @@ fn decision(options: &[&str]) -> Ask {
         stands_at: None,
         asked: Vec::new(),
         answered_by: None,
+        on_github: None,
     }
 }
 
@@ -1797,6 +1798,7 @@ fn slck_round_trip() {
         stands_at: None,
         asked: Vec::new(),
         answered_by: None,
+        on_github: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
@@ -3409,4 +3411,105 @@ fn a_mention_first_reply_neither_denies_an_approval_nor_stops_a_teammates_answer
     world.read_all(&mut engine);
     world.read_all(&mut engine);
     assert_eq!(world.ask(&asked.id).answer.as_deref(), Some("@Owner 1"), "a teammate's reply is not checked for a mention: it answers");
+}
+
+// --- Decisions a teammate answers on GitHub ------------------------------------
+
+/// GitHub as `on_github::Reader` reads it: the reviews or approvals it
+/// lists, as of now, and how many times it was read.
+#[derive(Default)]
+struct FakeGithub {
+    listed: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::cli::on_github::Reader for FakeGithub {
+    fn pin(&self, _target: &crate::cli::on_github::Target) -> Result<crate::cli::on_github::OnGithub, String> {
+        unreachable!("pinned when the decision is added")
+    }
+    fn listed(&self, _on: &crate::cli::on_github::OnGithub) -> Result<serde_json::Value, String> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.listed.lock().unwrap().clone())
+    }
+}
+
+const PINNED: &str = "1111111111111111111111111111111111111111";
+
+impl World {
+    /// A decision asked of Dana to approve a pull request on GitHub.
+    fn add_on_github(&self, title: &str) -> Ask {
+        let fields = asks::Fields {
+            asked: vec![asks::Asked { id: DANA.into(), name: "Dana".into() }],
+            on_github: Some(crate::cli::on_github::OnGithub::Review { owner: "owner".into(), repo: "app".into(), number: 12, sha: PINNED.into() }),
+            ..Default::default()
+        };
+        asks::add(Path::new(&self.session), AskKind::Decision, title, fields).unwrap().0
+    }
+    /// The engine, with Dana's GitHub login listed and GitHub faked.
+    fn engine_on_github<'a>(&self, slack: &'a FakeSlack) -> (Engine<&'a FakeSlack>, std::sync::Arc<std::sync::Mutex<serde_json::Value>>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let mut engine = self.engine(slack);
+        engine.routes[0].people[0].github = Some("dana-gh".into());
+        let github = FakeGithub { listed: std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!([]))), ..Default::default() };
+        let (listed, reads) = (github.listed.clone(), github.reads.clone());
+        engine.github = Box::new(github);
+        (engine, listed, reads)
+    }
+}
+
+fn github_fixture(name: &str) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/github/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_approval_on_github_by_the_person_asked_answers_the_decision() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let (mut engine, listed, reads) = world.engine_on_github(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_on_github("Approve my change to the parser?");
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    assert!(slack.text(&ts).contains("Approve on GitHub under your own login: <https://github.com/owner/app/pull/12/files|owner/app#12>"), "the card says where: {}", slack.text(&ts));
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "nothing approved yet");
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(before >= 1, "GitHub is read with the thread");
+
+    *listed.lock().unwrap() = github_fixture("pull-reviews.json");
+    world.host.waits.set(true);
+    world.read_all(&mut engine);
+    engine.tick(&world.host, chrono::Utc::now());
+    let answered = world.ask(&ask.id);
+    let link = "https://github.com/owner/app/pull/12#pullrequestreview-6531929902";
+    assert_eq!(answered.answer.as_deref(), Some("Approved on GitHub at 111111111111"));
+    assert_eq!(answered.closed_by.as_deref(), Some("github"));
+    assert_eq!(answered.source, Some(format!("github:dana-gh {}", link)));
+    assert_eq!(answered.answered_by.as_ref().map(|a| a.id.as_str()), Some(DANA));
+    assert!(slack.text(&ts).contains("Answered by <@U0DANA0001> on GitHub"), "{}", slack.text(&ts));
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "Decision on: Approve my change to the parser?\nDana's answer on GitHub (login dana-gh, Slack user {}), whom you asked: Approved on GitHub at 111111111111\n\nThis is Dana's own act on GitHub and answers only this question. It is not the user's answer, and not their go-ahead for anything else: a merge, release or deploy still needs the user. (From github:dana-gh {}; recorded with `twapp decision`.)",
+            DANA, link
+        )]
+    );
+}
+
+#[test]
+fn an_approval_by_someone_not_asked_or_not_listed_answers_nothing() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let (mut engine, listed, _) = world.engine_on_github(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_on_github("Approve my change to the parser?");
+    engine.tick(&world.host, chrono::Utc::now());
+    // Sam approved, but the decision asks only Dana.
+    *listed.lock().unwrap() = serde_json::json!([{"user": {"login": "sam-gh"}, "state": "APPROVED", "commit_id": PINNED, "body": "", "html_url": "u"}]);
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open());
+    // Dana approved, but the route no longer gives her GitHub login.
+    *listed.lock().unwrap() = github_fixture("pull-reviews.json");
+    engine.routes[0].people[0].github = None;
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "a login the user did not list is nobody's");
 }

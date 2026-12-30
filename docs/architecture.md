@@ -944,7 +944,21 @@ in `config.yaml` sets at least one route.
   environment's `required_reviewers`; teams expand through the org's team
   members, logins match `people:` `github:` entries, and the author and the
   `gh` login are dropped. The result is stored like named people, so the
-  pass's `people:` filter still applies. Once an
+  pass's `people:` filter still applies. A decision added with `--on-github`
+  (`cli/on_github.rs`) carries `on_github`, pinned when added: a pull
+  request's head commit, or the environments a workflow run waits on. Its
+  context gets the line saying where to approve. Whenever the thread is due and
+  no reply answered, `read_github` reads the pull request's reviews or the
+  run's approvals through `Engine::github` (`gh`; a fake in tests). It takes
+  the first answer by a person the post asks under the `github:` login their
+  `people:` entry gives: an approval only at the pinned commit (each person's
+  latest non-comment review), a change request at any commit, or an approval
+  or rejection of the run covering the pinned environments. It records that
+  answer with `closed_by: github`, `source: github:<login> <link>` and
+  `answered_by`, so `Ask::message` names it as that person's act on GitHub
+  and as no go-ahead from the user. A failed GitHub read is logged and leaves
+  the route alone. The teammate needs no twapp: nothing runs under their
+  identity except what they do on GitHub themselves. Once an
   answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended

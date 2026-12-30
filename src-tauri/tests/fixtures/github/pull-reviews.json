@@ -1,0 +1,6 @@
+[
+  {"body":"Looks fine apart from the naming","commit_id":"1111111111111111111111111111111111111111","html_url":"https://github.com/owner/app/pull/12#pullrequestreview-6531929901","id":6531929901,"state":"COMMENTED","submitted_at":"2026-12-28T14:30:11Z","user":{"login":"sam-gh"}},
+  {"body":"","commit_id":"1111111111111111111111111111111111111111","html_url":"https://github.com/owner/app/pull/12#pullrequestreview-6531929902","id":6531929902,"state":"APPROVED","submitted_at":"2026-12-28T14:32:11Z","user":{"login":"dana-gh"}},
+  {"body":"Please keep the old flag","commit_id":"ee06de38d233f28514301887117b9f04cf6233b4","html_url":"https://github.com/owner/app/pull/12#pullrequestreview-6531929935","id":6531929935,"state":"CHANGES_REQUESTED","submitted_at":"2026-12-28T14:40:11Z","user":{"login":"pat-gh"}},
+  {"body":"","commit_id":"ee06de38d233f28514301887117b9f04cf6233b4","html_url":"https://github.com/owner/app/pull/12#pullrequestreview-6531929936","id":6531929936,"state":"APPROVED","submitted_at":"2026-12-28T14:41:11Z","user":{"login":"Sam-GH"}}
+]

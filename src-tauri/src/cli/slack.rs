@@ -1557,6 +1557,14 @@ fn closed_by(ask: &Ask, owner: &str) -> String {
             }
         }
         Some("user") => format!("{} by <@{}> in twapp{}", verb, owner, at),
+        Some("github") => {
+            let link = ask.source.as_deref().and_then(|s| s.split_once(' ')).map(|(_, l)| l).filter(|l| is_link(l));
+            let who = ask.answered_by.as_ref().filter(|a| is_user(&a.id)).map(|a| format!(" by <@{}>", a.id)).unwrap_or_default();
+            match link {
+                Some(link) => format!("{}{} on GitHub{}  ·  <{}|on GitHub>", verb, who, at, link),
+                None => format!("{}{} on GitHub{}", verb, who, at),
+            }
+        }
         _ => format!("{} in the session{}", verb, at),
     }
 }
@@ -1924,6 +1932,8 @@ pub struct Engine<S: Slack> {
     bumps: HashMap<(String, String), Vec<PathBuf>>,
     /// The local time of day at an instant, for the quiet hours.
     pub local_time: fn(chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime,
+    /// Reads GitHub for decisions answered by an approval there.
+    pub github: Box<dyn super::on_github::Reader + Send>,
 }
 
 /// What one pass did with each route's calls.
@@ -1935,7 +1945,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh) }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -2571,7 +2581,12 @@ impl<S: Slack> Engine<S> {
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
                 if self.due(&post, now) {
                     called = true;
-                    let answered = self.read_thread(state, index, dir, open, &to)?;
+                    let mut answered = self.read_thread(state, index, dir, open, &to)?;
+                    if answered.is_none() {
+                        if let Some(route) = route {
+                            answered = self.read_github(state, index, dir, open, route)?;
+                        }
+                    }
                     self.save(state)?;
                     if let Some(answered) = answered {
                         ask = Some(answered);
@@ -3260,6 +3275,12 @@ impl<S: Slack> Engine<S> {
     #[allow(clippy::too_many_arguments)]
     fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
         let recorded = close_from_slack(dir, ask, status, answer, user, &state.posts[index].owner, link);
+        self.take_recorded(state, index, dir, ask, recorded, link, acknowledge)
+    }
+
+    /// What `record` does with the item once it tried to close it.
+    #[allow(clippy::too_many_arguments)]
+    fn take_recorded(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, recorded: Result<Ask, String>, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
@@ -3284,6 +3305,53 @@ impl<S: Slack> Engine<S> {
             }
         }
     }
+}
+
+/// Read GitHub for an open decision that asks for an approval there, and
+/// record the first answer one of the people it asks gave under a GitHub
+/// login the route's `people:` gives them. GitHub is read with the thread,
+/// on the same schedule.
+impl<S: Slack> Engine<S> {
+    fn read_github(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, route: &SlackRoute) -> Result<Option<Ask>, CallError> {
+        let Some(on) = ask.on_github.as_ref().filter(|_| ask.kind == AskKind::Decision) else { return Ok(None) };
+        // Each person the post asks, with the login the user listed for them.
+        let people: Vec<(&asks::Asked, String)> = ask
+            .asked
+            .iter()
+            .filter(|a| state.posts[index].asked.contains(&a.id))
+            .filter_map(|a| route.person(&a.id).and_then(|p| p.github.clone()).map(|login| (a, login)))
+            .collect();
+        if people.is_empty() {
+            return Ok(None);
+        }
+        let listed = match self.github.listed(on) {
+            Ok(listed) => listed,
+            Err(e) => {
+                // GitHub's trouble is not the route's: the thread is read on.
+                log_line(&self.state_path, &format!("reading GitHub for {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e));
+                return Ok(None);
+            }
+        };
+        let logins: Vec<String> = people.iter().map(|(_, l)| l.clone()).collect();
+        let Some(verdict) = super::on_github::verdict(on, &listed, &logins) else { return Ok(None) };
+        let Some((person, login)) = people.into_iter().find(|(_, l)| l.eq_ignore_ascii_case(&verdict.login)) else { return Ok(None) };
+        let recorded = close_from_github(dir, ask, &verdict.answer, person, &login, &verdict.link);
+        self.take_recorded(state, index, dir, ask, recorded, &verdict.link, true)
+    }
+}
+
+/// Close the decision with what `person` did on GitHub as `login`, unless it
+/// closed since it was read.
+fn close_from_github(dir: &Path, ask: &Ask, answer: &str, person: &asks::Asked, login: &str, link: &str) -> Result<Ask, String> {
+    asks::update(dir, &ask.id, |a| {
+        if !a.is_open() {
+            return Err("closed meanwhile".into());
+        }
+        a.close(AskStatus::Done, Some(answer), "github");
+        a.source = Some(format!("github:{} {}", login, link));
+        a.answered_by = Some(person.clone());
+        Ok(())
+    })
 }
 
 /// Close the item with an answer `user` gave in Slack, unless it closed or

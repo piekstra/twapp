@@ -17,6 +17,7 @@ pub mod last_active;
 pub mod models;
 pub mod migration;
 pub mod notes;
+pub mod on_github;
 pub mod owed;
 pub mod permissions;
 pub mod presence;

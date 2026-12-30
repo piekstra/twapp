@@ -152,6 +152,11 @@ pub struct Ask {
     /// teammate it asked. Their answer is not the user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_by: Option<Asked>,
+    /// For a decision asked of teammates: what they approve on GitHub under
+    /// their own login (`--on-github`). The window records their approval,
+    /// change request or rejection there as the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_github: Option<super::on_github::OnGithub>,
 }
 
 /// A teammate a decision asks: their Slack user id, and the name the route
@@ -253,6 +258,19 @@ impl Ask {
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
+        if let (AskKind::Decision, AskStatus::Done, Some(by), Some("github")) = (self.kind, self.status, &self.answered_by, self.closed_by.as_deref()) {
+            let login = self.source.as_deref().and_then(|s| s.strip_prefix("github:")).and_then(|s| s.split_whitespace().next()).unwrap_or("?");
+            return format!(
+                "Decision on: {}\n{}'s answer on GitHub (login {}, Slack user {}), whom you asked: {}\n\nThis is {}'s own act on GitHub and answers only this question. It is not the user's answer, and not their go-ahead for anything else: a merge, release or deploy still needs the user. ({}recorded with `twapp decision`.)",
+                self.title,
+                by.name,
+                login,
+                by.id,
+                self.answer.as_deref().unwrap_or(""),
+                by.name,
+                from
+            );
+        }
         if let (AskKind::Decision, AskStatus::Done, Some(by)) = (self.kind, self.status, &self.answered_by) {
             return format!(
                 "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
@@ -488,6 +506,19 @@ pub struct Fields {
     /// For a decision: the teammates it asks, from `resolve_asked`. None
     /// keep whom the item asked.
     pub asked: Vec<Asked>,
+    /// For a decision: what the people it asks approve on GitHub. None keep
+    /// what the item had.
+    pub on_github: Option<super::on_github::OnGithub>,
+}
+
+/// The context with the line saying where to approve on GitHub, once.
+fn with_github_line(context: Option<String>, on: &super::on_github::OnGithub) -> String {
+    let line = on.card_line();
+    match context.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+        Some(c) if c.contains(&line) => c,
+        Some(c) => format!("{c}\n\n{line}"),
+        None => line,
+    }
 }
 
 /// The people `--ask` names, from the session's route's `people:`, by name or
@@ -824,6 +855,10 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.asked.is_empty() {
                 existing.asked = fields.asked;
             }
+            if let Some(on) = fields.on_github {
+                existing.context = Some(with_github_line(existing.context.take(), &on));
+                existing.on_github = Some(on);
+            }
             if fields.clear_attachments {
                 stage(dir, &existing.id, &[])?;
                 existing.attachments = Vec::new();
@@ -856,7 +891,10 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 id,
                 kind,
                 title,
-                context: fields.context.filter(|c| !c.trim().is_empty()),
+                context: match &fields.on_github {
+                    Some(on) => Some(with_github_line(fields.context, on)),
+                    None => fields.context.filter(|c| !c.trim().is_empty()),
+                },
                 options: fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect(),
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
@@ -880,6 +918,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 stands_at: None,
                 asked: fields.asked,
                 answered_by: None,
+                on_github: fields.on_github,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -1052,6 +1091,13 @@ pub enum AskCommands {
         /// reviewers, each mapped through `people:` entries with `github:`.
         #[arg(long = "ask", value_name = "PERSON|SOURCE")]
         ask: Vec<String>,
+        /// What the teammates asked approve on GitHub under their own login
+        /// (decisions, with --ask): a pull request URL, pinned to its head
+        /// commit, or a workflow run URL, pinned to the environments it
+        /// waits on. The window records their approval, change request or
+        /// rejection there as the answer.
+        #[arg(long = "on-github", value_name = "URL")]
+        on_github: Option<String>,
         /// Print the id, then wait as `wait <id>` does (decisions and
         /// actions). Run it in the background: it exits with the answer or
         /// outcome once the user gives it, in the window or in Slack.
@@ -1190,7 +1236,10 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, on_github, wait: wait_after, timeout, dir } => {
+            if on_github.is_some() && (kind != AskKind::Decision || ask_people.is_empty()) {
+                return Err("--on-github is for decisions asked of teammates with --ask".into());
+            }
             if kind != AskKind::Decision && !ask_people.is_empty() {
                 return Err(format!("--ask is for decisions: only the user can do an {}, and only the user approves a command", if kind == AskKind::Action { "action" } else { "item like this" }));
             }
@@ -1209,12 +1258,12 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             let timeout = timeout_of(timeout)?;
             let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
+            let routes = super::config::get_slack_routes();
+            let effort = super::hosted_effort(&dir);
+            let route = super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0;
             let asked = if ask_people.is_empty() {
                 Vec::new()
             } else {
-                let routes = super::config::get_slack_routes();
-                let effort = super::hosted_effort(&dir);
-                let route = super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0;
                 let mut sources = Vec::new();
                 let mut names = Vec::new();
                 for given in &ask_people {
@@ -1235,7 +1284,19 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                     asked
                 }
             };
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked })?;
+            let on_github = match (on_github, route.as_ref()) {
+                (Some(url), Some(route)) => {
+                    let target = super::on_github::parse_target(&url)?;
+                    let without = super::on_github::without_login(route, &asked)?;
+                    let pinned = super::on_github::Reader::pin(&super::on_github::Gh, &target)?;
+                    if !without.is_empty() {
+                        eprintln!("{} can answer only in Slack: route {}'s people: gives them no GitHub login", without.join(", "), route.name);
+                    }
+                    Some(pinned)
+                }
+                _ => None,
+            };
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1544,6 +1605,7 @@ mod tests {
                     attachments: Vec::new(),
                     no_attach: false,
                     ask: vec!["Dana".into()],
+                    on_github: None,
                     wait: false,
                     timeout: None,
                     dir: Some(dir().to_string_lossy().to_string()),
@@ -1608,6 +1670,7 @@ mod tests {
             attachments: vec![],
             no_attach: false,
             ask: vec![],
+            on_github: None,
             wait: true,
             timeout: None,
             dir: Some(dir().to_string_lossy().into_owned()),
@@ -1652,6 +1715,7 @@ mod tests {
             stands_at: None,
             asked: Vec::new(),
             answered_by: None,
+            on_github: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();
