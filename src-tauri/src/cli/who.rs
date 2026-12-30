@@ -8,10 +8,14 @@
 //!
 //! Answers come from the window's snapshot: each session's pull requests
 //! (found in its transcript), its linked and earlier tickets, and its open
-//! blockers.
+//! blockers. For a pull request or a ticket, `twapp who` also reads the
+//! sessions on disk that the window does not host, since the session that did
+//! the work is often closed by the time someone asks.
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::path::Path;
 
 /// What `twapp who` was asked about.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +117,48 @@ pub fn holders(snapshot: &Value, subject: &Subject, here: &str, address: &dyn Fn
         .collect()
 }
 
+/// The sessions under `root` that the window does not host, in the shape of a
+/// snapshot, most recently used first. Each carries only the pull requests it
+/// worked on: every session that ever mentioned one would bury the session
+/// that did the work.
+fn closed_sessions(root: &Path, snapshot: &Value) -> Value {
+    let hosted: HashSet<&str> = snapshot
+        .get("sessions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("key").and_then(Value::as_str))
+        .collect();
+    let sessions: Vec<Value> = super::session::list_sessions(root)
+        .into_iter()
+        .filter_map(|(data, dir)| {
+            let key = crate::gui::hub::session_key(&dir.to_string_lossy());
+            if hosted.contains(key.as_str()) {
+                return None;
+            }
+            let mut pulls = super::pulls::visible(&dir);
+            pulls.retain(|p| p.worked_on);
+            Some(serde_json::json!({
+                "key": key,
+                "name": data.name,
+                "ticket_key": data.ticket_key,
+                "ticket_history": super::ticket_history::earlier(&dir, data.ticket_key.as_deref()),
+                "pulls": pulls,
+                "pull_marker": super::pulls::marker_of(&dir),
+                "status": { "state": if super::archive::is_archived(&dir) { ARCHIVED } else { CLOSED } },
+            }))
+        })
+        .collect();
+    serde_json::json!({ "sessions": sessions })
+}
+
+const CLOSED: &str = "closed";
+const ARCHIVED: &str = "archived";
+
+fn is_closed(state: &str) -> bool {
+    state == CLOSED || state == ARCHIVED
+}
+
 /// Add the sessions whose marker is in a pull request's body to `found`
 /// as having opened it. Returns the markers of sessions the window does not
 /// host: opened on another machine, or from a session since closed.
@@ -195,9 +241,13 @@ fn links(session: &Value, subject: &Subject) -> Vec<String> {
 fn holdings(session: &Value, subject: &Subject) -> Vec<String> {
     let pulls = session.get("pulls").and_then(Value::as_array).cloned().unwrap_or_default();
     let pull_text = |p: &Value, path: &str| p.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
-    let state = |p: &Value| {
-        let s = pull_text(p, "/info/state");
-        if s.is_empty() { "not fetched".to_string() } else { s }
+    let closed = session.pointer("/status/state").and_then(Value::as_str).is_some_and(is_closed);
+    let state = |p: &Value| match pull_text(p, "/info/state") {
+        s if s.is_empty() => "not fetched".to_string(),
+        // Nothing fetches a closed session's pull requests, so only a final
+        // state is sure to still hold.
+        s if closed && !matches!(s.as_str(), "merged" | "closed") => format!("{} when last fetched", s),
+        s => s,
     };
     let role = |p: &Value| if p.get("worked_on").and_then(Value::as_bool) == Some(true) { "opened" } else { "mentioned" };
     let same_repo = |p: &Value, repo: &str| pull_text(p, "/repo").eq_ignore_ascii_case(repo);
@@ -378,12 +428,28 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
         }
     };
     let here = super::session_target_dir(dir);
+    // A repository lists the pull requests open in it, which a closed
+    // session's copies cannot say.
+    let closed = if subjects.iter().any(|s| !matches!(s, Subject::Repo { .. })) {
+        match super::config::GlobalConfig::load() {
+            Ok(config) => closed_sessions(&config.work_directory, &snapshot),
+            Err(e) => {
+                eprintln!("Warning: closed sessions are left out: {}", e);
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
     // For a pull request no session here opened, the marker in its body
     // names the session that did.
     let found: Vec<(Subject, Vec<Holder>, Vec<String>)> = subjects
         .into_iter()
         .map(|s| {
             let mut found = holders(&snapshot, &s, &here, &claude_address);
+            if !matches!(s, Subject::Repo { .. }) {
+                found.extend(holders(&closed, &s, &here, &claude_address));
+            }
             let mut unknown = Vec::new();
             if let Subject::Pull { repo, number } = &s {
                 if !found.iter().any(|h| h.links.iter().any(|l| l.starts_with("opened"))) {
@@ -391,6 +457,7 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
                         .or_else(|| super::pulls::fetch(&s.label()).ok().map(|info| info.markers))
                         .unwrap_or_default();
                     unknown = add_marked(&snapshot, &markers, &here, &claude_address, &mut found);
+                    unknown = add_marked(&closed, &unknown, &here, &claude_address, &mut found);
                 }
             }
             (s, found, unknown)
@@ -411,10 +478,10 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
     for (subject, holders, unknown) in &found {
         println!("{}", subject.label());
         if holders.is_empty() && unknown.is_empty() {
-            println!("  no session in the window holds it");
+            println!("  no session {}holds it", if matches!(subject, Subject::Repo { .. }) { "in the window " } else { "" });
         }
         for marker in unknown {
-            println!("  opened from a twapp session this window does not host (marker {}): another machine, or a closed session", marker);
+            println!("  opened from a twapp session not found here (marker {}): another machine, or a deleted session", marker);
         }
         for r in reported(subject) {
             println!("  reported {}", r.line());
@@ -429,6 +496,9 @@ pub fn cmd_who(refs: &[String], all: bool, dir: Option<&str>, json: bool) -> i32
                 (Some(address), false) => println!("    message: {}", address),
                 (None, false) if h.state == "suspended" => {
                     println!("    suspended; `twapp wake --dir {} --background` starts it to take a message", shell_quote(&h.directory))
+                }
+                (None, false) if is_closed(&h.state) => {
+                    println!("    not in the window; `twapp wake --dir {} --background` opens it to take a message", shell_quote(&h.directory))
                 }
                 _ => {}
             }
@@ -525,6 +595,55 @@ mod tests {
         assert_eq!(known_markers(&snap, "acme/docs", 7), Some(vec!["0d5c6a1e-0000-4000-8000-000000000001".to_string()]));
         assert_eq!(known_markers(&snap, "acme/billing", 189), None, "an unfetched copy says nothing");
         assert_eq!(known_markers(&snap, "acme/billing", 190), Some(vec![]));
+    }
+
+    #[test]
+    fn a_closed_session_is_found_by_the_work_it_did() {
+        let root = std::env::temp_dir().join(format!("twapp-who-closed-{}", uuid::Uuid::new_v4()));
+        let pull = |url: &str, number: u64, worked_on: bool, state: &str| {
+            serde_json::json!({
+                "url": url, "repo": "acme/billing", "number": number, "worked_on": worked_on,
+                "first_seen": "2026-01-01T00:00:00Z", "last_seen": "2026-01-01T00:00:00Z",
+                "info": { "title": "OPS-90: Cap the length", "state": state },
+            })
+        };
+        let session = |name: &str, ticket: Option<&str>, pulls: Vec<Value>| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let data = serde_json::json!({ "session_id": "x", "name": name, "color": "", "claude_cwd": "", "ticket_key": ticket });
+            std::fs::write(dir.join(".twapp-session.json"), data.to_string()).unwrap();
+            let log = serde_json::json!({ "pulls": pulls, "marker": format!("marker-{}", name) });
+            std::fs::write(crate::cli::pulls::path_in(&dir), log.to_string()).unwrap();
+            crate::gui::hub::session_key(&dir.to_string_lossy())
+        };
+        let url = "https://github.com/acme/billing/pull/201";
+        let did = session("did-it", Some("OPS-91"), vec![pull(url, 201, true, "open")]);
+        session("read-it", None, vec![pull(url, 201, false, "open")]);
+        let open = session("in-window", Some("OPS-91"), vec![pull(url, 201, true, "open")]);
+        std::fs::write(
+            crate::cli::ticket_history::path_in(&root.join("did-it")),
+            r#"{"tickets":[{"key":"OPS-12","first_seen":"2026-01-01T00:00:00Z","last_seen":"2026-01-01T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+
+        let closed = closed_sessions(&root, &serde_json::json!({ "sessions": [{ "key": open }] }));
+        let find = |text: &str| -> Vec<(String, String, Vec<String>)> {
+            holders(&closed, &Subject::parse(text, false).unwrap(), "", &claude_address)
+                .into_iter()
+                .map(|h| (h.directory, h.state, h.links))
+                .collect()
+        };
+        let by_did = |link: String| vec![(did.clone(), "closed".to_string(), vec![link])];
+        assert_eq!(find(url), by_did("opened it (open when last fetched)".into()));
+        assert_eq!(find("OPS-91"), by_did("linked ticket".into()));
+        assert_eq!(find("OPS-12"), by_did("earlier ticket".into()));
+        assert_eq!(find("OPS-90"), by_did(format!("opened {} (open when last fetched), which names the ticket", url)));
+
+        let mut found = Vec::new();
+        let unknown = add_marked(&closed, &["marker-read-it".into(), "elsewhere".into()], "", &no_address, &mut found);
+        assert_eq!(found[0].name, "read-it", "its marker is in the pull request, so it opened it");
+        assert_eq!(unknown, vec!["elsewhere".to_string()]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
