@@ -374,9 +374,29 @@ pub struct SlackRoute {
     pub repos: Vec<String>,
     pub directories: Vec<String>,
     pub names: Vec<String>,
+    /// People in the workspace a decision may ask (`--ask`), besides the
+    /// owner, in the order `people:` lists them.
+    pub people: Vec<SlackPerson>,
+    /// Names under `people:` whose value is not a Slack user id, left out of
+    /// `people`, so `--ask` can say why it refuses them.
+    pub invalid_people: Vec<String>,
+}
+
+/// One of a route's `people:`: a name sessions ask by, and the Slack user id
+/// whose replies and clicks answer what asks them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SlackPerson {
+    pub name: String,
+    pub id: String,
 }
 
 impl SlackRoute {
+    /// One of its people, by name in any case or by the user id listed.
+    pub fn person(&self, given: &str) -> Option<&SlackPerson> {
+        let given = given.trim();
+        self.people.iter().find(|p| p.name.eq_ignore_ascii_case(given)).or_else(|| self.people.iter().find(|p| p.id == given))
+    }
+
     /// "Workspace #channel".
     pub fn label(&self) -> String {
         format!("{} #{}", self.workspace, self.channel_name.as_deref().unwrap_or(&self.channel))
@@ -386,6 +406,11 @@ impl SlackRoute {
     pub fn settings(&self) -> String {
         format!("{} {} {}", self.profile, self.channel, self.owner)
     }
+}
+
+/// A Slack user id: `U` or `W`, then capitals and digits.
+fn is_slack_user(text: &str) -> bool {
+    text.len() >= 3 && (text.starts_with('U') || text.starts_with('W')) && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// The routes of `slack_asks:` in `config.yaml`, in order. None when the
@@ -400,7 +425,7 @@ pub fn get_slack_routes() -> Vec<SlackRoute> {
 /// Routes missing a name, profile, channel or owner, turned off with
 /// `enabled: false`, or named twice are left out; so is every default after
 /// the first.
-fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
+pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
     let Some(section) = yaml.get("slack_asks") else {
         return Vec::new();
     };
@@ -440,6 +465,15 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             continue;
         }
         let default = entry.get("default").and_then(|v| v.as_bool()) == Some(true) && !routes.iter().any(|r| r.default);
+        // Each `people:` name with its value, when that is text.
+        let listed: Vec<(String, Option<String>)> = entry
+            .get("people")
+            .and_then(|v| v.as_mapping())
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, id)| Some((name.as_str()?.trim().to_string(), id.as_str().map(|i| i.trim().to_string()))))
+            .filter(|(name, _)| !name.is_empty())
+            .collect();
         routes.push(SlackRoute {
             workspace: field("workspace").unwrap_or_else(|| name.clone()),
             name,
@@ -465,6 +499,8 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
             names: patterns("names"),
+            people: listed.iter().filter(|(_, id)| id.as_deref().is_some_and(is_slack_user)).map(|(name, id)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default() }).collect(),
+            invalid_people: listed.iter().filter(|(_, id)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _)| name.clone()).collect(),
         });
     }
     routes
@@ -950,6 +986,22 @@ mod slack_routes_tests {
         }
         assert_eq!(of("  away_after: 0\n", "").1, 5);
         assert_eq!(of("  away_after: soon\n", "").1, 5);
+    }
+
+    #[test]
+    fn a_route_lists_the_people_an_item_may_ask_by_name() {
+        let route = parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      people:\n        Dana: U0DANA0001\n        Sam Lee: ' W0SAM00001 '\n        nobody: someone\n        empty: ''\n").remove(0);
+        assert_eq!(
+            route.people,
+            vec![super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into() }, super::SlackPerson { name: "Sam Lee".into(), id: "W0SAM00001".into() }],
+            "an entry whose value is not a Slack user id is left out"
+        );
+        assert_eq!(route.person("dana").map(|p| p.id.as_str()), Some("U0DANA0001"), "a name in any case");
+        assert_eq!(route.person("W0SAM00001").map(|p| p.name.as_str()), Some("Sam Lee"), "or the id listed");
+        assert_eq!(route.person("U0OTHER001"), None, "an id not listed is nobody");
+        assert_eq!(route.person("nobody"), None);
+        assert_eq!(route.invalid_people, vec!["nobody", "empty"], "kept by name, so --ask can say why");
+        assert!(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n")[0].people.is_empty());
     }
 
     #[test]

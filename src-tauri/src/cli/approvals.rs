@@ -222,6 +222,8 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
+        asked: Vec::new(),
+        answered_by: None,
         })
     })
 }
@@ -246,7 +248,7 @@ fn take(dir: &Path, asked: &Ask) -> Result<(), String> {
         if !same {
             return Err("the request was changed after it was made".into());
         }
-        if a.status != AskStatus::Done || !matches!(a.closed_by.as_deref(), Some("user" | "slack")) {
+        if a.status != AskStatus::Done || !matches!(a.closed_by.as_deref(), Some("user" | "slack")) || a.answered_by.is_some() {
             return Err("the request is not approved".into());
         }
         if a.delivered_at.is_some() {
@@ -783,6 +785,15 @@ mod tests {
         let asked = ask_for(&d, request("git push origin v1.2.0")).unwrap();
         close(&d, &asked.id, AskStatus::Done, None, "agent");
         assert!(outcome(&d, &asked).unwrap_err().contains("not approved"), "the agent's commands approve nothing");
+
+        let asked = ask_for(&d, request("git push origin v1.2.0")).unwrap();
+        close(&d, &asked.id, AskStatus::Done, None, "slack");
+        asks::update(&d, &asked.id, |a| {
+            a.answered_by = Some(asks::Asked { id: "U0DANA0001".into(), name: "Dana".into() });
+            Ok(())
+        })
+        .unwrap();
+        assert!(outcome(&d, &asked).unwrap_err().contains("not approved"), "a teammate's answer approves no command");
         let _ = std::fs::remove_dir_all(&d);
     }
 

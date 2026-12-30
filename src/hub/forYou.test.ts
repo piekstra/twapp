@@ -36,3 +36,14 @@ it("presses for a command, an approval or a decision, not a link or an action", 
   expect(presses([], [ask("action", "Sign in")])).toBe(false);
   expect(presses([], [ask("decision", "Which one?")])).toBe(true);
 });
+
+it("counts a decision asked of a teammate as waiting on them, not as one for the user", () => {
+  const asked = { ...ask("decision", "Keep your hand edit?"), asked: [{ id: "U0DANA0001", name: "Dana" }] } as Ask;
+  const sam = { ...ask("decision", "Ship with your flag on?"), asked: [{ id: "U0SAM00001", name: "Sam" }, { id: "U0DANA0001", name: "Dana" }] } as Ask;
+  const list = forYou([session([], [asked, ask("decision", "Which one?")])]);
+  expect(forYouParts(list)).toEqual(["1 decision", "1 waiting on a teammate"]);
+  expect(forYouSummary(forYou([session([], [asked])]))).toBe("Waiting on Dana: Keep your hand edit?");
+  expect(forYouSummary(forYou([session([], [sam])]))).toBe("Waiting on Sam and Dana: Ship with your flag on?");
+  expect(forYouSummary(forYou([session([], [asked, ask("decision", "Which one?")])]))).toBe("Decide: Which one?");
+  expect(forYouPressing(forYou([session([], [asked])]))).toBe(false);
+});

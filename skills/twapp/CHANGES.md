@@ -1,0 +1,30 @@
+<!-- instructions: 269df778a193 -->
+# Changes to twapp's instructions
+
+What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
+
+Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: ask a teammate
+- `twapp decision add ... --ask <name>` asks a teammate listed under your Slack route's `people:` instead of the user, for a consent question in their area. Their answer covers only that question and is never the user's go-ahead; never ask a teammate for what the user's own instructions reserve to the user.
+
+## 2026-12-30: changes reach running sessions
+- A message saying twapp's instructions changed lists what changed: read the twapp skill again and follow it from then on.
+
+## 2026-12-30: wait for every decision
+- Follow every `twapp decision add` at once with `twapp decision wait <id>` in the background (or use `add --wait`), and act on the answer in the same turn.
+
+## 2026-12-29: actions handed back
+- "Do this yourself, you have my go-ahead: ..." means the user handed an action back: do that step and its exact command, nothing else the action said.
+
+## 2026-12-28: old asks checked
+- When the window asks whether your old asks still stand, run `keep <id>` or `drop <id> --note "<why>"` for each, and do nothing else in that turn.
+
+## 2026-12-28: the card over the session
+- Decisions and actions show on a card over the session. With `when: away` they go to Slack only while the user is away, so never tell the user an item is in Slack.
+
+## 2026-12-25: later replies in Slack
+- A reply in an answered card's Slack thread reaches you as a note on that item: the answer stands, and the note reopens nothing and approves no command.
+
+## 2026-12-19: free disk
+- Before work that writes gigabytes, run `twapp disk --need <GB>`, and act on a low-disk message by stopping large writes and removing rebuildable output.

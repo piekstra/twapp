@@ -1,4 +1,4 @@
-import type { Ask, AskCheckView, SessionView } from "./api";
+import { isAskedOfTeammate, type Ask, type AskCheckView, type SessionView } from "./api";
 
 /** One item the card over the session shows. */
 export interface CardItem {
@@ -29,7 +29,8 @@ export function isDue(after: string | null | undefined, now: number): boolean {
 
 function waits(ask: Ask, now: number): boolean {
   if (ask.kind === "approval") return !ask.expires_at || Date.parse(ask.expires_at) > now;
-  return ask.kind === "decision" || (ask.kind === "action" && isDue(ask.after, now));
+  // A decision asked of a teammate waits on them: the list shows it.
+  return (ask.kind === "decision" && !isAskedOfTeammate(ask)) || (ask.kind === "action" && isDue(ask.after, now));
 }
 
 const RANK = { approval: 0, decision: 1, action: 2, followup: 3 } as const;

@@ -31,6 +31,13 @@
 //! logged and left. A post whose route was removed or changed is no longer
 //! read.
 //!
+//! A decision may ask teammates from the route's `people:` (`decision add
+//! --ask`): it is posted at once even with `when: away`, its card mentions
+//! them instead of the owner, and their replies and clicks count as the
+//! owner's do, later replies included. The answer's source names who gave
+//! it, and `Ask::message` tells the session it is that teammate's answer to
+//! that question only.
+//!
 //! Every call goes through `slck --profile <profile>`, whose keychain entry
 //! holds the bot token. A call that does not return within `CALL_TIMEOUT`
 //! may be waiting on a keychain prompt nobody is there to answer, and a send
@@ -304,6 +311,10 @@ pub struct Post {
     /// Its message is gone from Slack, so its thread is not read again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// The Slack user ids of the teammates the decision asks, whose replies
+    /// and clicks answer it as the owner's do; kept as the item last said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
 }
 
 /// A later reply on its way to the session.
@@ -388,6 +399,40 @@ impl Post {
 
     fn target(&self) -> Target {
         Target { profile: self.profile.clone(), channel: self.channel.clone() }
+    }
+
+    /// Whether a reply or click by `user` answers it: the owner's, or a
+    /// teammate's the decision asks.
+    fn may_answer(&self, user: &str) -> bool {
+        user == self.owner || (self.kind == AskKind::Decision && self.asked.iter().any(|a| a == user))
+    }
+}
+
+/// The item as the route may show it: only a decision asks anyone, and
+/// only people the route's `people:` lists, never its owner. The asks file
+/// is the session's to write, so whom it names is checked against the
+/// user's config every time.
+fn as_route_allows(ask: &Ask, route: &SlackRoute) -> Ask {
+    let mut ask = ask.clone();
+    if ask.kind != AskKind::Decision {
+        ask.asked.clear();
+    }
+    ask.asked.retain(|a| a.id != route.owner && route.people.iter().any(|p| p.id == a.id));
+    ask
+}
+
+/// Who answered, when not the owner: a teammate the post asks.
+fn teammate(ask: &Ask, owner: &str, user: &str) -> Option<asks::Asked> {
+    (user != owner).then(|| asks::Asked {
+        id: user.to_string(),
+        name: ask.asked.iter().find(|a| a.id == user).map_or_else(|| user.to_string(), |a| a.name.clone()),
+    })
+}
+
+impl Post {
+    /// Whom it asks, as `as_route_allows` lets the item say.
+    fn asked_ids(ask: &Ask) -> Vec<String> {
+        ask.asked.iter().map(|a| a.id.clone()).collect()
     }
 
     /// The configured route it was posted on, while that route still has the
@@ -1235,6 +1280,21 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Op
     let whole = post.and_then(|p| p.whole.as_ref());
     let unread = whole_command(ask).is_some() && !matches!(whole, Some(Whole::InThread(_)));
     let buttons = if pressable && !unread { buttons(ask) } else { Vec::new() };
+    if ask.kind == AskKind::Decision && !ask.asked.is_empty() {
+        let how = match (ask.options.is_empty(), buttons.is_empty()) {
+            (true, _) => "you are asked this. Reply in this thread to answer; your reply answers it, for this question only.",
+            (false, true) => "you are asked this. Reply in this thread to answer, with a number to pick that option; your reply answers it, for this question only.",
+            (false, false) => "you are asked this. Pick an option, or reply in this thread (a number picks that option); your click or reply answers it, for this question only.",
+        };
+        let mentions: Vec<String> = ask.asked.iter().map(|a| format!("<@{}>", a.id)).collect();
+        let mentions = mentions.join(" ");
+        let mut blocks = vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from)];
+        blocks.extend(body(ask, None, post));
+        blocks.extend(buttons);
+        blocks.push(serde_json::json!({"type": "divider"}));
+        blocks.push(context(&[format!("{} {}", mentions, how)]));
+        return Card { text: format!("{}. {} {}", summary_line(ask.kind, &ask.title, from), mentions, how), blocks };
+    }
     let how = match (ask.kind, buttons.is_empty()) {
         (AskKind::Decision, _) if ask.options.is_empty() => "reply in this thread to answer. Your first reply is the answer.",
         (AskKind::Decision, true) => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
@@ -2141,12 +2201,23 @@ impl<S: Slack> Engine<S> {
             .map(|d| d.with_timezone(&chrono::Utc))
             .unwrap_or(now);
         for ask in asks {
+            let allowed = as_route_allows(ask, route);
+            if allowed.asked.len() != ask.asked.len() {
+                let refused: Vec<&str> = ask.asked.iter().filter(|a| !allowed.asked.iter().any(|b| b.id == a.id)).map(|a| a.id.as_str()).collect();
+                if !state.posts.iter().any(|p| p.session == session && p.ask == ask.id) {
+                    let why = if ask.kind == AskKind::Decision { format!("not among route {}'s people", route.name) } else { "but only a decision asks anyone".to_string() };
+                    log_line(&self.state_path, &format!("{} {} from {} names {}, {}; not asked", ask.kind.noun(), ask.id, session, refused.join(", "), why));
+                }
+            }
+            let ask = &allowed;
             let new = ask.is_open()
                 && matches!(ask.kind, AskKind::Decision | AskKind::Approval)
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
                 && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
                 && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
-            if new && self.holds(route) {
+            // A decision asked of a teammate is for someone else than the
+            // user at the Mac, so it goes at once.
+            if new && self.holds(route) && ask.asked.is_empty() {
                 self.held.entry(session.to_string()).or_default().push(ask.id.clone());
                 continue;
             }
@@ -2215,6 +2286,7 @@ impl<S: Slack> Engine<S> {
                         whole_context: None,
                         late: Vec::new(),
                         gone: false,
+                        asked: Post::asked_ids(ask),
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -2267,6 +2339,18 @@ impl<S: Slack> Engine<S> {
                 entry.deliver = Some(answered.message());
             }
             self.save(state)?;
+        }
+        // Whom the decision asks, as the item says now (re-adding it with
+        // --ask changes them) and the route allows.
+        if let (Some(route), Some(item)) = (route, ask.as_mut()) {
+            *item = as_route_allows(item, route);
+        }
+        if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed && route.is_some()) {
+            let asked = Post::asked_ids(open);
+            if state.posts[index].asked != asked {
+                state.posts[index].asked = asked;
+                self.save(state)?;
+            }
         }
         if route.is_some() {
             let to = post.target();
@@ -2535,7 +2619,7 @@ impl<S: Slack> Engine<S> {
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
             if !twapps_own(&post, &reply.text) {
-                if reply.user != post.owner {
+                if !post.may_answer(&reply.user) {
                     log_line(&self.state_path, &format!("ignored a reply from {} on {}", reply.user, what));
                 } else {
                     let link = match reply_link(&post, &reply.ts) {
@@ -2544,10 +2628,11 @@ impl<S: Slack> Engine<S> {
                     };
                     // The answer itself, when the window quit between
                     // recording it and noting the reply as seen.
-                    let answer = ask.and_then(|a| a.source.as_deref()).is_some_and(|s| s == source(&post.owner, &link));
+                    let answer = ask.and_then(|a| a.source.as_deref()).is_some_and(|s| s == source(&reply.user, &link));
                     if !answer {
                         log_line(&self.state_path, &format!("a later reply on {}: {}", what, link));
-                        let reply = LaterReply { ts: reply.ts.clone(), text: unescape(&reply.text).trim().to_string(), link };
+                        let user = (reply.user != post.owner).then(|| reply.user.clone());
+                        let reply = LaterReply { ts: reply.ts.clone(), text: unescape(&reply.text).trim().to_string(), link, user };
                         state.posts[index].late.push(Late { reply, kept: false, told: false, told_kept: false, sent: false });
                     }
                 }
@@ -2648,7 +2733,7 @@ impl<S: Slack> Engine<S> {
         let mut passed = false;
         let mut outcome = Ok(None);
         for click in clicks {
-            let answer = if click.user == post.owner { clicked(ask, &click.action, &click.value) } else { None };
+            let answer = if post.may_answer(&click.user) { clicked(ask, &click.action, &click.value) } else { None };
             let Some(answer) = answer else {
                 log_line(&self.state_path, &format!("ignored a click on {} by {} on {} {} in {}", click.action, click.user, ask.kind.noun(), ask.id, post.session));
                 state.posts[index].clicks_seen = Some(click.at.clone());
@@ -2662,7 +2747,7 @@ impl<S: Slack> Engine<S> {
                     self.slack.permalink(to, &post.ts)
                 }
             };
-            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &link, false));
+            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &click.user, &link, false));
             if outcome.is_ok() {
                 state.posts[index].clicks_seen = Some(click.at.clone());
                 passed = true;
@@ -2848,7 +2933,7 @@ impl<S: Slack> Engine<S> {
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
-            let skip = if reply.user != post.owner {
+            let skip = if !post.may_answer(&reply.user) {
                 Some(format!("ignored a reply from {}", reply.user))
             } else if reply.text.trim().is_empty() {
                 Some("ignored a reply with no text".to_string())
@@ -2879,7 +2964,7 @@ impl<S: Slack> Engine<S> {
                 None => self.slack.permalink(to, &reply.ts)?,
             };
             // Past the reply only once it is recorded.
-            let recorded = self.record(state, index, dir, ask, status, &answer, &link, true)?;
+            let recorded = self.record(state, index, dir, ask, status, &answer, &reply.user, &link, true)?;
             // One the item closed before is left for `read_late`.
             if recorded.is_some() {
                 state.posts[index].seen = Some(reply.ts.clone());
@@ -2893,7 +2978,8 @@ impl<S: Slack> Engine<S> {
                     Some(link) => link.clone(),
                     None => self.slack.permalink(to, &post.ts)?,
                 };
-                return self.record(state, index, dir, ask, AskStatus::Done, "", &link, true);
+                let owner = post.owner.clone();
+                return self.record(state, index, dir, ask, AskStatus::Done, "", &owner, &link, true);
             }
         }
         Ok(None)
@@ -2904,8 +2990,8 @@ impl<S: Slack> Engine<S> {
     /// not be recorded, so the reply is read again. With `acknowledge` the
     /// thread is told; a click shows on the card itself.
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
-        let recorded = close_from_slack(dir, ask, status, answer, &state.posts[index].owner, link);
+    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
+        let recorded = close_from_slack(dir, ask, status, answer, user, &state.posts[index].owner, link);
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
@@ -2932,9 +3018,9 @@ impl<S: Slack> Engine<S> {
     }
 }
 
-/// Close the item with an answer given in Slack, unless it closed or changed
-/// since it was read.
-fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owner: &str, link: &str) -> Result<Ask, String> {
+/// Close the item with an answer `user` gave in Slack, unless it closed or
+/// changed since it was read.
+fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, owner: &str, link: &str) -> Result<Ask, String> {
     asks::update(dir, &ask.id, |a| {
         if !a.is_open() {
             return Err("closed meanwhile".into());
@@ -2944,14 +3030,15 @@ fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owne
             return Err("the request ended or changed".into());
         }
         a.close(status, Some(answer), "slack");
-        a.source = Some(source(owner, link));
+        a.source = Some(source(user, link));
+        a.answered_by = teammate(ask, owner, user);
         Ok(())
     })
 }
 
 /// Where an answer given in Slack came from, as `Ask::source` holds it.
-fn source(owner: &str, link: &str) -> String {
-    format!("slack:{} {}", owner, link)
+fn source(user: &str, link: &str) -> String {
+    format!("slack:{} {}", user, link)
 }
 
 /// How the error of a later reply not kept on its item starts.
@@ -3028,23 +3115,26 @@ fn late_message(post: &Post, ask: Option<&Ask>) -> String {
     let new: Vec<&LaterReply> = post.late.iter().filter(|l| !l.sent).map(|l| &l.reply).collect();
     let noun = post.kind.noun();
     let head = if new.len() == 1 { "A later reply in Slack".to_string() } else { format!("{} later replies in Slack, in order,", new.len()) };
+    let asked = |user: &str| ask.and_then(|a| a.asked.iter().find(|p| p.id == user));
     let replies: Vec<String> = new
         .iter()
         .map(|r| {
             let words = if r.text.is_empty() { "(a reply without text, such as a file; open the link to see it)" } else { &r.text };
-            format!("Reply: {}\n(From {})", words, source(&post.owner, &r.link))
+            let user = r.user.as_deref().unwrap_or(&post.owner);
+            let who = match r.user.as_deref() {
+                None => "Reply".to_string(),
+                Some(id) => format!("Reply from {} (Slack user {}), whom you asked", asked(id).map_or("a teammate", |p| p.name.as_str()), id),
+            };
+            format!("{}: {}\n(From {})", who, words, source(user, &r.link))
         })
         .collect();
     let approves = if post.kind == AskKind::Approval { " It approves no command: to run one, ask again with `twapp approval run`." } else { "" };
-    format!(
-        "{} on the {}: {}\nRecorded answer: {}\n\n{}\n\nThis is a note from the user on that item, which stays as answered: nothing is reopened, changed or approved.{}",
-        head,
-        noun,
-        title,
-        recorded_answer(ask),
-        replies.join("\n\n"),
-        approves
-    )
+    let note = if new.iter().any(|r| r.user.is_some()) {
+        "This is a note on that item, which stays as answered: nothing is reopened, changed or approved. A reply from someone you asked is theirs, not the user's, and covers only this question."
+    } else {
+        "This is a note from the user on that item, which stays as answered: nothing is reopened, changed or approved."
+    };
+    format!("{} on the {}: {}\nRecorded answer: {}\n\n{}\n\n{}{}", head, noun, title, recorded_answer(ask), replies.join("\n\n"), note, approves)
 }
 
 fn later(at: &str, than: &str) -> bool {
