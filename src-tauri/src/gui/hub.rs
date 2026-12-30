@@ -3885,7 +3885,6 @@ pub fn hub_owed_drop(key: String) -> Result<(), String> {
 /// decides the kind: a quick task, or for an effort, an effort of its own.
 #[tauri::command]
 pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, String> {
-    use crate::cli::asks::FollowupSize;
     let hub = require_hub()?;
     let dir = PathBuf::from(&key);
     let ask = crate::cli::asks::load(&dir)
@@ -3893,11 +3892,11 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
         .find(|a| a.id == id)
         .ok_or_else(|| format!("no item {}", id))?;
     let from = read_session(&dir).map(|d| d.name).unwrap_or_else(|_| key.clone());
-    let name = crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS);
-    // Another follow-up with the same title may have started a session already.
-    let name = crate::cli::unused_session_name(&name)?;
-    let prompt = crate::cli::asks::followup_brief(&ask, &from);
-    let new = crate::cli::NewSession { quick: ask.size == Some(FollowupSize::Quick), ..Default::default() };
+    let start = crate::cli::asks::followup_start(&ask, &from, false, None);
+    // Another follow-up with the same title may have started a session
+    // already; a quick task claims a directory of its own.
+    let name = if start.quick { start.name.clone() } else { crate::cli::unused_session_name(&start.name)? };
+    let new = crate::cli::NewSession { quick: start.quick, ..Default::default() };
     let provider = crate::cli::config::GlobalConfig::load().map(|c| c.agent_provider).unwrap_or(AgentProvider::Claude);
     let created = tauri::async_runtime::spawn_blocking(move || {
         crate::cli::create_session_core(None, Some(name), None, None, provider, false, None, None, false, new)
@@ -3906,10 +3905,10 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
     .map_err(|e| e.to_string())??;
     let mut args = created.app_args;
     args.push("--prefill".into());
-    args.push(prompt);
+    args.push(start.brief);
     let new_key = hub.open_argv(&args, true)?;
-    if ask.size == Some(FollowupSize::Effort) {
-        hub.join_effort(&new_key, Some(&crate::cli::asks::effort_name(&ask.title)), true);
+    if let Some(effort) = &start.effort {
+        hub.join_effort(&new_key, Some(effort), start.separate);
     }
     let new_name = read_session(Path::new(&new_key)).map(|d| d.name).unwrap_or_default();
     crate::cli::asks::update(&dir, &id, |a| {

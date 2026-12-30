@@ -81,9 +81,9 @@ impl FollowupSize {
 }
 
 /// What the agent of a session started for a follow-up starts on: where it
-/// came from, the follow-up and its context, and for an effort, that it may
-/// start sessions of its own.
-pub fn followup_brief(ask: &Ask, from: &str) -> String {
+/// came from, the follow-up and its context, and for an effort-sized one
+/// (`effort`, the effort it starts) that it may start sessions of its own.
+fn followup_brief(ask: &Ask, from: &str, effort: Option<&str>) -> String {
     let mut brief = format!("A follow-up from the session \"{}\": {}", from, ask.title);
     if let Some(context) = &ask.context {
         brief.push_str(&format!("\n\n{}", context));
@@ -91,27 +91,48 @@ pub fn followup_brief(ask: &Ask, from: &str) -> String {
     if let Some(reference) = &ask.reference {
         brief.push_str(&format!("\n\nReference: {}", reference));
     }
-    if ask.size == Some(FollowupSize::Effort) {
+    if let Some(effort) = effort {
         brief.push_str(&format!(
             "\n\nIt was recorded as an effort, larger work than one session, and starts as the effort \"{}\". Plan it, and start a session for each part that stands on its own with `twapp work --name \"<name>\" --brief \"<brief>\" --background` (`--quick` for a small, self-contained part): it is listed under this session, in the same effort.",
-            effort_name(&ask.title)
+            effort
         ));
     }
     brief
 }
 
-/// The effort an effort-sized follow-up starts: its title, cut at a word to
-/// the 40 characters an effort name takes.
+/// The effort an effort-sized follow-up starts: its title, as an effort
+/// name is kept (`Hub::join_effort`), so the brief names the effort the
+/// session really gets.
 pub fn effort_name(title: &str) -> String {
-    const MOST: usize = 40;
-    let title = title.trim();
-    if title.chars().count() <= MOST {
-        return title.to_string();
-    }
-    let cut: String = title.chars().take(MOST).collect();
-    match cut.rfind(' ') {
-        Some(i) if i > 0 => cut[..i].trim_end().to_string(),
-        _ => cut,
+    crate::summary::clean_text(title, crate::summary::efforts::EFFORT_MAX_CHARS)
+}
+
+/// How a follow-up starts, by its size, in the window and with `twapp work
+/// --followup`: its session's name, whether it is a quick task, its brief,
+/// whether it is listed apart from the session that recorded it, and the
+/// effort it names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowupStart {
+    pub name: String,
+    pub quick: bool,
+    pub brief: String,
+    pub separate: bool,
+    pub effort: Option<String>,
+}
+
+/// `separate` and `effort` are what the starter asked for (`--separate`,
+/// `--effort`); an effort-sized follow-up is always separate and names the
+/// effort after its title unless given one.
+pub fn followup_start(ask: &Ask, from: &str, separate: bool, effort: Option<String>) -> FollowupStart {
+    let size = ask.size.unwrap_or(FollowupSize::Regular);
+    let effort_sized = size == FollowupSize::Effort;
+    let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).or_else(|| effort_sized.then(|| effort_name(&ask.title)));
+    FollowupStart {
+        name: crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS),
+        quick: size == FollowupSize::Quick,
+        brief: followup_brief(ask, from, effort.as_deref().filter(|_| effort_sized)),
+        separate: separate || effort_sized,
+        effort,
     }
 }
 
@@ -1558,23 +1579,37 @@ mod tests {
     }
 
     #[test]
-    fn an_effort_is_named_after_the_followup_within_forty_characters() {
+    fn an_effort_is_named_after_the_followup_as_the_window_keeps_it() {
         assert_eq!(effort_name("Partner sandbox cutover"), "Partner sandbox cutover");
         let name = effort_name("Move every partner sandbox to the new identity provider");
-        assert_eq!(name, "Move every partner sandbox to the new");
-        assert!(name.chars().count() <= 40);
+        assert!(name.chars().count() <= crate::summary::efforts::EFFORT_MAX_CHARS, "{}", name);
+        assert_eq!(effort_name("Retire sync \u{2014} phase  2"), "Retire sync - phase 2");
+        assert_eq!(effort_name(&name), name, "the window keeps the name as it is");
     }
 
     #[test]
-    fn only_an_effort_brief_tells_the_agent_it_may_start_sessions() {
+    fn a_followup_starts_as_its_size_says() {
         let (ask, _) = add(&dir(), AskKind::Followup, "Retire the old sync", Fields { context: Some("Remove the job.".into()), reference: Some("PR 12".into()), ..Default::default() }).unwrap();
-        let regular = followup_brief(&ask, "Sync work");
-        assert_eq!(regular, "A follow-up from the session \"Sync work\": Retire the old sync\n\nRemove the job.\n\nReference: PR 12");
-        let effort = followup_brief(&Ask { size: Some(FollowupSize::Effort), ..ask.clone() }, "Sync work");
-        assert!(effort.starts_with(&regular));
-        assert!(effort.contains("the effort \"Retire the old sync\""), "{}", effort);
-        assert!(effort.contains("twapp work --name"), "{}", effort);
-        assert_eq!(followup_brief(&Ask { size: Some(FollowupSize::Quick), ..ask }, "Sync work"), regular);
+        let sized = |size| Ask { size, ..ask.clone() };
+        let regular = followup_start(&sized(Some(FollowupSize::Regular)), "Sync work", false, None);
+        assert_eq!(regular.brief, "A follow-up from the session \"Sync work\": Retire the old sync\n\nRemove the job.\n\nReference: PR 12");
+        assert!(!regular.quick && !regular.separate && regular.effort.is_none());
+        assert_eq!(followup_start(&sized(None), "Sync work", false, None), regular, "no size is a regular session");
+        let quick = followup_start(&sized(Some(FollowupSize::Quick)), "Sync work", false, None);
+        assert!(quick.quick && !quick.separate && quick.effort.is_none());
+        assert_eq!(quick.brief, regular.brief);
+        let effort = followup_start(&sized(Some(FollowupSize::Effort)), "Sync work", false, None);
+        assert!(!effort.quick && effort.separate);
+        assert_eq!(effort.effort.as_deref(), Some("Retire the old sync"));
+        assert!(effort.brief.starts_with(&regular.brief));
+        assert!(effort.brief.contains("the effort \"Retire the old sync\""), "{}", effort.brief);
+        assert!(effort.brief.contains("twapp work --name"), "{}", effort.brief);
+        let named = followup_start(&sized(Some(FollowupSize::Effort)), "Sync work", false, Some("Sync retirement".into()));
+        assert_eq!(named.effort.as_deref(), Some("Sync retirement"));
+        assert!(named.brief.contains("the effort \"Sync retirement\""), "the brief names the effort given: {}", named.brief);
+        let joined = followup_start(&sized(Some(FollowupSize::Quick)), "Sync work", false, Some("Sync retirement".into()));
+        assert_eq!(joined.effort.as_deref(), Some("Sync retirement"));
+        assert_eq!(joined.brief, regular.brief, "only an effort-sized brief says it may start sessions");
     }
 
     #[test]

@@ -1521,29 +1521,6 @@ pub fn unused_session_name(name: &str) -> Result<String, String> {
     Ok(first_unused_name(name, |n| name_in_use(&named_session_dir(&root, &name_slug(n))).is_some()))
 }
 
-/// What `twapp work --followup` starts for one of the session's follow-ups,
-/// by its size: the name, whether it is a quick task, the brief, whether it
-/// is listed on its own, and the effort it names.
-struct FollowupStart {
-    name: String,
-    quick: bool,
-    brief: String,
-    separate: bool,
-    effort: Option<String>,
-}
-
-fn followup_start(ask: &asks::Ask, from: &str, separate: bool, effort: Option<String>) -> FollowupStart {
-    let size = ask.size.unwrap_or(asks::FollowupSize::Regular);
-    let effort_sized = size == asks::FollowupSize::Effort;
-    FollowupStart {
-        name: crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS),
-        quick: size == asks::FollowupSize::Quick,
-        brief: asks::followup_brief(ask, from),
-        separate: separate || effort_sized,
-        effort: effort.or_else(|| effort_sized.then(|| asks::effort_name(&ask.title))),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn cmd_work_followup(
     id: &str,
@@ -1572,7 +1549,7 @@ fn cmd_work_followup(
         }
     };
     let from = session::read_session(&dir).map(|d| d.name).unwrap_or_else(|_| dir.to_string_lossy().to_string());
-    let start = followup_start(&ask, &from, separate, effort);
+    let start = asks::followup_start(&ask, &from, separate, effort);
     let name = if start.quick {
         start.name
     } else {
@@ -3638,29 +3615,6 @@ mod brief_tests {
         let used = ["Fix it", "Fix it 2"];
         assert_eq!(first_unused_name("Fix it", |n| used.contains(&n)), "Fix it 3");
         assert_eq!(first_unused_name("Other", |n| used.contains(&n)), "Other");
-    }
-
-    #[test]
-    fn a_followup_starts_as_its_size_says() {
-        let d = std::env::temp_dir().join(format!("twapp-followup-start-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        let start = |size| {
-            let fields = asks::Fields { context: Some("Do it.".into()), size, ..Default::default() };
-            let (ask, _) = asks::add(&d, asks::AskKind::Followup, "Retire the old sync", fields).unwrap();
-            followup_start(&ask, "Sync work", false, None)
-        };
-        let quick = start(Some(asks::FollowupSize::Quick));
-        assert!(quick.quick && !quick.separate && quick.effort.is_none());
-        let regular = start(Some(asks::FollowupSize::Regular));
-        assert!(!regular.quick && !regular.separate && regular.effort.is_none());
-        let effort = start(Some(asks::FollowupSize::Effort));
-        assert!(!effort.quick && effort.separate);
-        assert_eq!(effort.effort.as_deref(), Some("Retire the old sync"));
-        assert!(effort.brief.contains("twapp work --name"));
-        assert_eq!(effort.name, "Retire the old sync");
-        let unsized_ask = asks::Ask { size: None, ..asks::load(&d).remove(0) };
-        let unsized_start = followup_start(&unsized_ask, "Sync work", false, None);
-        assert!(!unsized_start.quick && !unsized_start.separate, "a follow-up without a size starts as a regular session");
     }
 
     #[test]
