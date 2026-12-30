@@ -856,7 +856,11 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 existing.asked = fields.asked;
             }
             if let Some(on) = fields.on_github {
-                existing.context = Some(with_github_line(existing.context.take(), &on));
+                let mut context = existing.context.take();
+                if let (Some(c), Some(old)) = (context.as_mut(), existing.on_github.as_ref()) {
+                    *c = c.replace(&old.card_line(), "").trim().to_string();
+                }
+                existing.context = Some(with_github_line(context, &on));
                 existing.on_github = Some(on);
             }
             if fields.clear_attachments {
@@ -1566,6 +1570,22 @@ mod tests {
     fn route_with_people() -> super::super::config::SlackRoute {
         let yaml = "slack_asks:\n  routes:\n    - name: team\n      profile: p\n      channel: C1\n      owner: U0OWNER001\n      people:\n        Dana: U0DANA0001\n        Sam: U0SAM00001\n        Me: U0OWNER001\n        Lee: lee@example.com\n";
         super::super::config::parse_slack_routes(&serde_yaml::from_str(yaml).unwrap()).remove(0)
+    }
+
+    #[test]
+    fn asking_again_on_a_moved_head_keeps_one_approval_line() {
+        let d = dir();
+        let pin = |sha: &str| Some(super::super::on_github::OnGithub::Review { owner: "o".into(), repo: "r".into(), number: 1, sha: sha.into() });
+        let asked = vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        let first = Fields { context: Some("Please review.".into()), asked: asked.clone(), on_github: pin("aaaaaaaaaaaaaaaa"), ..Default::default() };
+        add(&d, AskKind::Decision, "Approve it?", first).unwrap();
+        let (again, new) = add(&d, AskKind::Decision, "Approve it?", Fields { on_github: pin("bbbbbbbbbbbbbbbb"), ..Default::default() }).unwrap();
+        assert!(!new);
+        assert_eq!(
+            again.context.as_deref(),
+            Some("Please review.\n\nApprove on GitHub under your own login: https://github.com/o/r/pull/1/files (the review counts at commit bbbbbbbbbbbb)."),
+            "the line for the old commit goes"
+        );
     }
 
     #[test]

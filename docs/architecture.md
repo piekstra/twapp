@@ -953,7 +953,9 @@ in `config.yaml` sets at least one route.
   the first answer by a person the post asks under the `github:` login their
   `people:` entry gives: an approval only at the pinned commit (each person's
   latest non-comment review), a change request at any commit, or an approval
-  or rejection of the run covering the pinned environments. It records that
+  or rejection of the run covering the pinned environments, leaving out as
+  many of each answer as the run listed when pinned (`prior`), since GitHub
+  keeps one list across a run's attempts. It records that
   answer with `closed_by: github`, `source: github:<login> <link>` and
   `answered_by`, so `Ask::message` names it as that person's act on GitHub
   and as no go-ahead from the user. A failed GitHub read is logged and leaves

@@ -21,8 +21,17 @@ pub enum OnGithub {
     /// commit asks for a new decision.
     Review { owner: String, repo: String, number: u64, sha: String },
     /// Approval of the run's deployments to every one of `environments`,
-    /// those waiting when asked.
-    Deployment { owner: String, repo: String, run: u64, environments: Vec<String> },
+    /// those waiting when asked. `prior` holds the answers the run already
+    /// listed then (`prior_of`): GitHub keeps one list for every attempt of
+    /// a run, so those belong to an earlier attempt and count for nothing.
+    Deployment {
+        owner: String,
+        repo: String,
+        run: u64,
+        environments: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior: Vec<String>,
+    },
 }
 
 impl OnGithub {
@@ -66,6 +75,21 @@ pub fn parse_target(url: &str) -> Result<Target, String> {
         [owner, repo, "actions", "runs", id] if ok(owner) && ok(repo) => Ok(Target::Run { owner: owner.to_string(), repo: repo.to_string(), run: id.parse().map_err(|_| bad())? }),
         _ => Err(bad()),
     }
+}
+
+/// One run approval as `prior` keeps it: who, what, and for which
+/// environments.
+fn approval_key(approval: &Value) -> String {
+    let login = approval.pointer("/user/login").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let state = approval.get("state").and_then(Value::as_str).unwrap_or("");
+    let mut envs: Vec<&str> = approval.get("environments").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.get("name").and_then(Value::as_str)).collect();
+    envs.sort_unstable();
+    format!("{login} {state} {}", envs.join(","))
+}
+
+/// The answers a run lists now, for `OnGithub::Deployment::prior`.
+pub fn prior_of(listed: &Value) -> Vec<String> {
+    listed.as_array().into_iter().flatten().map(approval_key).collect()
 }
 
 /// How a person it asks answered on GitHub.
@@ -112,25 +136,43 @@ pub fn verdict(on: &OnGithub, listed: &Value, logins: &[String]) -> Option<Verdi
                 }
             })
         }
-        OnGithub::Deployment { environments, .. } => items.iter().find_map(|approval| {
-            let login = approval.pointer("/user/login").and_then(Value::as_str)?;
-            if !asked(login) {
-                return None;
-            }
-            let covered: Vec<&str> = approval.get("environments")?.as_array()?.iter().filter_map(|e| e.get("name").and_then(Value::as_str)).collect();
-            let comment = approval.get("comment").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            let link = on.url();
-            match approval.get("state").and_then(Value::as_str)? {
-                "approved" if environments.iter().all(|e| covered.contains(&e.as_str())) => {
-                    Some(Verdict { login: login.into(), approved: true, answer: format!("Approved the deployment to {} on GitHub", environments.join(", ")), link })
+        OnGithub::Deployment { environments, prior, .. } => {
+            // As many answers of each kind as were listed when asked are
+            // the earlier attempts', wherever GitHub lists them.
+            let mut earlier = prior.clone();
+            let new: Vec<&Value> = items
+                .iter()
+                .filter(|a| {
+                    let key = approval_key(a);
+                    match earlier.iter().position(|k| *k == key) {
+                        Some(i) => {
+                            earlier.swap_remove(i);
+                            false
+                        }
+                        None => true,
+                    }
+                })
+                .collect();
+            new.into_iter().find_map(|approval| {
+                let login = approval.pointer("/user/login").and_then(Value::as_str)?;
+                if !asked(login) {
+                    return None;
                 }
-                "rejected" if environments.iter().any(|e| covered.contains(&e.as_str())) => {
-                    let answer = if comment.is_empty() { "Rejected the deployment on GitHub".to_string() } else { format!("Rejected the deployment on GitHub: {comment}") };
-                    Some(Verdict { login: login.into(), approved: false, answer, link })
+                let covered: Vec<&str> = approval.get("environments")?.as_array()?.iter().filter_map(|e| e.get("name").and_then(Value::as_str)).collect();
+                let comment = approval.get("comment").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let link = on.url();
+                match approval.get("state").and_then(Value::as_str)? {
+                    "approved" if environments.iter().all(|e| covered.contains(&e.as_str())) => {
+                        Some(Verdict { login: login.into(), approved: true, answer: format!("Approved the deployment to {} on GitHub", environments.join(", ")), link })
+                    }
+                    "rejected" if environments.iter().any(|e| covered.contains(&e.as_str())) => {
+                        let answer = if comment.is_empty() { "Rejected the deployment on GitHub".to_string() } else { format!("Rejected the deployment on GitHub: {comment}") };
+                        Some(Verdict { login: login.into(), approved: false, answer, link })
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        }),
+            })
+        }
     }
 }
 
@@ -190,7 +232,12 @@ impl Reader for Gh {
                 if environments.is_empty() {
                     return Err(format!("run {run} of {owner}/{repo} waits on no environment's approval"));
                 }
-                Ok(OnGithub::Deployment { owner: owner.clone(), repo: repo.clone(), run: *run, environments })
+                let mut on = OnGithub::Deployment { owner: owner.clone(), repo: repo.clone(), run: *run, environments, prior: vec![] };
+                let listed = self.listed(&on)?;
+                if let OnGithub::Deployment { prior, .. } = &mut on {
+                    *prior = prior_of(&listed);
+                }
+                Ok(on)
             }
         }
     }
@@ -262,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_deployment_approval_covers_every_environment_asked() {
-        let on = |envs: &[&str]| OnGithub::Deployment { owner: "owner".into(), repo: "app".into(), run: 49898843460, environments: logins(envs) };
+        let on = |envs: &[&str]| OnGithub::Deployment { owner: "owner".into(), repo: "app".into(), run: 49898843460, environments: logins(envs), prior: vec![] };
         let approvals = fixture("run-approvals.json");
         let v = verdict(&on(&["production"]), &approvals, &logins(&["dana-gh"])).unwrap();
         assert!(v.approved);
@@ -285,6 +332,19 @@ mod tests {
         assert_eq!(without_login(&route, &[a("U0DANA0001", "Dana"), a("U0KIM00001", "Kim")]), Ok(vec!["Kim".to_string()]));
         assert!(without_login(&route, &[a("U0KIM00001", "Kim")]).unwrap_err().contains("GitHub login"));
         assert!(without_login(&route, &[]).unwrap_err().contains("needs --ask"));
+    }
+
+    #[test]
+    fn an_answer_listed_when_pinned_is_an_earlier_attempts() {
+        let approvals = fixture("run-approvals.json");
+        let pinned = OnGithub::Deployment { owner: "owner".into(), repo: "app".into(), run: 49898843460, environments: logins(&["production"]), prior: prior_of(&approvals) };
+        assert_eq!(verdict(&pinned, &approvals, &logins(&["dana-gh"])), None, "dana approved an earlier attempt of the run");
+        let mut again = approvals.as_array().unwrap().clone();
+        again.push(serde_json::json!({"comment": "", "environments": [{"id": 996140977, "name": "production"}], "state": "approved", "user": {"login": "dana-gh", "type": "User"}}));
+        let v = verdict(&pinned, &serde_json::Value::Array(again.clone()), &logins(&["dana-gh"])).unwrap();
+        assert!(v.approved, "a further approval by dana is new, wherever GitHub lists it");
+        again.reverse();
+        assert!(verdict(&pinned, &serde_json::Value::Array(again), &logins(&["dana-gh"])).is_some_and(|v| v.approved));
     }
 
     #[test]
@@ -313,7 +373,7 @@ mod live {
             }
             Err(e) => println!("pin: {e}"),
         }
-        let run = OnGithub::Deployment { owner: "cli".into(), repo: "cli".into(), run: 49898843460, environments: vec!["production".into()] };
+        let run = OnGithub::Deployment { owner: "cli".into(), repo: "cli".into(), run: 49898843460, environments: vec!["production".into()], prior: vec![] };
         let listed = Gh.listed(&run).unwrap();
         let reviewer = listed.as_array().unwrap().iter().filter_map(|a| a.pointer("/user/login").and_then(Value::as_str)).find(|l| !l.ends_with("[bot]")).unwrap().to_string();
         println!("deployment verdict for its human approver: {:?}", verdict(&run, &listed, &[reviewer]));
