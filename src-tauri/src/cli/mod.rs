@@ -1184,7 +1184,7 @@ pub fn create_session_core(
             .replace(|c: char| c.is_whitespace() || c == '_', "-");
         work_dir = session_dir(&dir_name)?;
         dir_already_existed = !new.quick && work_dir.exists();
-        if let Some(taken) = name_in_use(&work_dir).filter(|_| !new.quick) {
+        if let Some(taken) = name_in_use(&work_dir) {
             return Err(taken);
         }
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
