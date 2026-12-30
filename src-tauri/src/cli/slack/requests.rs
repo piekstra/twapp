@@ -600,6 +600,8 @@ impl<C: Channel> Requests<C> {
             request.stage = Stage::Dropped;
             request.owed.clear();
             request.unmarked.clear();
+            request.confirm = None;
+            request.failures = 0;
             request.retry_at = None;
             return;
         }
@@ -616,7 +618,7 @@ impl<C: Channel> Requests<C> {
                 self.route(route, requests, to, request, desk, now, save)
             }
             Stage::New => Ok(()),
-            Stage::Dropped => self.post_confirm(to, request),
+            Stage::Dropped => self.confirm_left(to, request),
             Stage::Starting => {
                 // The window stopped while it started a session for this,
                 // which may or may not have opened: ask rather than start a
@@ -634,11 +636,20 @@ impl<C: Channel> Requests<C> {
                 Ok(())
             }
             Stage::Placed => {
-                // Each part runs whatever the others did: a thread that cannot
-                // be read never keeps the session from what it is owed.
+                // A thread that cannot be read never keeps the session from
+                // what it is owed; after a call that hung, the session still
+                // gets it, but no other Slack call is made this pass.
                 let confirmed = if request.unfollowed { Ok(()) } else { self.post_confirm(to, request) };
+                if let Err(e @ CallError::Hung(_)) = confirmed {
+                    self.deliver(route, to, request, desk, save, false)?;
+                    return Err(e);
+                }
                 let read = if request.followed(now) && due(request, READ_FOLLOWED, now) { self.read_later(route, to, request, now) } else { Ok(()) };
-                let delivered = self.deliver(route, to, request, desk, save);
+                if let Err(e @ CallError::Hung(_)) = read {
+                    self.deliver(route, to, request, desk, save, false)?;
+                    return Err(e);
+                }
+                let delivered = self.deliver(route, to, request, desk, save, true);
                 confirmed.and(read).and(delivered)
             }
         }
@@ -717,7 +728,8 @@ impl<C: Channel> Requests<C> {
         save(request);
         self.log(&format!("requests in {}: the request at {} goes to {}", route.name, request.ts, key));
         let confirmed = self.post_confirm(to, request);
-        let delivered = self.deliver(route, to, request, desk, save);
+        let slack = !matches!(confirmed, Err(CallError::Hung(_)));
+        let delivered = self.deliver(route, to, request, desk, save, slack);
         confirmed.and(delivered)
     }
 
@@ -758,6 +770,16 @@ impl<C: Channel> Requests<C> {
             Err(e) if already_reacted(&e) => Ok(()),
             other => other,
         }
+    }
+
+    /// Tell the thread the owner's request was left, once, and take :eyes:
+    /// off it.
+    fn confirm_left(&self, to: &Target, request: &mut Request) -> Result<(), CallError> {
+        if request.confirm.is_some() {
+            self.post_confirm(to, request)?;
+            let _ = self.slack.unreact(to, &request.ts, SEEN);
+        }
+        Ok(())
     }
 
     /// Tell the thread where the request went, once.
@@ -817,9 +839,7 @@ impl<C: Channel> Requests<C> {
                     request.confirm = Some("Left it; no session gets this.".to_string());
                     save(request);
                     self.log(&format!("requests in {}: the owner left the request at {}", route.name, request.ts));
-                    self.post_confirm(to, request)?;
-                    let _ = self.slack.unreact(to, &request.ts, SEEN);
-                    return Ok(());
+                    return self.confirm_left(to, request);
                 }
                 None => {
                     self.slack.reply(to, &request.ts, &format!("I can't tell which that is: reply with a number from 1 to {}, `new`, `skip`, or a session's name.", request.offered.len() + 1))?;
@@ -856,8 +876,10 @@ impl<C: Channel> Requests<C> {
     }
 
     /// Send what the session is owed once it can take it, waking it first
-    /// when its agent does not run, then mark what it has.
-    fn deliver(&self, route: &SlackRoute, to: &Target, request: &mut Request, desk: &dyn Desk, save: Save) -> Result<(), CallError> {
+    /// when its agent does not run, then mark what it has. Without `slack`,
+    /// after a call that hung, only what needs no Slack call is done.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver(&self, route: &SlackRoute, to: &Target, request: &mut Request, desk: &dyn Desk, save: Save, slack: bool) -> Result<(), CallError> {
         let Some(key) = request.session.clone() else {
             return Ok(());
         };
@@ -868,6 +890,7 @@ impl<C: Channel> Requests<C> {
                     save(request);
                     match desk.wake(&key) {
                         Ok(()) => self.log(&format!("requests in {}: woke {} for the request at {}", route.name, key, request.ts)),
+                        Err(e) if !slack => self.log(&format!("requests in {}: waking {} failed: {}", route.name, key, e)),
                         Err(e) => {
                             self.log(&format!("requests in {}: waking {} failed: {}", route.name, key, e));
                             let name = request.session_name.clone().unwrap_or_else(|| key.clone());
@@ -891,7 +914,10 @@ impl<C: Channel> Requests<C> {
                 }
             }
         }
-        self.mark_pending(to, request)
+        if slack {
+            self.mark_pending(to, request)?;
+        }
+        Ok(())
     }
 }
 

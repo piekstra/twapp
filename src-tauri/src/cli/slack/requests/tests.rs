@@ -17,6 +17,10 @@ struct FakeChannel {
     fail_reply: RefCell<BTreeMap<String, String>>,
     /// The next reaction fails with this error.
     fail_react: RefCell<Option<CallError>>,
+    /// Every reply hangs, as a call waiting on a keychain prompt does.
+    hang_reply: Cell<bool>,
+    /// Slack calls made, of any kind.
+    calls: Cell<u32>,
 }
 
 impl Channel for &FakeChannel {
@@ -34,6 +38,10 @@ impl Channel for &FakeChannel {
         Ok(self.threads.borrow().get(ts).cloned().unwrap_or_default().into_iter().filter(|r| since.is_none_or(|s| newer(&r.ts, s))).collect())
     }
     fn reply(&self, _: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+        self.calls.set(self.calls.get() + 1);
+        if self.hang_reply.get() {
+            return Err(CallError::Hung("slck messages send gave no answer in 30 s".into()));
+        }
         if let Some(e) = self.fail_reply.borrow().get(ts) {
             return Err(CallError::Failed(e.clone()));
         }
@@ -41,6 +49,7 @@ impl Channel for &FakeChannel {
         Ok(())
     }
     fn react(&self, _: &Target, ts: &str, name: &str) -> Result<(), CallError> {
+        self.calls.set(self.calls.get() + 1);
         // A message that is gone refuses reactions as well as replies.
         if let Some(e) = self.fail_reply.borrow().get(ts).filter(|e| e.contains("not_found")) {
             return Err(CallError::Failed(e.clone()));
@@ -742,4 +751,45 @@ fn the_status_says_why_a_requests_value_reads_no_channel() {
     let wrong = SlackRoute { requests: None, invalid_requests: Some("work-requests".into()), ..route() };
     let shown = describe(&[wrong], &State::default(), noon());
     assert_eq!(shown, "crane: requests: work-requests is not a channel id (one that starts with C or G), so no channel is read\n");
+}
+
+#[test]
+fn a_skip_whose_thread_is_gone_is_given_up_once() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2", "KDP publishing CLI"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "the cover");
+    desk.answers(Routing::Ask { keys: vec!["/work/Story 2".into()], name: "Cover".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    slack.answer(&ts(10), &ts(30), OWNER, "skip");
+    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages send exited with 1: thread_not_found".into());
+    engine.tick(&desk, after(40));
+    let request = world.state().channels["crane"].requests[0].clone();
+    assert_eq!((request.stage, request.confirm), (Stage::Dropped, None));
+    let calls = slack.calls.get();
+    engine.tick(&desk, after(60));
+    engine.tick(&desk, after(3600));
+    assert_eq!(slack.calls.get(), calls, "no Slack call for it after giving up");
+}
+
+#[test]
+fn after_a_call_hangs_the_session_still_gets_its_message_and_slack_is_left_alone() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "one");
+    slack.hang_reply.set(true);
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    let before = slack.calls.get();
+    engine.tick(&desk, after(20));
+    assert_eq!(desk.sent.borrow().len(), 1, "sent although the thread could not be told");
+    // The :eyes: reaction, then the reply that hung; no ✅ after it.
+    assert_eq!(slack.calls.get() - before, 2);
+    let state = world.state();
+    assert!(state.channels["crane"].retry_at.is_some(), "the channel waits");
+    assert_eq!(state.channels["crane"].requests[0].unmarked, vec![ts(10)], "the ✅ waits too");
 }
