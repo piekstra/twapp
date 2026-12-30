@@ -1454,6 +1454,7 @@ fn cmd_work(
         eprintln!("Error: {}", e);
         return 1;
     }
+    // A relay reads this line to find the session it started (skills/twapp/SKILL.md, Relays).
     println!("Directory: {}", result.directory);
 
     // The session is open by now, so an effort that cannot be set is only said.
