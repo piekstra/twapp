@@ -535,7 +535,13 @@ of the same kind and title again updates it, so an agent that restates its
 list does not duplicate it. `hub::SESSION_CONTEXT` and the twapp skill tell
 agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
-started for it; the detail goes in `--context`.
+started for it; the detail goes in `--context`. A follow-up carries the size
+its agent judged (`--size`, `FollowupSize`): `quick` starts as a quick task,
+`effort` as an effort of its own (named by `effort_name`, listed apart from
+its session) whose brief tells its agent it may start sessions, and `regular`
+or none as a plain session. The window's Start button and `twapp work
+--followup <id>` both start it that way from the same brief
+(`asks::followup_brief`), so whoever starts it does not judge its size again.
 
 `--attach <file>` (decisions and actions, and `approval run`, repeatable;
 an approval's are staged under the id `add_approval` gives it) records files the user

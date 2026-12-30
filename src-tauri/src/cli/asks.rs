@@ -54,6 +54,67 @@ impl AskKind {
     }
 }
 
+/// How large a follow-up is, so whoever starts it does not judge it again:
+/// a quick task, a regular session, or an effort that may start sessions of
+/// its own. The agent that records it knows the work best.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowupSize {
+    /// Small and self-contained: starts as a quick task, which archives
+    /// itself once its agent runs `twapp done`.
+    Quick,
+    /// A normal session.
+    Regular,
+    /// Larger work: starts as its own effort, and its agent is told it may
+    /// start sessions for parts of it.
+    Effort,
+}
+
+impl FollowupSize {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Regular => "regular",
+            Self::Effort => "effort",
+        }
+    }
+}
+
+/// What the agent of a session started for a follow-up starts on: where it
+/// came from, the follow-up and its context, and for an effort, that it may
+/// start sessions of its own.
+pub fn followup_brief(ask: &Ask, from: &str) -> String {
+    let mut brief = format!("A follow-up from the session \"{}\": {}", from, ask.title);
+    if let Some(context) = &ask.context {
+        brief.push_str(&format!("\n\n{}", context));
+    }
+    if let Some(reference) = &ask.reference {
+        brief.push_str(&format!("\n\nReference: {}", reference));
+    }
+    if ask.size == Some(FollowupSize::Effort) {
+        brief.push_str(&format!(
+            "\n\nIt was recorded as an effort, larger work than one session, and starts as the effort \"{}\". Plan it, and start a session for each part that stands on its own with `twapp work --name \"<name>\" --brief \"<brief>\" --background` (`--quick` for a small, self-contained part): it is listed under this session, in the same effort.",
+            effort_name(&ask.title)
+        ));
+    }
+    brief
+}
+
+/// The effort an effort-sized follow-up starts: its title, cut at a word to
+/// the 40 characters an effort name takes.
+pub fn effort_name(title: &str) -> String {
+    const MOST: usize = 40;
+    let title = title.trim();
+    if title.chars().count() <= MOST {
+        return title.to_string();
+    }
+    let cut: String = title.chars().take(MOST).collect();
+    match cut.rfind(' ') {
+        Some(i) if i > 0 => cut[..i].trim_end().to_string(),
+        _ => cut,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AskStatus {
@@ -157,6 +218,10 @@ pub struct Ask {
     /// change request or rejection there as the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_github: Option<super::on_github::OnGithub>,
+    /// For a follow-up: how large its agent judged it (`--size`). None is
+    /// a regular session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<FollowupSize>,
 }
 
 /// A teammate a decision asks: their Slack user id, and the name the route
@@ -509,6 +574,8 @@ pub struct Fields {
     /// For a decision: what the people it asks approve on GitHub. None keep
     /// what the item had.
     pub on_github: Option<super::on_github::OnGithub>,
+    /// For a follow-up: its size. None keep what the item had.
+    pub size: Option<FollowupSize>,
 }
 
 /// The context with the line saying where to approve on GitHub, once.
@@ -855,6 +922,9 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.asked.is_empty() {
                 existing.asked = fields.asked;
             }
+            if fields.size.is_some() {
+                existing.size = fields.size;
+            }
             if let Some(on) = fields.on_github {
                 let mut context = existing.context.take();
                 if let (Some(c), Some(old)) = (context.as_mut(), existing.on_github.as_ref()) {
@@ -923,6 +993,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 asked: fields.asked,
                 answered_by: None,
                 on_github: fields.on_github,
+                size: fields.size,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -1102,6 +1173,13 @@ pub enum AskCommands {
         /// rejection there as the answer.
         #[arg(long = "on-github", value_name = "URL")]
         on_github: Option<String>,
+        /// How large the work is (follow-ups): quick (small and
+        /// self-contained, starts as a quick task), regular (a normal
+        /// session) or effort (larger work, starts as its own effort whose
+        /// agent may start sessions of its own). Whoever starts it, in the
+        /// window or with `twapp work --followup <id>`, starts it this way.
+        #[arg(long, value_enum)]
+        size: Option<FollowupSize>,
         /// Print the id, then wait as `wait <id>` does (decisions and
         /// actions). Run it in the background: it exits with the answer or
         /// outcome once the user gives it, in the window or in Slack.
@@ -1205,6 +1283,9 @@ pub(super) fn print_ask(a: &Ask) {
         AskStatus::Dropped => "dropped",
     };
     println!("{}  [{}] {}", a.id, state, a.title);
+    if let Some(size) = a.size {
+        println!("          size: {}", size.label());
+    }
     if !a.options.is_empty() {
         println!("          options: {}", a.options.join(" | "));
     }
@@ -1240,7 +1321,10 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, on_github, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
+            if kind != AskKind::Followup && size.is_some() {
+                return Err("--size is for follow-ups".into());
+            }
             if on_github.is_some() && (kind != AskKind::Decision || ask_people.is_empty()) {
                 return Err("--on-github is for decisions asked of teammates with --ask".into());
             }
@@ -1300,7 +1384,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                 }
                 _ => None,
             };
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1454,6 +1538,43 @@ mod tests {
         let d = std::env::temp_dir().join(format!("twapp-asks-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_followup_keeps_its_size_until_given_another() {
+        let d = dir();
+        let sized = |size| Fields { size: Some(size), ..Default::default() };
+        let (first, _) = add(&d, AskKind::Followup, "Fix the redirect URI claim", sized(FollowupSize::Quick)).unwrap();
+        assert_eq!(first.size, Some(FollowupSize::Quick));
+        let (again, new) = add(&d, AskKind::Followup, "Fix the redirect URI claim", Fields { context: Some("more".into()), ..Default::default() }).unwrap();
+        assert!(!new);
+        assert_eq!(again.size, Some(FollowupSize::Quick), "adding it again without --size keeps the size");
+        let (resized, _) = add(&d, AskKind::Followup, "Fix the redirect URI claim", sized(FollowupSize::Effort)).unwrap();
+        assert_eq!(resized.size, Some(FollowupSize::Effort));
+        let stored = load(&d).into_iter().find(|a| a.id == first.id).unwrap();
+        assert_eq!(stored.size, Some(FollowupSize::Effort));
+        let raw = std::fs::read_to_string(path_in(&d)).unwrap();
+        assert!(raw.contains("\"size\": \"effort\""), "{}", raw);
+    }
+
+    #[test]
+    fn an_effort_is_named_after_the_followup_within_forty_characters() {
+        assert_eq!(effort_name("Partner sandbox cutover"), "Partner sandbox cutover");
+        let name = effort_name("Move every partner sandbox to the new identity provider");
+        assert_eq!(name, "Move every partner sandbox to the new");
+        assert!(name.chars().count() <= 40);
+    }
+
+    #[test]
+    fn only_an_effort_brief_tells_the_agent_it_may_start_sessions() {
+        let (ask, _) = add(&dir(), AskKind::Followup, "Retire the old sync", Fields { context: Some("Remove the job.".into()), reference: Some("PR 12".into()), ..Default::default() }).unwrap();
+        let regular = followup_brief(&ask, "Sync work");
+        assert_eq!(regular, "A follow-up from the session \"Sync work\": Retire the old sync\n\nRemove the job.\n\nReference: PR 12");
+        let effort = followup_brief(&Ask { size: Some(FollowupSize::Effort), ..ask.clone() }, "Sync work");
+        assert!(effort.starts_with(&regular));
+        assert!(effort.contains("the effort \"Retire the old sync\""), "{}", effort);
+        assert!(effort.contains("twapp work --name"), "{}", effort);
+        assert_eq!(followup_brief(&Ask { size: Some(FollowupSize::Quick), ..ask }, "Sync work"), regular);
     }
 
     #[test]
@@ -1626,6 +1747,7 @@ mod tests {
                     no_attach: false,
                     ask: vec!["Dana".into()],
                     on_github: None,
+                    size: None,
                     wait: false,
                     timeout: None,
                     dir: Some(dir().to_string_lossy().to_string()),
@@ -1680,6 +1802,11 @@ mod tests {
         assert!(parses(&["decision", "add", "t", "--wait", "--timeout", "5"]));
         assert!(parses(&["action", "add", "t", "--wait"]));
         assert!(!parses(&["decision", "add", "t", "--timeout", "5"]), "--timeout needs --wait");
+        assert!(parses(&["followup", "add", "t", "--size", "quick"]));
+        assert!(!parses(&["followup", "add", "t", "--size", "huge"]), "a size is quick, regular or effort");
+        assert!(parses(&["work", "--followup", "3f2a", "--background"]));
+        assert!(!parses(&["work", "--followup", "3f2a", "--quick"]), "the follow-up's size decides --quick");
+        assert!(!parses(&["work", "--followup", "3f2a", "--name", "x"]), "the follow-up's title names the session");
         let followup = AskCommands::Add {
             title: "t".into(),
             context: None,
@@ -1691,6 +1818,7 @@ mod tests {
             no_attach: false,
             ask: vec![],
             on_github: None,
+            size: None,
             wait: true,
             timeout: None,
             dir: Some(dir().to_string_lossy().into_owned()),
@@ -1736,6 +1864,7 @@ mod tests {
             asked: Vec::new(),
             answered_by: None,
             on_github: None,
+            size: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();

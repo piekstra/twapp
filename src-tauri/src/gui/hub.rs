@@ -340,7 +340,7 @@ it with twapp blocker; when it needs the user to decide something or do somethin
 twapp decision or twapp action (follow every twapp decision add at once with twapp decision wait <id> in the background, \
 and act on the answer when it exits), when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
 release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
-and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Start a script or loop that works through many items, or runs \
+and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup, sized --size quick, regular or effort. Start a script or loop that works through many items, or runs \
 longer than about a minute, with twapp progress '<what it does>' -- <command>, and have it print how far it is, such as 120 of 4000, \
 so the user sees it. Before work that writes gigabytes (renders, video, datasets, large builds), run twapp disk --need <GB>, \
 and remove what you made that can be rebuilt once a step ends. Follow the twapp \
@@ -3881,9 +3881,11 @@ pub fn hub_owed_drop(key: String) -> Result<(), String> {
 }
 
 /// Start a new session for a follow-up, with the follow-up in its prompt for
-/// the user to review and submit, and mark the follow-up picked up.
+/// the user to review and submit, and mark the follow-up picked up. Its size
+/// decides the kind: a quick task, or for an effort, an effort of its own.
 #[tauri::command]
 pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, String> {
+    use crate::cli::asks::FollowupSize;
     let hub = require_hub()?;
     let dir = PathBuf::from(&key);
     let ask = crate::cli::asks::load(&dir)
@@ -3894,16 +3896,11 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
     let name = crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS);
     // Another follow-up with the same title may have started a session already.
     let name = crate::cli::unused_session_name(&name)?;
-    let mut prompt = format!("A follow-up from the session \"{}\": {}", from, ask.title);
-    if let Some(context) = &ask.context {
-        prompt.push_str(&format!("\n\n{}", context));
-    }
-    if let Some(reference) = &ask.reference {
-        prompt.push_str(&format!("\n\nReference: {}", reference));
-    }
+    let prompt = crate::cli::asks::followup_brief(&ask, &from);
+    let new = crate::cli::NewSession { quick: ask.size == Some(FollowupSize::Quick), ..Default::default() };
     let provider = crate::cli::config::GlobalConfig::load().map(|c| c.agent_provider).unwrap_or(AgentProvider::Claude);
     let created = tauri::async_runtime::spawn_blocking(move || {
-        crate::cli::create_session_core(None, Some(name), None, None, provider, false, None, None, false, Default::default())
+        crate::cli::create_session_core(None, Some(name), None, None, provider, false, None, None, false, new)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -3911,6 +3908,9 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
     args.push("--prefill".into());
     args.push(prompt);
     let new_key = hub.open_argv(&args, true)?;
+    if ask.size == Some(FollowupSize::Effort) {
+        hub.join_effort(&new_key, Some(&crate::cli::asks::effort_name(&ask.title)), true);
+    }
     let new_name = read_session(Path::new(&new_key)).map(|d| d.name).unwrap_or_default();
     crate::cli::asks::update(&dir, &id, |a| {
         a.close(crate::cli::asks::AskStatus::Done, Some(&format!("Started the session \"{}\"", new_name)), "user");
