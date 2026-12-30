@@ -3799,6 +3799,7 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
                     }
                 },
                 std::time::Duration::from_secs(1),
+                chrono::Utc::now,
             );
             if pasted {
                 log::info!("{}: the session's wait did not take the answer to {}; pasted it", dir, id);
@@ -3817,14 +3818,19 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
 /// Check the item every `every` until a wait took it (`delivered_at`) or it
 /// was removed, or it is no longer left to the wait (`Ask::left_to_wait`), in
 /// which case `paste` runs. Returns whether it pasted.
-fn paste_unless_taken(load: impl Fn() -> Option<crate::cli::asks::Ask>, paste: impl FnOnce(), every: std::time::Duration) -> bool {
+fn paste_unless_taken(
+    load: impl Fn() -> Option<crate::cli::asks::Ask>,
+    paste: impl FnOnce(),
+    every: std::time::Duration,
+    now: impl Fn() -> chrono::DateTime<chrono::Utc>,
+) -> bool {
     loop {
         std::thread::sleep(every);
         let Some(ask) = load() else { return false };
         if ask.delivered_at.is_some() {
             return false;
         }
-        if !ask.left_to_wait(chrono::Utc::now()) {
+        if !ask.left_to_wait(now()) {
             paste();
             return true;
         }
@@ -4402,6 +4408,7 @@ mod tests {
     fn an_answer_a_wait_takes_is_not_pasted_too() {
         let tick = std::time::Duration::from_millis(1);
         let me = std::process::id();
+        let at = |secs: i64| move || chrono::Utc::now() + chrono::TimeDelta::seconds(secs);
         // The wait takes it on its next read: nothing is pasted.
         let reads = std::cell::Cell::new(0);
         let mut pasted = false;
@@ -4409,18 +4416,24 @@ mod tests {
             reads.set(reads.get() + 1);
             Some(answered(Some(me), reads.get() > 2, 0))
         };
-        assert!(!super::paste_unless_taken(load, || pasted = true, tick));
+        assert!(!super::paste_unless_taken(load, || pasted = true, tick, at(0)));
         assert!(!pasted);
         // The wait ends without taking it: pasted.
         let mut pasted = false;
-        assert!(super::paste_unless_taken(|| Some(answered(None, false, 0)), || pasted = true, tick));
+        assert!(super::paste_unless_taken(|| Some(answered(None, false, 0)), || pasted = true, tick, at(0)));
         assert!(pasted);
-        // The wait runs but has not taken it within WAIT_FIRST of the answer: pasted.
-        let mut pasted = false;
-        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false, 11)), || pasted = true, tick));
-        assert!(pasted);
+        // The wait runs but has not taken it by WAIT_FIRST after the answer:
+        // pasted then, and not a read before.
+        let clock = std::cell::Cell::new(0i64);
+        let mut pasted_at = None;
+        let now = || {
+            clock.set(clock.get() + 1);
+            chrono::Utc::now() + chrono::TimeDelta::seconds(clock.get())
+        };
+        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false, 0)), || pasted_at = Some(clock.get()), tick, now));
+        assert_eq!(pasted_at, Some(crate::cli::asks::WAIT_FIRST.num_seconds()));
         // Removed meanwhile: nothing to paste.
-        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick));
+        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick, at(0)));
     }
 
     #[test]

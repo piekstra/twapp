@@ -652,7 +652,7 @@ item: the session may be told twice, never not at all.
   into its input with a bracketed paste for the user to submit, unless a
   `wait` on it runs: that wait gives the agent the answer, so the window
   pastes it only if the wait ends without taking it (`delivered_at` unset) or
-  has not taken it ten seconds after the answer (`Ask::left_to_wait`, the rule the Slack engine follows too; `paste_unless_taken`); to a Codex
+  has not taken it ten seconds after the answer (`Ask::left_to_wait`, the rule the Slack engine follows too; `paste_unless_taken`). That deferred paste lives only in the running window: a window that quits within those seconds pastes nothing, and the wait, when it is still running, still gives the answer; to a Codex
   session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session
