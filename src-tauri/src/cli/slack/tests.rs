@@ -1569,6 +1569,18 @@ fn a_reply_link_is_made_from_its_threads() {
         reply_link(&post, "1790000005.000200").as_deref(),
         Some("https://example.slack.com/archives/C0TEST0001/p1790000005000200?thread_ts=1790000000.000100&cid=C0TEST0001")
     );
+    // A card posted in another's thread: its own link carries a query, and
+    // its replies are in the root's thread.
+    let threaded = Post {
+        ts: "1790000003.000300".into(),
+        thread: Some("1790000000.000100".into()),
+        permalink: Some("https://example.slack.com/archives/C0TEST0001/p1790000003000300?thread_ts=1790000000.000100&cid=C0TEST0001".into()),
+        ..post.clone()
+    };
+    assert_eq!(
+        reply_link(&threaded, "1790000005.000200").as_deref(),
+        Some("https://example.slack.com/archives/C0TEST0001/p1790000005000200?thread_ts=1790000000.000100&cid=C0TEST0001")
+    );
     post.permalink = None;
     assert_eq!(reply_link(&post, "1790000005.000200"), None);
 }
@@ -3087,4 +3099,13 @@ fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_re
     assert_eq!(follows(&state, &session, &route, &at(FOLLOW_UP_MINUTES + 120)), None);
     assert_eq!(follows(&state, &session, &route, &at(-30)), None);
     assert_eq!(follows(&state, "/elsewhere", &route, &at(30)), None, "another session's item");
+
+    // While a card in the thread waits for an answer, a new item goes to the channel.
+    let waiting = world.add(AskKind::Decision, "And release it?", &["Yes", "No"]);
+    let third = world.add(AskKind::Decision, "And tag it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    let of = |id: &str| state.posts.iter().find(|p| p.ask == id).cloned().unwrap();
+    assert_eq!(of(&waiting.id).thread.as_deref(), Some(parent.as_str()));
+    assert_eq!(of(&third.id).thread, None, "{:?}", of(&third.id));
 }

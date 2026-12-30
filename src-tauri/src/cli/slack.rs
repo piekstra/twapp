@@ -351,6 +351,16 @@ fn follows(state: &State, session: &str, route: &str, created: &str) -> Option<S
         })
         .max_by_key(|p| ts_key(&p.ts))
         .map(|p| p.root().to_string())
+        // Replies are split by position, so a thread takes a new card only
+        // while none in it waits for an answer.
+        .filter(|root| !state.posts.iter().any(|p| p.root() == root && !p.closed))
+}
+
+/// Whether a reply at `ts` in `post`'s thread is `post`'s: newer than it and
+/// than what was read of it, and older than the next card in the thread
+/// (`until`).
+fn owns_reply(post: &Post, until: Option<&str>, ts: &str) -> bool {
+    newer(ts, &post.ts) && until.is_none_or(|u| newer(u, ts)) && post.seen.as_deref().is_none_or(|seen| newer(ts, seen))
 }
 
 /// The ts of the next card posted in the same thread as `post`: replies from
@@ -2660,14 +2670,15 @@ impl<S: Slack> Engine<S> {
             Ok(replies) => replies,
             // The card was deleted: its own end, not the route's failure.
             Err(CallError::Failed(e)) if e.contains("thread_not_found") || e.contains("message_not_found") => {
-                log_line(&self.state_path, &format!("the message of {} is gone from Slack; its thread is not read again", what));
+                let whose = if post.thread.is_some() { "the card whose thread it is in" } else { "its message" };
+                log_line(&self.state_path, &format!("{} of {} is gone from Slack; its thread is not read again", whose, what));
                 state.posts[index].gone = true;
                 return self.save(state);
             }
             Err(e) => return Err(e),
         };
         let until = next_in_thread(state, &post);
-        replies.retain(|r| newer(&r.ts, &post.ts) && until.as_deref().is_none_or(|u| newer(u, &r.ts)) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)));
+        replies.retain(|r| owns_reply(&post, until.as_deref(), &r.ts));
         if replies.is_empty() {
             return Ok(());
         }
@@ -2985,7 +2996,7 @@ impl<S: Slack> Engine<S> {
             .slack
             .replies(to, post.root(), post.seen.as_deref())?
             .into_iter()
-            .filter(|r| newer(&r.ts, &post.ts) && until.as_deref().is_none_or(|u| newer(u, &r.ts)) && !twapps_own(&post, &r.text) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| owns_reply(&post, until.as_deref(), &r.ts) && !twapps_own(&post, &r.text))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {

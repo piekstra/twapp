@@ -926,8 +926,8 @@ in `config.yaml` sets at least one route.
   whose route was removed or changed is not read again.
 - **Follow-ups in the thread.** A new item from a session, made at most an
   hour (`FOLLOW_UP_MINUTES`) after one of its cards on the same route was
-  answered, is posted in that card's thread instead of the channel (`follows`,
-  `Post::thread`), so a question asked again after a reply, or the next step
+  answered, and while no card in that thread is still open, is posted in that
+  card's thread instead of the channel (`follows`, `Post::thread`), so a question asked again after a reply, or the next step
   after an approved run, stays with what it follows. Everything a card sends
   to its thread (the whole command or context, files, acknowledgements) goes
   to that thread's root (`Post::root`), and each card takes only the replies
