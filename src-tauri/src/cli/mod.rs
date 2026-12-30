@@ -3460,7 +3460,7 @@ mod brief_tests {
     use super::*;
 
     #[test]
-    fn work_prints_the_directory_in_the_form_a_relay_reads() {
+    fn the_directory_line_has_the_form_a_relay_reads() {
         assert_eq!(directory_line("/Users/a/work/x"), "Directory: /Users/a/work/x");
     }
 

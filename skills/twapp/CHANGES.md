@@ -1,4 +1,4 @@
-<!-- instructions: 49c159576d6d -->
+<!-- instructions: c41b10b8cad5 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
@@ -6,7 +6,7 @@ What changed in the twapp skill and in the session context twapp starts every ag
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
 
 ## 2026-12-30: relays start sessions
-- A relay that finds no session holding an ask from a colleague in the user's own workspace (by their account: not a guest, outside member, bot or app) starts a Claude session for it (`twapp work --separate --background --provider claude` with a brief in its own words), sends it the ask with SendMessage, and records a follow-up instead for anyone else, or while three such sessions have unsettled threads.
+- A relay starts a session for an ask no session holds when a colleague in the user's own workspace asked it, instead of recording a follow-up: read step 3 of Running a relay in the twapp skill again and follow it as written.
 - A relay checks an answer for secrets, settings and file contents beyond what the ask needs before posting it.
 
 ## 2026-12-30: questions to others in a card's thread
