@@ -1454,6 +1454,7 @@ fn cmd_work(
         eprintln!("Error: {}", e);
         return 1;
     }
+    println!("Directory: {}", result.directory);
 
     // The session is open by now, so an effort that cannot be set is only said.
     let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
