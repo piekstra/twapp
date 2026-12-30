@@ -4128,7 +4128,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     route.owner
                 );
                 let Some(entry) = state.routes.get(&route.name) else {
-                    println!("  starts once the window reads it");
+                    println!("  starts once the window reads it; {}", follow_ups_label(route));
                     continue;
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());

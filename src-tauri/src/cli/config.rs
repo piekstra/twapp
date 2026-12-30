@@ -1209,6 +1209,9 @@ mod slack_routes_tests {
         assert_eq!(invalid("      follow_ups: true\n").as_deref(), Some("true"));
         assert_eq!(invalid("      follow_ups: all\n"), None);
         assert_eq!(invalid(""), None);
+        let shown = serde_json::to_value(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      follow_ups: approval\n").remove(0)).unwrap();
+        assert_eq!(shown["follow_ups"], "separate", "the JSON of `twapp slack status` carries it");
+        assert_eq!(shown["invalid_follow_ups"], "approval");
     }
 
     #[test]

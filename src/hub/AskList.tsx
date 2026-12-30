@@ -5,6 +5,7 @@ import Linkify, { ExternalLink, FeedLink } from "./Linkify";
 import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, askWhere, askedNames, type RunInSessionDetail, hubApi, isAskedOfTeammate, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
+import { followupStart } from "./quickTask";
 
 /** Opens a file in the preview overlay, from the session's directory. */
 type Preview = (path: string, session: string) => void;
@@ -265,9 +266,9 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
               className="button small"
               disabled={busy}
               onClick={() => run(async () => { const key = await hubApi.askStartSession(session.key, ask.id); onSelect?.(key); })}
-              title="Start a new session with this follow-up in its prompt, for you to review and send"
+              title={followupStart(ask.size).title}
             >
-              Start a session
+              {followupStart(ask.size).label}
             </button>
             {running && (
               <button

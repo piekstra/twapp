@@ -37,6 +37,7 @@ fn decision(options: &[&str]) -> Ask {
         asked: Vec::new(),
         answered_by: None,
         on_github: None,
+        size: None,
     }
 }
 
@@ -1830,6 +1831,7 @@ fn slck_round_trip() {
         asked: Vec::new(),
         answered_by: None,
         on_github: None,
+        size: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());

@@ -129,6 +129,13 @@ pub enum Commands {
         /// session, it names the new session's own effort
         #[arg(long)]
         effort: Option<String>,
+        /// Start one of this session's open follow-ups: its title names the
+        /// session, its context is the brief, and its size decides the rest
+        /// (quick: a quick task; effort: its own effort, separate, told it
+        /// may start sessions; regular or none: a session listed under this
+        /// one). The follow-up is marked done.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["ticket", "name", "quick", "brief", "session_id", "run"])]
+        followup: Option<String>,
     },
     /// Resume session in current directory
     #[command(after_help = "Examples:\n  twapp resume              Continue where you left off\n  twapp resume --fork       New session with context from current one\n  twapp resume --fork --provider codex  Copy into another harness")]
@@ -865,6 +872,17 @@ pub enum PermissionCommands {
 pub fn run(cmd: Commands) -> i32 {
     match cmd {
         Commands::Work {
+            model,
+            provider,
+            claude_cwd,
+            chrome,
+            background,
+            separate,
+            effort,
+            followup: Some(id),
+            ..
+        } => cmd_work_followup(&id, model, provider, claude_cwd, chrome, background, separate, effort),
+        Commands::Work {
             ticket,
             name,
             run,
@@ -879,6 +897,7 @@ pub fn run(cmd: Commands) -> i32 {
             brief,
             separate,
             effort,
+            followup: None,
         } => cmd_work(
             ticket,
             name,
@@ -1500,6 +1519,82 @@ fn name_slug(name: &str) -> String {
 pub fn unused_session_name(name: &str) -> Result<String, String> {
     let root = config::GlobalConfig::load()?.work_directory;
     Ok(first_unused_name(name, |n| name_in_use(&named_session_dir(&root, &name_slug(n))).is_some()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_work_followup(
+    id: &str,
+    model: Option<String>,
+    provider: Option<AgentProvider>,
+    claude_cwd: Option<String>,
+    chrome: bool,
+    background: bool,
+    separate: bool,
+    effort: Option<String>,
+) -> i32 {
+    let dir = session_dir(None);
+    let found: Vec<asks::Ask> = asks::load(&dir)
+        .into_iter()
+        .filter(|a| a.kind == asks::AskKind::Followup && a.is_open() && a.id.starts_with(id))
+        .collect();
+    let ask = match found.as_slice() {
+        [one] => one.clone(),
+        [] => {
+            eprintln!("Error: no open follow-up {} in this session (twapp followup list)", id);
+            return 1;
+        }
+        _ => {
+            eprintln!("Error: {} matches more than one follow-up", id);
+            return 1;
+        }
+    };
+    let from = session::read_session(&dir).map(|d| d.name).unwrap_or_else(|_| dir.to_string_lossy().to_string());
+    let start = asks::followup_start(&ask, &from, separate, effort);
+    let name = if start.quick {
+        start.name
+    } else {
+        match unused_session_name(&start.name) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                return 1;
+            }
+        }
+    };
+    let code = cmd_work(
+        None,
+        Some(name.clone()),
+        None,
+        model,
+        provider,
+        false,
+        None,
+        claude_cwd,
+        chrome,
+        background,
+        NewSession {
+            quick: start.quick,
+            brief: Some(start.brief),
+            running_in: std::env::var("TWAPP_SESSION_KEY").ok(),
+            separate: start.separate,
+            slack_route: None,
+        },
+        start.effort,
+    );
+    if code == 0 {
+        let note = format!("Started the session \"{}\"", name);
+        match asks::update(&dir, &ask.id, |a| {
+            a.close(asks::AskStatus::Done, Some(&note), "agent");
+            Ok(())
+        }) {
+            Ok(_) => {
+                hub_link::notify_changed();
+                println!("Marked follow-up {} done.", ask.id);
+            }
+            Err(e) => eprintln!("The session is open, but follow-up {} could not be marked done: {}", ask.id, e),
+        }
+    }
+    code
 }
 
 /// Where a session that is not a quick task lives, by its directory name.

@@ -1,9 +1,12 @@
-<!-- instructions: 6ed4a91cc41b -->
+<!-- instructions: 43d841744aa3 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: follow-up sizes
+- Give every follow-up a size when you record it, `twapp followup add ... --size quick|regular|effort`, and start one with `twapp work --followup <id>`, which starts it as its size says and marks it done; read Follow-up in the twapp skill again.
 
 ## 2026-12-30: every item is a card of its own
 - Every decision and approval request is now posted as its own card in the Slack channel; only a route whose `follow_ups:` setting allows it puts an item into the thread of your previous answered card.
