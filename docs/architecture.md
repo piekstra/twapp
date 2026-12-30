@@ -649,7 +649,10 @@ item: the session may be told twice, never not at all.
   (`hub/cardItems.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
-  into its input with a bracketed paste for the user to submit; to a Codex
+  into its input with a bracketed paste for the user to submit, unless a
+  `wait` on it runs: that wait gives the agent the answer, so the window
+  pastes it only if the wait ends without taking it (`delivered_at` unset) or
+  has not taken it after ten seconds (`paste_unless_taken`); to a Codex
   session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session

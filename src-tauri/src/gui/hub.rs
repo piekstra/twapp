@@ -3733,7 +3733,9 @@ pub fn quick_task_open(data: Option<&crate::cli::session::SessionData>) -> bool 
 /// the answer), `done`, `dropped`, `here` (a follow-up picked up in its
 /// session) or `yours` (an action handed back for the session to do itself). With `send`, the outcome is pasted into
 /// the session for the user to submit; a decision is always sent when the
-/// session runs, since its work waits on the answer. To a Codex session the
+/// session runs, since its work waits on the answer. While a `wait` on the
+/// item runs, the wait gives the agent the outcome and the window pastes it
+/// only if the wait does not take it (`paste_unless_taken`). To a Codex session the
 /// window submits it itself (`cli::owed`), running or not. Returns whether it
 /// was pasted.
 #[tauri::command]
@@ -3781,12 +3783,63 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         return owed.map(|_| false).map_err(|e| format!("recorded, but not sent to the session: {}", e));
     }
     let send = send && hub.is_hosted_running(&key);
+    if send && ask.waited_on() {
+        // The agent's `twapp ... wait` reads the file every two seconds and
+        // gives it the answer, so pasting it too would leave a second copy
+        // at the prompt. It is pasted only if that wait ends without taking
+        // it, or does not take it within ANSWER_WAIT_FIRST.
+        let (dir, id) = (key.clone(), ask.id.clone());
+        std::thread::spawn(move || {
+            let pasted = paste_unless_taken(
+                || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id),
+                || {
+                    if let Some(hub) = self::hub().filter(|h| h.is_hosted_running(&dir)) {
+                        hub.write(&dir, MAIN_TAB, format!("\x1b[200~{}\x1b[201~", text).into_bytes());
+                    }
+                },
+                std::time::Duration::from_secs(1),
+                ANSWER_WAIT_FIRST,
+            );
+            if pasted {
+                log::info!("{}: the session's wait did not take the answer to {}; pasted it", dir, id);
+            }
+        });
+        hub.emit_changed();
+        return Ok(false);
+    }
     if send {
         let paste = format!("\x1b[200~{}\x1b[201~", text);
         hub.write(&key, MAIN_TAB, paste.into_bytes());
     }
     hub.emit_changed();
     Ok(send)
+}
+
+/// How long a running wait gets to take an answer given in the window
+/// before the window pastes it; the Slack engine's `WAIT_FIRST` likewise.
+const ANSWER_WAIT_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Check the item every `every` until a wait took it (`delivered_at`), it
+/// was removed, or the wait ended or `limit` passed without taking it, in
+/// which case `paste` runs. Returns whether it pasted.
+fn paste_unless_taken(
+    load: impl Fn() -> Option<crate::cli::asks::Ask>,
+    paste: impl FnOnce(),
+    every: std::time::Duration,
+    limit: std::time::Duration,
+) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        std::thread::sleep(every);
+        let Some(ask) = load() else { return false };
+        if ask.delivered_at.is_some() {
+            return false;
+        }
+        if !ask.waited_on() || started.elapsed() >= limit {
+            paste();
+            return true;
+        }
+    }
 }
 
 /// Send a Codex session again what has not reached it.
@@ -4336,6 +4389,39 @@ pub async fn hub_triage() -> Result<crate::summary::Triage, String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn answered(waiter: Option<u32>, delivered: bool) -> crate::cli::asks::Ask {
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "kind": "decision", "title": "t", "status": "done", "created_at": "",
+            "waiter": waiter, "delivered_at": if delivered { Some("2030-01-01T00:00:00Z") } else { None },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_answer_a_wait_takes_is_not_pasted_too() {
+        let tick = std::time::Duration::from_millis(1);
+        let me = std::process::id();
+        // The wait takes it on its next read: nothing is pasted.
+        let reads = std::cell::Cell::new(0);
+        let mut pasted = false;
+        let load = || {
+            reads.set(reads.get() + 1);
+            Some(answered(Some(me), reads.get() > 2))
+        };
+        assert!(!super::paste_unless_taken(load, || pasted = true, tick, std::time::Duration::from_secs(5)));
+        assert!(!pasted);
+        // The wait ends without taking it: pasted.
+        let mut pasted = false;
+        assert!(super::paste_unless_taken(|| Some(answered(None, false)), || pasted = true, tick, std::time::Duration::from_secs(5)));
+        assert!(pasted);
+        // The wait runs but never takes it: pasted once the limit passes.
+        let mut pasted = false;
+        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false)), || pasted = true, tick, std::time::Duration::from_millis(20)));
+        assert!(pasted);
+        // Removed meanwhile: nothing to paste.
+        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick, std::time::Duration::from_secs(5)));
+    }
 
     #[test]
     fn only_typing_leaves_a_draft() {
