@@ -576,6 +576,23 @@ mod tests {
         d
     }
 
+    #[test]
+    fn an_approval_keeps_a_copy_of_its_pictures() {
+        let d = dir();
+        let png = d.join("plan.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        let files = asks::attachment_paths(&[png.to_string_lossy().to_string()], &d).unwrap();
+        let asked = ask_for(&d, Request { attachments: files, ..request("make release") }).unwrap();
+        let root = asks::staging_dir(&d, &asked.id).unwrap();
+        assert_eq!(asked.attachments.len(), 1);
+        assert!(Path::new(&asked.attachments[0]).starts_with(&root), "{:?}", asked.attachments);
+        assert_eq!(std::fs::read(&asked.attachments[0]).unwrap(), std::fs::read(&png).unwrap());
+
+        let gone = Request { attachments: vec![d.join("missing.png").to_string_lossy().to_string()], ..request("make other") };
+        assert!(ask_for(&d, gone).is_err());
+        assert!(asks::load(&d).iter().all(|a| a.command.as_deref() != Some("make other")), "nothing is asked when a picture cannot be copied");
+    }
+
     fn request(command: &str) -> Request {
         Request {
             title: "Push the tag".into(),

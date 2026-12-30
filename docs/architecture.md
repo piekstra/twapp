@@ -537,7 +537,8 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
-`--attach <file>` (decisions and actions, repeatable) records files the user
+`--attach <file>` (decisions and actions, and `approval run`, repeatable;
+an approval's are staged under the id `add_approval` gives it) records files the user
 needs to see: `attachment_paths` resolves each from the current directory and
 refuses a missing path, a directory, more than `ATTACH_MOST` (10) files, one
 past `ATTACH_BYTES` (20 MB), and anything that is not a picture or a video.

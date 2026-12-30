@@ -997,8 +997,11 @@ fn whole_command(ask: &Ask) -> Option<Card> {
 /// command, and when and where it applies.
 fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json::Value> {
     let mut blocks = Vec::new();
+    // The context and notes as written, to tell which addresses they link.
+    let mut written: Vec<String> = Vec::new();
     if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
-        blocks.push(section(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
+        written.push(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS));
+        blocks.push(section(written[0].clone()));
     }
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
     let count = ask.options.len().min(shown);
@@ -1049,7 +1052,8 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
         notes.push(format!("*Ref*\n{}", links::linked(reference, FIELD_CHARS - 10)));
     }
     blocks.extend(fields(&notes));
-    blocks.extend(links_line(ask));
+    written.extend(notes);
+    blocks.extend(links_line(ask, &written.iter().map(String::as_str).collect::<Vec<_>>()));
     blocks.extend(pictures(ask, post));
     blocks.extend(files_line(ask, post));
     blocks
@@ -1057,15 +1061,15 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
 
 /// The addresses in the title and the command, which Slack shows as plain
 /// text (a header, a preformatted block), as links under the item. Those
-/// already linked in its context or notes are left out.
-fn links_line(ask: &Ask) -> Option<serde_json::Value> {
-    let linked: Vec<&str> = [&ask.context, &ask.after, &ask.reference].into_iter().flatten().flat_map(|t| links::addresses(t)).collect();
-    let shown: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()])
+/// the card already links (in `shown`, its written context and notes) are
+/// left out; one the context mentions only past its cut is listed.
+fn links_line(ask: &Ask, shown: &[&str]) -> Option<serde_json::Value> {
+    let listed: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()])
         .into_iter()
-        .filter(|u| !linked.contains(u))
+        .filter(|u| !shown.iter().any(|t| links::links_to(t, u)))
         .map(links::link)
         .collect();
-    (!shown.is_empty()).then(|| context(&[format!(":link: {}", shown.join("  ·  "))]))
+    (!listed.is_empty()).then(|| context(&[format!(":link: {}", listed.join("  ·  "))]))
 }
 
 /// The plain text: who asks what, cut short.

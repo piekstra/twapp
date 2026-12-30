@@ -132,6 +132,16 @@ fn a_card_links_the_addresses_it_carries() {
 }
 
 #[test]
+fn an_address_the_context_cut_off_is_still_linked_under_the_item() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.command = Some("deploy --evidence https://github.com/acme/api/pull/7".into());
+    ask.context = Some(format!("{} https://github.com/acme/api/pull/7", "word ".repeat(500)));
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|api#7>"), "{}", text);
+}
+
+#[test]
 fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     let mut ask = decision(&["Small", "<!channel> Large"]);
     ask.context = Some("Fonts & sizes".into());

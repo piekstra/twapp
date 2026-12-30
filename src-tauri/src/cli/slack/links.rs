@@ -26,7 +26,10 @@ pub fn addresses(text: &str) -> Vec<&str> {
             }
             url = &url[..url.len() - last.len_utf8()];
         }
-        if url.len() > "https://".len() && url.contains('.') {
+        // One with a user name before its host (`https://github.com@x/`)
+        // reads as a host it does not open, so it stays text.
+        let authority = url.split_once("://").map_or("", |(_, r)| r).split('/').next().unwrap_or_default();
+        if url.len() > "https://".len() && url.contains('.') && !authority.contains('@') {
             found.push(url);
         }
         rest = &tail[end.max(1)..];
@@ -40,10 +43,13 @@ pub fn label(url: &str) -> String {
     let bare = url.split(['?', '#']).next().unwrap_or(url);
     let without = bare.split_once("://").map_or(bare, |(_, r)| r);
     let parts: Vec<&str> = without.trim_end_matches('/').split('/').collect();
-    let host = parts.first().copied().unwrap_or_default();
+    let host = parts.first().copied().unwrap_or_default().to_ascii_lowercase();
+    let host = host.as_str();
     let path = &parts[1.min(parts.len())..];
     let short = |s: &str| s.chars().take(7).collect::<String>();
-    if host == "github.com" || host.starts_with("github.") {
+    // Only a host twapp can name drops out of the label: a label must not
+    // say one place while the link opens another.
+    if host == "github.com" {
         match path {
             [_, repo, "pull", n, ..] => return format!("{}#{}", repo, n),
             [_, repo, "issues", n, ..] => return format!("{}#{}", repo, n),
@@ -60,20 +66,21 @@ pub fn label(url: &str) -> String {
     }
     if let Some(dash) = path.iter().position(|p| *p == "-") {
         // GitLab: <group>/<project>/-/merge_requests/<n>, issues, compare.
+        // Any host can run GitLab, so its name stays in the label.
         let project = dash.checked_sub(1).map(|i| path[i]).unwrap_or_default();
         match &path[dash + 1..] {
-            ["merge_requests", n, ..] => return format!("{}!{}", project, n),
-            ["issues", n, ..] => return format!("{}#{}", project, n),
+            ["merge_requests", n, ..] => return format!("{}!{} ({})", project, n, host),
+            ["issues", n, ..] => return format!("{}#{} ({})", project, n, host),
             ["compare", range, ..] => {
                 if let Some((from, to)) = range.split_once("...") {
-                    return format!("{} {}…{}", project, from, to);
+                    return format!("{} {}…{} ({})", project, from, to, host);
                 }
             }
             _ => {}
         }
     }
     if let ["browse", key, ..] = path {
-        if key.contains('-') {
+        if key.contains('-') && host.ends_with(".atlassian.net") {
             return key.to_string();
         }
     }
@@ -118,6 +125,11 @@ fn write(text: &str, whole: &[&str]) -> String {
     out
 }
 
+/// Whether written text (from `linked`) links `url`.
+pub fn links_to(written: &str, url: &str) -> bool {
+    written.contains(&format!("<{}|", escape(url)))
+}
+
 /// The distinct addresses across the texts, in order, at most `LISTED`.
 pub fn listed<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut all: Vec<&str> = Vec::new();
@@ -151,9 +163,18 @@ mod tests {
         assert_eq!(label("https://github.com/acme/api/commit/0123456789abcdef"), "api@0123456");
         assert_eq!(label("https://github.com/acme/api/releases/tag/v2.4.1"), "api v2.4.1");
         assert_eq!(label("https://github.com/acme/api/actions/runs/52600291410"), "api run 52600291410");
-        assert_eq!(label("https://gitlab.example.com/group/ext/-/merge_requests/287"), "ext!287");
+        assert_eq!(label("https://gitlab.example.com/group/ext/-/merge_requests/287"), "ext!287 (gitlab.example.com)");
         assert_eq!(label("https://acme.atlassian.net/browse/WEB-7?focused=1"), "WEB-7");
+        assert_eq!(label("https://GitHub.com/acme/api/pull/9"), "api#9");
         assert_eq!(label("https://grafana.example.com/d/abc/"), "grafana.example.com/d/abc");
+    }
+
+    #[test]
+    fn a_label_never_names_a_host_the_link_does_not_open() {
+        assert_eq!(label("https://github.evil.example/acme/api/pull/967"), "github.evil.example/acme/api/pull/967");
+        assert_eq!(label("https://evil.example/browse/WEB-7"), "evil.example/browse/WEB-7");
+        assert!(addresses("https://github.com@evil.example/acme/api/pull/967").is_empty(), "a user name before the host");
+        assert_eq!(linked("see https://github.com@evil.example/a/b/pull/1", 3000), "see https://github.com@evil.example/a/b/pull/1");
     }
 
     #[test]
