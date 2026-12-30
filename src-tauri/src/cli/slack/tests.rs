@@ -3094,7 +3094,10 @@ fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_re
     let state = world.state();
     let closed = chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap();
     let at = |minutes: i64| (closed + chrono::Duration::minutes(minutes)).to_rfc3339();
-    let (session, route) = (state.posts[0].session.clone(), state.posts[0].route.clone());
+    let session = state.posts[0].session.clone();
+    let route = engine.routes.iter().find(|r| r.name == state.posts[0].route).unwrap().clone();
+    let moved = SlackRoute { channel: "C0OTHER001".into(), ..route.clone() };
+    assert_eq!(follows(&state, &session, &moved, &(chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap() + chrono::Duration::minutes(30)).to_rfc3339()), None, "a route moved to another channel");
     assert_eq!(follows(&state, &session, &route, &at(30)).as_deref(), Some(parent.as_str()));
     assert_eq!(follows(&state, &session, &route, &at(FOLLOW_UP_MINUTES + 120)), None);
     assert_eq!(follows(&state, &session, &route, &at(-30)), None);
