@@ -90,6 +90,11 @@ try {
       assert.ok(b.x >= box.x - 1 && b.x + b.width <= box.x + box.width + 1, 'fits the dialog');
     }
     await page.screenshot({ path: path.join(dir, `ticket-${tag}.png`) });
+    // Tab and Shift+Tab stay inside the ticket view, over the review view.
+    for (const key of ['Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      await page.keyboard.press(key);
+      assert.ok(await page.evaluate(() => document.querySelector('.ticket-view').contains(document.activeElement)), `${key} keeps focus in the ticket view`);
+    }
 
     // Open in Jira goes to the browser; Escape closes the ticket and keeps the review view.
     await dialog.getByRole('button', { name: 'Open in Jira' }).click();
@@ -97,6 +102,7 @@ try {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     assert.equal(await pull.count(), 1, 'the review view stays open');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'WEB-7', 'focus returns to the link that opened it');
 
     // Another site's ticket: the backend declines, so it goes to the browser.
     await page.evaluate(() => { window.__opened = []; });

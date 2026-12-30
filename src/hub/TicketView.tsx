@@ -37,20 +37,39 @@ export default function TicketView({ url, onClose }: Props) {
       .finally(() => setLoading(false));
   }, [url, onClose]);
   useEffect(load, [load]);
-  useEffect(() => panel.current?.focus(), []);
+  // Focus goes into the view, and back to where it was (the link) once it closes.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    panel.current?.focus();
+    return () => before?.focus?.();
+  }, []);
 
+  // Escape closes the ticket alone, and Tab stays inside it, also when the
+  // review view is open under it (which holds focus only while it is on top).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
+      const box = panel.current;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === "Tab" && box) {
+        const focusable = [...box.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [tabindex='0']")];
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const inside = box.contains(document.activeElement);
+        if (!inside || (e.shiftKey && (document.activeElement === first || document.activeElement === box)) || (!e.shiftKey && document.activeElement === last)) {
+          e.preventDefault();
+          e.stopPropagation();
+          (e.shiftKey ? last : first)?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  const forge = ticket?.source === "github" ? "GitHub" : "Jira";
+  const forge = (ticket ? ticket.source === "github" : /^https:\/\/(www\.)?github\.com\//.test(url)) ? "GitHub" : "Jira";
   const facts: [string, string | null | undefined][] = ticket
     ? [
         ["Assignee", ticket.assignee || "Unassigned"],
@@ -82,7 +101,7 @@ export default function TicketView({ url, onClose }: Props) {
             <span className="sr-only" role="status">
               {loading ? "Reading the ticket" : error ? "Could not read it" : ""}
             </span>
-            <button className="button ghost small" disabled={loading} onClick={load} title="Read it again">
+            <button className="button ghost small" aria-disabled={loading} onClick={() => !loading && load()} title="Read it again">
               {loading && ticket ? "Refreshing…" : "Refresh"}
             </button>
             <button className="button ghost small" onClick={() => openUrl(ticket?.url || url).catch(console.error)}>
