@@ -181,12 +181,16 @@ struct Request {
     cwd: String,
     minutes: u64,
     dialog: bool,
+    /// Pictures checked by `asks::attachment_paths`, copied for the request.
+    attachments: Vec<String>,
 }
 
 /// Record the request, held by this process: it ends when the process does.
 fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
     let now = chrono::Utc::now();
-    asks::add_approval(dir, |id| Ask {
+    asks::add_approval(dir, |id| {
+        let attachments = if request.attachments.is_empty() { Vec::new() } else { asks::stage(dir, &id, &request.attachments)? };
+        Ok(Ask {
         id,
         kind: AskKind::Approval,
         title: request.title,
@@ -195,7 +199,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         command: Some(request.command),
         after: None,
         reference: None,
-        attachments: Vec::new(),
+        attachments,
         status: AskStatus::Open,
         created_at: now.to_rfc3339(),
         updated_at: None,
@@ -211,6 +215,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         result: None,
         later_replies: Vec::new(),
         stands_at: None,
+        })
     })
 }
 
@@ -304,6 +309,11 @@ pub enum ApprovalCommands {
         /// Minutes until the request expires, at most 1440
         #[arg(long, visible_alias = "timeout", default_value_t = DEFAULT_MINUTES)]
         expires: u64,
+        /// A picture that shows what it does: a change card, a plan, a
+        /// before and after (repeat for each, as `decision add --attach`).
+        /// The window and the Slack card show it with the command.
+        #[arg(long = "attach")]
+        attachments: Vec<String>,
         /// The session to ask for (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -333,8 +343,9 @@ pub fn run_command(command: ApprovalCommands) -> i32 {
             command,
             changes,
             expires,
+            attachments,
             dir,
-        } => run(&session_dir(dir), &title, &command, &changes, expires).unwrap_or_else(|e| {
+        } => run(&session_dir(dir), &title, &command, &changes, expires, &attachments).unwrap_or_else(|e| {
             eprintln!("Error: {}", e);
             NOT_RUN
         }),
@@ -359,7 +370,7 @@ fn list(dir: &Path, all: bool, json: bool) {
     }
 }
 
-fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> Result<i32, String> {
+fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, attachments: &[String]) -> Result<i32, String> {
     let (title, command, changes) = (title.trim(), command.trim(), changes.trim());
     if title.is_empty() || command.is_empty() || changes.is_empty() {
         return Err("an approval request needs a title, a --command and the --changes it makes".into());
@@ -370,6 +381,7 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> R
     // A window from before approvals would show the request nowhere.
     super::hub_link::prompting(&dir.to_string_lossy()).map_err(|e| format!("nobody can be asked: {}", e))?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let attachments = asks::attachment_paths(attachments, &cwd)?;
     let asked = ask_for(
         dir,
         Request {
@@ -379,6 +391,7 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64) -> R
             cwd: cwd.to_string_lossy().to_string(),
             minutes,
             dialog: false,
+            attachments,
         },
     )?;
     super::hub_link::notify_changed();
@@ -480,6 +493,7 @@ fn dialog_request(input: &serde_json::Value) -> Option<Request> {
         cwd: input["cwd"].as_str().unwrap_or_default().to_string(),
         minutes: DEFAULT_MINUTES,
         dialog: true,
+        attachments: Vec::new(),
     })
 }
 
@@ -570,6 +584,7 @@ mod tests {
             cwd: "/work/app".into(),
             minutes: 5,
             dialog: false,
+            attachments: Vec::new(),
         }
     }
 

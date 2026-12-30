@@ -841,9 +841,15 @@ in `config.yaml` sets at least one route.
   - a header with the title;
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
-  - the context, cut at 2000 characters;
+  - the context, cut at 2000 characters, with each `http(s)` address in it
+    a link labeled by what it points at (`links.rs`: `repo#12` for a pull
+    request, `repo 1.0…1.2` for a comparison, a Jira key); the rest stays
+    escaped, so only an address twapp found becomes a link, with its label;
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
+  - the After and Ref notes, linked the same way, and a line linking the
+    addresses in the title and the command, which Slack shows as plain text
+    (at most eight, each once);
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being

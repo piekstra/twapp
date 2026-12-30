@@ -61,6 +61,7 @@ use super::config::{SlackRoute, SlackWhen};
 use super::presence::{Away, Signals};
 
 pub mod clicks;
+mod links;
 
 /// What an error says when `slck` itself could not be run.
 const NOT_STARTED: &str = "starting slck";
@@ -997,7 +998,7 @@ fn whole_command(ask: &Ask) -> Option<Card> {
 fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json::Value> {
     let mut blocks = Vec::new();
     if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
-        blocks.push(section(mrkdwn(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
+        blocks.push(section(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
     }
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
     let count = ask.options.len().min(shown);
@@ -1042,15 +1043,29 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
     }
     let mut notes = Vec::new();
     if let Some(after) = &ask.after {
-        notes.push(format!("*After*\n{}", mrkdwn(after, FIELD_CHARS - 10)));
+        notes.push(format!("*After*\n{}", links::linked(after, FIELD_CHARS - 10)));
     }
     if let Some(reference) = &ask.reference {
-        notes.push(format!("*Ref*\n{}", mrkdwn(reference, FIELD_CHARS - 10)));
+        notes.push(format!("*Ref*\n{}", links::linked(reference, FIELD_CHARS - 10)));
     }
     blocks.extend(fields(&notes));
+    blocks.extend(links_line(ask));
     blocks.extend(pictures(ask, post));
     blocks.extend(files_line(ask, post));
     blocks
+}
+
+/// The addresses in the title and the command, which Slack shows as plain
+/// text (a header, a preformatted block), as links under the item. Those
+/// already linked in its context or notes are left out.
+fn links_line(ask: &Ask) -> Option<serde_json::Value> {
+    let linked: Vec<&str> = [&ask.context, &ask.after, &ask.reference].into_iter().flatten().flat_map(|t| links::addresses(t)).collect();
+    let shown: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()])
+        .into_iter()
+        .filter(|u| !linked.contains(u))
+        .map(links::link)
+        .collect();
+    (!shown.is_empty()).then(|| context(&[format!(":link: {}", shown.join("  ·  "))]))
 }
 
 /// The plain text: who asks what, cut short.
