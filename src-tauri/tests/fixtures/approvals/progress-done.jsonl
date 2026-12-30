@@ -1,0 +1,3 @@
+{"type":"run","t":"AT","feed":"1.0","run":"20990101T090000Z-shipit-1-r1","app":"shipit","title":"Release api","pid":PID}
+{"type":"status","t":"AT","state":"working","title":"Release api"}
+{"type":"status","t":"AT","id":"gate","state":"done","title":"prd gate"}

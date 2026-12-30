@@ -213,6 +213,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         expires_at: Some((now + chrono::Duration::minutes(request.minutes as i64)).to_rfc3339()),
         dialog: request.dialog,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
         })
@@ -403,9 +404,21 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
         Outcome::Approved => {
             super::hub_link::notify_changed();
             println!("The user approved this command; running it:\n{}\n", command);
-            let (code, result) = execute(command, &cwd);
+            let mut progress = Progress::new(std::env::var_os("STATUS_FEED_DIR").map(PathBuf::from));
+            let (code, result) = execute(command, &cwd, |pid| {
+                if let Some(stages) = progress.read(pid, false) {
+                    let _ = asks::update(dir, &asked.id, |a| {
+                        a.stages = stages;
+                        Ok(())
+                    });
+                }
+            });
+            let last = progress.last();
             let _ = asks::update(dir, &asked.id, |a| {
                 a.result = Some(result.clone());
+                if let Some(stages) = last {
+                    a.stages = stages;
+                }
                 a.waiter = None;
                 Ok(())
             });
@@ -450,15 +463,119 @@ fn shell() -> String {
 
 /// Run the command, its output going to this process's. Returns the exit
 /// code and how it ended, in words.
-fn execute(command: &str, cwd: &Path) -> (i32, String) {
-    match std::process::Command::new(shell()).arg("-c").arg(command).current_dir(cwd).stdin(std::process::Stdio::null()).status() {
-        Ok(status) => match status.code() {
-            Some(0) => (0, "It ran and succeeded".into()),
-            Some(code) => (code, format!("It ran and failed with exit code {}", code)),
-            None => (1, "It was stopped by a signal".into()),
-        },
-        Err(e) => (1, format!("It could not be started: {}", e)),
+/// Runs `command` in `cwd`, calling `running` with its process id about once
+/// a second until it ends.
+fn execute(command: &str, cwd: &Path, mut running: impl FnMut(u32)) -> (i32, String) {
+    let mut child = match std::process::Command::new(shell()).arg("-c").arg(command).current_dir(cwd).stdin(std::process::Stdio::null()).spawn() {
+        Ok(child) => child,
+        Err(e) => return (1, format!("It could not be started: {}", e)),
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                running(child.id());
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => return (1, format!("Its end could not be read: {}", e)),
+        }
+    };
+    match status.code() {
+        Some(0) => (0, "It ran and succeeded".into()),
+        Some(code) => (code, format!("It ran and failed with exit code {}", code)),
+        None => (1, "It was stopped by a signal".into()),
     }
+}
+
+/// How often an approved command's status feeds are read.
+const PROGRESS_READ: Duration = Duration::from_secs(5);
+/// How often its stages may change on the request, so a Slack card showing
+/// them is edited no more often.
+const PROGRESS_EDIT: Duration = Duration::from_secs(30);
+/// Stages kept on the request at most.
+const STAGES: usize = 12;
+
+/// The stages an approved command's programs report in the session's status
+/// feeds (`STATUS_FEED_DIR`), read as it runs.
+struct Progress {
+    dir: Option<PathBuf>,
+    reader: crate::status::feeds::FeedsReader,
+    seen: std::collections::HashSet<String>,
+    pid: Option<u32>,
+    read_at: Option<std::time::Instant>,
+    edited_at: Option<std::time::Instant>,
+    /// The stages last read, and whether the request has them.
+    stages: Vec<asks::Stage>,
+    written: bool,
+}
+
+impl Progress {
+    fn new(dir: Option<PathBuf>) -> Self {
+        Progress { dir, reader: Default::default(), seen: Default::default(), pid: None, read_at: None, edited_at: None, stages: Vec::new(), written: true }
+    }
+
+    /// The stages to put on the request now: when they changed, at most
+    /// once per `PROGRESS_EDIT` (the first change at once), or whenever they
+    /// changed with `now`.
+    fn read(&mut self, pid: u32, now: bool) -> Option<Vec<asks::Stage>> {
+        let dir = self.dir.clone()?;
+        self.pid = Some(pid);
+        if now || self.read_at.is_none_or(|at| at.elapsed() >= PROGRESS_READ) {
+            self.read_at = Some(std::time::Instant::now());
+            self.reader.read(&dir);
+            let here = status_feed::Here::this_host(std::time::SystemTime::now().into());
+            let procs = crate::status::proctree::ProcTable::snapshot();
+            let stages = stages(&self.reader.runs_below(pid, &procs, &here, &mut self.seen));
+            if stages != self.stages {
+                self.stages = stages;
+                self.written = false;
+            }
+        }
+        let due = now || self.edited_at.is_none_or(|at| at.elapsed() >= PROGRESS_EDIT);
+        if self.written || !due {
+            return None;
+        }
+        self.written = true;
+        self.edited_at = Some(std::time::Instant::now());
+        Some(self.stages.clone())
+    }
+
+    /// The stages as the command ended, when the request does not have them.
+    fn last(&mut self) -> Option<Vec<asks::Stage>> {
+        let pid = self.pid?;
+        self.read(pid, true)
+    }
+}
+
+/// A line per run and per step of it, the runs it started after it.
+fn stages(runs: &[crate::status::feeds::FeedDetail]) -> Vec<asks::Stage> {
+    fn of(run: &crate::status::feeds::FeedDetail, out: &mut Vec<asks::Stage>) {
+        let link = |record: Option<&str>| run.links.iter().find(|l| l.record.as_deref() == record).map(|l| l.url.clone());
+        let state = match (&run.end, &run.root, run.condition) {
+            (Some(end), _, _) => end.state.clone(),
+            (None, Some(root), crate::status::feeds::FeedCondition::Running) => root.state.clone(),
+            (None, _, crate::status::feeds::FeedCondition::Running) => "working".into(),
+            _ => "error".into(),
+        };
+        let name = run.title.clone().unwrap_or_else(|| run.app.clone());
+        out.push(asks::Stage { state, text: name, url: link(None) });
+        for r in &run.records {
+            let mut text = r.title.clone().or_else(|| r.id.clone()).unwrap_or_default();
+            if let (Some(p), "working") = (r.progress, r.state.as_str()) {
+                text = format!("{} ({}%)", text, p);
+            }
+            out.push(asks::Stage { state: r.state.clone(), text, url: link(r.id.as_deref()) });
+        }
+        for child in &run.children {
+            of(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for run in runs {
+        of(run, &mut out);
+    }
+    out.truncate(STAGES);
+    out
 }
 
 // --- Claude Code's permission dialogs ------------------------------------------------
@@ -820,8 +937,38 @@ mod tests {
     #[test]
     fn the_command_runs_in_its_directory_and_its_exit_code_is_told() {
         let d = dir();
-        assert_eq!(execute("touch made && exit 3", &d), (3, "It ran and failed with exit code 3".into()));
+        assert_eq!(execute("touch made && exit 3", &d, |_| {}), (3, "It ran and failed with exit code 3".into()));
         assert!(d.join("made").is_file());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_running_command_is_told_its_process_and_its_stages_change_at_most_every_half_minute() {
+        let d = std::env::temp_dir().join(format!("twapp-progress-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut pids = Vec::new();
+        assert_eq!(execute("sleep 1.5", &d, |pid| pids.push(pid)).0, 0);
+        assert!(!pids.is_empty() && pids.iter().all(|p| *p == pids[0]), "{:?}", pids);
+
+        let feed = |name: &str| {
+            let fixture = std::fs::read_to_string(format!("{}/tests/fixtures/approvals/progress-{}.jsonl", env!("CARGO_MANIFEST_DIR"), name)).unwrap();
+            // Its process is this one, started before the run.
+            fixture.replace("PID", &std::process::id().to_string()).replace("\"AT\"", &format!("\"{}\"", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)))
+        };
+        let file = d.join("20990101T090000Z-shipit-1-r1.jsonl");
+        std::fs::write(&file, feed("blocked")).unwrap();
+        let mut progress = Progress::new(Some(d.clone()));
+        let first = progress.read(std::process::id(), false).expect("the first stages at once");
+        assert_eq!(first.iter().map(|s| (s.state.as_str(), s.text.as_str())).collect::<Vec<_>>(), vec![("working", "Release api"), ("blocked", "prd gate")]);
+        // Unchanged: nothing to write.
+        progress.read_at = None;
+        assert_eq!(progress.read(std::process::id(), false), None);
+        // Changed within the half minute: held, then given when the command ends.
+        std::fs::write(&file, feed("done")).unwrap();
+        progress.read_at = None;
+        assert_eq!(progress.read(std::process::id(), false), None);
+        assert_eq!(progress.last().map(|s| s[1].state.clone()), Some("done".into()));
+        assert_eq!(progress.last(), None, "given once");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

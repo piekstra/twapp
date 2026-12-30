@@ -31,6 +31,7 @@ fn decision(options: &[&str]) -> Ask {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
     }
@@ -1765,6 +1766,7 @@ fn slck_round_trip() {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
         stands_at: None,
     };
@@ -1862,9 +1864,18 @@ fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
     assert!(engine.urgent);
 
+    // What its programs report shows on the same card as it changes.
+    let stage = |state: &str, text: &str, url: Option<&str>| asks::Stage { state: state.into(), text: text.into(), url: url.map(str::to_string) };
+    world.change(&ask.id, |a| a.stages = vec![stage("working", "Release api <2.4.1>", Some("https://ci.example.com/runs/7")), stage("blocked", "prd gate", None)]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let shown = slack.text(&post.ts);
+    assert!(shown.contains(":large_blue_circle: <https://ci.example.com/runs/7|Release api &lt;2.4.1&gt;>\n:double_vertical_bar: prd gate"), "{}", shown);
+    assert_eq!(world.state().posts.len(), 1, "edited, not posted again");
+
     world.change(&ask.id, |a| a.result = Some("It ran and succeeded".into()));
     engine.tick(&world.host, chrono::Utc::now());
-    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\n:large_blue_circle:"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("prd gate\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
     assert!(!engine.urgent && world.state().posts[0].finished());
 }
 

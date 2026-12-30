@@ -742,6 +742,12 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   holds in memory, never one read back. `take` uses the approval under the
   asks lock: the request must be unchanged, closed by `user` or `slack`, and
   not used before (`delivered_at`). How the command ended goes into `result`.
+  While it runs, the waiter reads the session's status feeds every few
+  seconds and keeps the runs whose process is the command's or below it
+  (`FeedsReader::runs_below`), a run once found staying its after its process
+  ends. Their runs and steps go into `stages`, changed at most every 30
+  seconds (the first and the last at once), so the Slack card that shows them
+  under its outcome is edited in place no more often.
   It first asks the window `prompting`, so a window from before approvals
   refuses the request instead of showing it nowhere.
 - **Ending.** A request is `live` while its process runs and its time is not

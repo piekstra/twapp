@@ -303,6 +303,34 @@ impl FeedsReader {
         });
     }
 
+    /// The runs whose process is `root` or one below it, each with the runs
+    /// it started, oldest first. `seen` keeps the runs found on earlier
+    /// calls, since a process can be looked up only while it runs.
+    pub fn runs_below(&self, root: u32, procs: &ProcTable, here: &Here, seen: &mut std::collections::HashSet<String>) -> Vec<FeedDetail> {
+        let items: HashMap<&str, Item> = self
+            .files
+            .iter()
+            .filter_map(|(run, f)| {
+                let feed = f.feed.as_ref()?;
+                Some((run.as_str(), Item { feed, cond: feed.condition(here), modified: f.modified }))
+            })
+            .collect();
+        let mut roots: Vec<&str> = items
+            .keys()
+            .copied()
+            .filter(|run| !nested(&items, run))
+            .filter(|run| {
+                let below = seen.contains(*run) || u32::try_from(items[run].feed.run.pid).is_ok_and(|pid| pid == root || procs.is_descendant(pid, root));
+                if below {
+                    seen.insert(run.to_string());
+                }
+                below
+            })
+            .collect();
+        roots.sort_by_key(|run| millis(&items[run].feed.run.t));
+        roots.into_iter().map(|run| detail(&items, run, here)).collect()
+    }
+
     /// The agent's runs with the feed runs that came from them, and the feed
     /// runs that came from none listed on their own (`RunKind::Feed`):
     /// running ones after the agent's running ones, ended ones after the
@@ -837,6 +865,26 @@ mod tests {
 
     fn ids(records: &[FeedRecord]) -> Vec<&str> {
         records.iter().map(|r| r.id.as_deref().unwrap_or("")).collect()
+    }
+
+    #[test]
+    fn the_runs_below_a_process_are_found_and_kept_once_it_ends() {
+        let d = Dir::of(FIXTURES);
+        let mut reader = FeedsReader::default();
+        reader.read(&d.0);
+        let alive: HashSet<i64> = [4101, 4102].into_iter().collect();
+        let check = move |pid: i64, _: chrono::DateTime<chrono::FixedOffset>| alive.contains(&pid);
+        let here = Here { boot: "", pidns: "", alive: Some(&check), now: Some(now().into()) };
+        let mut seen = HashSet::new();
+        // The shell that ran the release: its run, with the run it started under it.
+        let runs = reader.runs_below(200, &ProcTable::parse(AGENT_PROCS), &here, &mut seen);
+        assert_eq!(runs.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(), vec![RELEASE]);
+        assert_eq!(runs[0].children.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(), vec![CHILD]);
+        // Another shell's process has none.
+        assert!(reader.runs_below(300, &ProcTable::parse(AGENT_PROCS), &here, &mut HashSet::new()).is_empty());
+        // Once its processes are gone, the run found before is still its.
+        let gone = ProcTable::parse("    1     0 100 0.0 launchd\n");
+        assert_eq!(reader.runs_below(200, &gone, &here, &mut seen).iter().map(|r| r.run.as_str()).collect::<Vec<_>>(), vec![RELEASE]);
     }
 
     #[test]

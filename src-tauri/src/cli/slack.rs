@@ -1279,9 +1279,41 @@ pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: 
     blocks.extend(body(ask, chosen, post));
     blocks.push(serde_json::json!({"type": "divider"}));
     blocks.push(section(outcome.clone()));
+    if let Some(stages) = stages(&ask.stages) {
+        blocks.push(section(stages));
+    }
     blocks.push(context(&[closed_by(ask, owner)]));
     let plain = unescape(&outcome).replace('*', "");
     Card { text: format!("{}. {}", summary_line(ask.kind, &ask.title, from), escape(&crate::summary::truncate_chars(&plain, 300))), blocks }
+}
+
+/// An approved command's stages, a line each with a mark for its state and
+/// a link where its program gave one, as many as fit.
+fn stages(stages: &[asks::Stage]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for (i, stage) in stages.iter().enumerate() {
+        let mark = match stage.state.as_str() {
+            "done" => ":white_check_mark:",
+            "working" => ":large_blue_circle:",
+            "blocked" => ":double_vertical_bar:",
+            "error" => ":x:",
+            _ => ":white_circle:",
+        };
+        let text = escape(&crate::summary::truncate_chars(&stage.text, 120));
+        let line = match stage.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+            Some(url) => format!("{} <{}|{}>", mark, escape(url), text),
+            None => format!("{} {}", mark, text),
+        };
+        let more = format!("and {} more", stages.len() - i);
+        if used + line.chars().count() + 1 + more.chars().count() > SECTION_CHARS {
+            lines.push(more);
+            break;
+        }
+        used += line.chars().count() + 1;
+        lines.push(line);
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// A decision's answer from a reply: a number or an option's own words pick
