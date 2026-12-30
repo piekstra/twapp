@@ -1876,6 +1876,26 @@ are woken (below); the rest resume only when selected.
 cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
 step from what the window sees of it.
 
+### Instructions changed
+
+An agent holds the twapp skill and `hub::SESSION_CONTEXT` as they were when
+it started, so after a new build a running session does not know what
+changed. `skills/twapp/CHANGES.md`, installed beside the skill, lists the
+changes agents should act on, newest first, one dated `##` entry each, and
+its first line records the digest of the skill and the context it describes;
+a test fails when either changes without the digest, so a change cannot ship
+without someone deciding whether it needs an entry. `gui/instructions.rs`
+keeps, in `~/.local/state/twapp/instructions.json`, the newest entry each
+session's agent knows: set when the window spawns its main tab, and when it
+is told. Every 10 seconds it picks the first session that waits for input
+out of view (`Hub::idle_out_of_view`) and knows an older entry, and sends it
+the lines of the entries since (at most six entries) with
+`send_blocker_update`, so a Codex session gets it through `cli::owed`; a
+session with no record (started before this existed) gets the entries of the
+last 14 days. One session is told every 30 seconds, since each message
+starts a turn. A suspended or closed session is not told: it starts with the
+new instructions.
+
 ### Free disk space
 
 `gui/disk_watch.rs` reads the home folder's disk every 10 seconds with

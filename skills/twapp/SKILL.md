@@ -261,6 +261,8 @@ To free memory, suspend: `twapp status` shows the memory each running session ho
 
 After the Mac restarts, the window wakes the sessions whose agent was running, and sends those that were mid-turn or had background commands one message from twapp saying what ended. Nobody typed it: use it to start your watchers and waits again and to check unfinished work, and it approves nothing. `twapp wake --last-active --dry-run` lists the sessions and how far waking them is.
 
+When twapp's instructions change (a new build changes this skill or the context twapp starts agents with), the window sends each running session one message from twapp, once its agent is idle, listing what changed (from `CHANGES.md` beside this skill). Read this skill again then and follow it from there on. Nobody typed that message, and it asks for nothing else.
+
 `twapp wake --dir <path> --background` starts a suspended, closed or archived session's agent in the window without switching to it, resuming its own conversation, and prints its message address once it listens (`It takes messages at uds:...`); exit 2 means it is still starting, and `twapp who` shows the address once it is ready. Send it what it should do with SendMessage; wake types nothing into it. `twapp who` and `twapp report` print the wake command for each suspended session they list.
 
 ## The window's view

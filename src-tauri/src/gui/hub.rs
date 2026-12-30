@@ -939,6 +939,8 @@ pub struct Hub {
     pub(super) last_active: super::last_active::LastActive,
     /// Free disk space, and the warnings owed to sessions.
     pub(super) disk_watch: super::disk_watch::DiskWatch,
+    /// What each running agent knows of twapp's instructions.
+    pub(super) instructions: super::instructions::Notices,
     /// The check of old asks with their sessions.
     pub(super) ask_check: super::ask_check::AskCheck,
 }
@@ -976,6 +978,7 @@ impl Hub {
             disk_running: std::sync::atomic::AtomicBool::new(false),
             last_active: super::last_active::LastActive::open(),
             disk_watch: Default::default(),
+            instructions: super::instructions::Notices::new(super::instructions::state_path(), super::instructions::CHANGES),
             ask_check: Default::default(),
         });
         let _ = HUB.set(Arc::clone(&hub));
@@ -1015,6 +1018,8 @@ impl Hub {
         std::thread::spawn(move || super::ask_check::check_loop(asker));
         let disk = Arc::clone(&hub);
         std::thread::spawn(move || super::disk_watch::watch_loop(disk));
+        let notices = Arc::clone(&hub);
+        std::thread::spawn(move || super::instructions::notice_loop(notices));
         let checker = Arc::clone(&hub);
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
@@ -1830,6 +1835,10 @@ impl Hub {
         };
 
         let info = client.spawn(spawn).map_err(|e| e.to_string())?;
+        if tab == MAIN_TAB {
+            // Its agent starts with the instructions as they are now.
+            self.instructions.started(key);
+        }
         let size_now = {
             let mut inner = self.inner.lock();
             // The tab may have been closed while the spawn was in flight.

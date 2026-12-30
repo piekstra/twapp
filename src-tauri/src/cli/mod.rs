@@ -2926,8 +2926,10 @@ fn cmd_rename_suggested() -> i32 {
 /// Files `install_skill` writes under a harness's `skills` directory.
 type SkillFiles = &'static [(&'static str, &'static str)];
 
-const SESSION_SKILL: SkillFiles =
-    &[("twapp/SKILL.md", include_str!("../../../skills/twapp/SKILL.md"))];
+const SESSION_SKILL: SkillFiles = &[
+    ("twapp/SKILL.md", include_str!("../../../skills/twapp/SKILL.md")),
+    ("twapp/CHANGES.md", include_str!("../../../skills/twapp/CHANGES.md")),
+];
 
 /// Claude only: it is about Claude logins and messages between Claude sessions.
 const SWITCH_LOGIN_SKILL: SkillFiles = &[
@@ -3686,9 +3688,11 @@ mod install_skill_tests {
             installed(&home),
             [
                 ".claude/skills/twapp/SKILL.md",
+                ".claude/skills/twapp/CHANGES.md",
                 ".claude/skills/twapp-switch-login/SKILL.md",
                 ".claude/skills/twapp-switch-login/stopped.py",
                 ".codex/skills/twapp/SKILL.md",
+                ".codex/skills/twapp/CHANGES.md",
             ]
         );
         assert!(installed(&home).is_empty());
@@ -3703,7 +3707,7 @@ mod install_skill_tests {
     #[test]
     fn a_harness_that_is_not_installed_gets_nothing() {
         let home = home(&[".codex"]);
-        assert_eq!(installed(&home), [".codex/skills/twapp/SKILL.md"]);
+        assert_eq!(installed(&home), [".codex/skills/twapp/SKILL.md", ".codex/skills/twapp/CHANGES.md"]);
         assert!(!home.join(".claude").exists());
         std::fs::remove_dir_all(&home).unwrap();
     }
