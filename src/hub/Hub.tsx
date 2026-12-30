@@ -27,7 +27,7 @@ import RestartNote from "./RestartNote";
 import DiskNote, { DiskAnnouncer, DiskFree, dismissAt, keptDismissal, noteShown } from "./DiskNote";
 import OwedNote from "./OwedNote";
 import SlackNote, { stoppedRoutes } from "./SlackNote";
-import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, byLane, type RunInSessionDetail, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
 import AskCard, { OPEN_ASKS_EVENT } from "./AskCard";
@@ -489,7 +489,7 @@ export default function Hub() {
   // command, with the session in view on its agent's tab.
   useEffect(() => {
     const run = (e: Event) => {
-      const { key, command, fail, settled } = (e as CustomEvent<{ key: string; command: string; fail: (why: string) => void; settled: () => void }>).detail;
+      const { key, command, fail, settled } = (e as CustomEvent<RunInSessionDetail>).detail;
       hubApi
         .runInSession(key, command)
         .then(() => {

@@ -1444,9 +1444,6 @@ impl Hub {
     pub fn type_shell_command(&self, key: &str, command: &str) -> Result<(), String> {
         let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
         let [prefix, paste] = shell_command_input(provider, command)?;
-        let write = |data: Vec<u8>| {
-            let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
-        };
         {
             // Checked, claimed and the prefix queued under one lock: `write`
             // marks the user's typing under it before it queues their keys,
@@ -1457,18 +1454,13 @@ impl Hub {
                 return Err(why.into());
             }
             (s.draft, s.claimed) = (true, true);
-            write(prefix);
+            self.write_claimed(key, prefix);
         }
         // A pause lets the harness switch modes before the paste arrives.
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let mut inner = self.inner.lock();
-        let s = inner.session(key).ok_or("no such session")?;
-        if !s.claimed {
+        if !self.paste_claimed(key, paste) {
             return Err("you typed in the session meanwhile, so the command was not pasted".into());
         }
-        // The prompt keeps its text, so it stays marked in use.
-        s.claimed = false;
-        write(paste);
         Ok(())
     }
 
@@ -1578,6 +1570,23 @@ impl Hub {
     /// nothing pressed, when the user typed since. Decided and queued under
     /// one lock: `write` marks typing under it before it queues the keys, so
     /// none can come between.
+    /// Queue bytes the window types under a claim, past `write`, so they
+    /// do not end it.
+    fn write_claimed(&self, key: &str, data: Vec<u8>) {
+        let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
+    }
+
+    /// Queue the rest of what the claim was for and end the claim, leaving
+    /// the input marked in use since it now holds text. False, and nothing
+    /// queued, when the user typed since. One lock, as in `enter_claimed`.
+    fn paste_claimed(&self, key: &str, data: Vec<u8>) -> bool {
+        let mut inner = self.inner.lock();
+        let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
+        s.claimed = false;
+        self.write_claimed(key, data);
+        true
+    }
+
     pub(super) fn enter_claimed(&self, key: &str) -> bool {
         let mut inner = self.inner.lock();
         let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };

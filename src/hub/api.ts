@@ -10,6 +10,14 @@ export const copyText = (text: string): Promise<void> =>
 export const RUN_IN_SHELL_EVENT = "twapp:run-in-shell";
 /** A command typed into the session's prompt as its harness's `!` command. */
 export const RUN_IN_SESSION_EVENT = "twapp:run-in-session";
+/** What `RUN_IN_SESSION_EVENT` carries: the command, and how to tell the
+ * button why it was refused and when it is done. */
+export interface RunInSessionDetail {
+  key: string;
+  command: string;
+  fail: (why: string) => void;
+  settled: () => void;
+}
 
 export type SessionState =
   | "starting"

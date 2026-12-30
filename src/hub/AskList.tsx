@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isImageFile } from "../utils/file";
 import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, askWhere, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, askWhere, type RunInSessionDetail, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -108,11 +108,14 @@ function CommandLine({ command, label, session, shell, onRead }: { command: stri
           type="button"
           className="button ghost small"
           aria-label={`Run in session: ${label}`}
-          disabled={typing}
+          // Not `disabled`, which would drop the keyboard focus on a refusal.
+          aria-disabled={typing}
           onClick={() => {
+            if (typing) return;
             setFailed(null);
             setTyping(true);
-            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail: { key: session.key, command, fail: setFailed, settled: () => setTyping(false) } }));
+            const detail: RunInSessionDetail = { key: session.key, command, fail: setFailed, settled: () => setTyping(false) };
+            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail }));
           }}
           title="Type this into the session's prompt as a ! command, for you to check and run with Enter. The agent sees what it prints."
         >

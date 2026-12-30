@@ -657,9 +657,9 @@ item: the session may be told twice, never not at all.
   three) typed as a key, which switches its input to shell mode, then the
   command pasted, for the user to run with Enter. It is typed only at an
   empty prompt with the turn ended, and marks the prompt in use so nothing
-  else is pasted over it. An action is marked done, optionally with a note pasted the same
-  way, or, when its session runs, handed back once its command was read to
-  the end: closed as done by the user with the note `asks::HANDED_BACK`
+  else is pasted over it. An action is marked done, optionally with a note
+  pasted into its input as a bracketed paste like a decision's answer, or,
+  when its session runs, handed back once its command was read to the end: closed as done by the user with the note `asks::HANDED_BACK`
   (`Ask::handed_back`; the session's own `action done` closes as the agent
   and refuses that note, so it cannot grant itself the go-ahead), and its message
   (`Ask::message`, which `action wait` also delivers) is "Do this yourself,
