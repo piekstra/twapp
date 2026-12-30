@@ -3733,7 +3733,9 @@ pub fn quick_task_open(data: Option<&crate::cli::session::SessionData>) -> bool 
 /// the answer), `done`, `dropped`, `here` (a follow-up picked up in its
 /// session) or `yours` (an action handed back for the session to do itself). With `send`, the outcome is pasted into
 /// the session for the user to submit; a decision is always sent when the
-/// session runs, since its work waits on the answer. To a Codex session the
+/// session runs, since its work waits on the answer. While a `wait` on the
+/// item runs, the wait gives the agent the outcome and the window pastes it
+/// only if the wait does not take it (`paste_unless_taken`). To a Codex session the
 /// window submits it itself (`cli::owed`), running or not. Returns whether it
 /// was pasted.
 #[tauri::command]
@@ -3781,12 +3783,59 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         return owed.map(|_| false).map_err(|e| format!("recorded, but not sent to the session: {}", e));
     }
     let send = send && hub.is_hosted_running(&key);
+    if send && ask.waited_on() {
+        // The agent's `twapp ... wait` gives it the answer, so pasting it too
+        // would leave a second copy at the prompt. It is pasted only once the
+        // answer is no longer left to the wait (`Ask::left_to_wait`) and the
+        // wait has not taken it. A window that quits meanwhile pastes nothing;
+        // the wait still gives it unless it ends first. An item closed again
+        // since (a changed answer) is the newer close's to deliver.
+        let (dir, id, closed_at) = (key.clone(), ask.id.clone(), ask.closed_at.clone());
+        std::thread::spawn(move || {
+            let pasted = paste_unless_taken(
+                || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id && a.closed_at == closed_at),
+                || {
+                    if let Some(hub) = self::hub().filter(|h| h.is_hosted_running(&dir)) {
+                        hub.write(&dir, MAIN_TAB, paste_bytes(&text));
+                    }
+                },
+                std::time::Duration::from_secs(1),
+                chrono::Utc::now,
+            );
+            if pasted {
+                log::info!("{}: the session's wait did not take the answer to {}; pasted it", dir, id);
+            }
+        });
+        hub.emit_changed();
+        return Ok(false);
+    }
     if send {
-        let paste = format!("\x1b[200~{}\x1b[201~", text);
-        hub.write(&key, MAIN_TAB, paste.into_bytes());
+        hub.write(&key, MAIN_TAB, paste_bytes(&text));
     }
     hub.emit_changed();
     Ok(send)
+}
+
+/// Check the item every `every` until a wait took it (`delivered_at`) or it
+/// was removed, or it is no longer left to the wait (`Ask::left_to_wait`), in
+/// which case `paste` runs. Returns whether it pasted.
+fn paste_unless_taken(
+    load: impl Fn() -> Option<crate::cli::asks::Ask>,
+    paste: impl FnOnce(),
+    every: std::time::Duration,
+    now: impl Fn() -> chrono::DateTime<chrono::Utc>,
+) -> bool {
+    loop {
+        std::thread::sleep(every);
+        let Some(ask) = load() else { return false };
+        if ask.delivered_at.is_some() {
+            return false;
+        }
+        if !ask.left_to_wait(now()) {
+            paste();
+            return true;
+        }
+    }
 }
 
 /// Send a Codex session again what has not reached it.
@@ -4338,6 +4387,57 @@ pub async fn hub_triage() -> Result<crate::summary::Triage, String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn answered(waiter: Option<u32>, delivered: bool, closed_ago: i64) -> crate::cli::asks::Ask {
+        let closed = (chrono::Utc::now() - chrono::TimeDelta::seconds(closed_ago)).to_rfc3339();
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "kind": "decision", "title": "t", "status": "done", "created_at": "", "closed_at": closed,
+            "waiter": waiter, "delivered_at": if delivered { Some("2030-01-01T00:00:00Z") } else { None },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_answer_is_pasted_as_written() {
+        let ask = answered(None, false, 0);
+        let mut ask = ask;
+        ask.answer = Some("Leave it with Aaron.\n\tThen check the widgets.".into());
+        let text = ask.message();
+        assert_eq!(super::paste_bytes(&text), format!("\x1b[200~{}\x1b[201~", text).into_bytes(), "a decision's message has no control characters to drop");
+        assert_eq!(super::paste_bytes("a\x1b[201~b"), b"\x1b[200~a[201~b\x1b[201~".to_vec(), "text cannot end the paste");
+    }
+
+    #[test]
+    fn an_answer_a_wait_takes_is_not_pasted_too() {
+        let tick = std::time::Duration::from_millis(1);
+        let me = std::process::id();
+        let at = |secs: i64| move || chrono::Utc::now() + chrono::TimeDelta::seconds(secs);
+        // The wait takes it on its next read: nothing is pasted.
+        let reads = std::cell::Cell::new(0);
+        let mut pasted = false;
+        let load = || {
+            reads.set(reads.get() + 1);
+            Some(answered(Some(me), reads.get() > 2, 0))
+        };
+        assert!(!super::paste_unless_taken(load, || pasted = true, tick, at(0)));
+        assert!(!pasted);
+        // The wait ends without taking it: pasted.
+        let mut pasted = false;
+        assert!(super::paste_unless_taken(|| Some(answered(None, false, 0)), || pasted = true, tick, at(0)));
+        assert!(pasted);
+        // The wait runs but has not taken it by WAIT_FIRST after the answer:
+        // pasted then, and not a read before.
+        let clock = std::cell::Cell::new(0i64);
+        let mut pasted_at = None;
+        let now = || {
+            clock.set(clock.get() + 1);
+            chrono::Utc::now() + chrono::TimeDelta::seconds(clock.get())
+        };
+        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false, 0)), || pasted_at = Some(clock.get()), tick, now));
+        assert_eq!(pasted_at, Some(crate::cli::asks::WAIT_FIRST.num_seconds()));
+        // Removed meanwhile: nothing to paste.
+        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick, at(0)));
+    }
 
     #[test]
     fn only_typing_leaves_a_draft() {

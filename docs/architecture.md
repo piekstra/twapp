@@ -635,7 +635,7 @@ binary (`~/.config/twapp/bin/twapp` points into the app), so they differ only
 between an install and the window's restart. Meanwhile a window from before
 `wait` ignores `delivered_at` and pastes the answer as well, and its own
 writes drop `waiter` and `delivered_at`, which turns the handoff off for that
-item: the session may be told twice, never not at all.
+item: the session may be told twice. One case can tell it not at all: a decision answered in the window while a wait runs is pasted later only by the running window (below), so a window that quits within those seconds while the wait also ends without printing leaves it untold; the answer still shows in the window and in `twapp decision list`.
 
 - **Window.** The panel's For you line counts a session's open items and
   opens them in the session details dialog; the
@@ -649,7 +649,10 @@ item: the session may be told twice, never not at all.
   (`hub/cardItems.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
-  into its input with a bracketed paste for the user to submit; to a Codex
+  into its input with a bracketed paste for the user to submit, unless a
+  `wait` on it runs: that wait gives the agent the answer, so the window
+  pastes it only if the wait ends without taking it (`delivered_at` unset) or
+  has not taken it ten seconds after the answer (`Ask::left_to_wait`, the rule the Slack engine follows too; `paste_unless_taken`). That deferred paste lives only in the running window: a window that quits within those seconds pastes nothing, and the wait, when it is still running, still gives the answer; to a Codex
   session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session

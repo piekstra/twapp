@@ -214,6 +214,19 @@ impl Ask {
         self.waiter.is_some_and(process_runs)
     }
 
+    /// Whether a closed item's outcome is still left to its running `wait`:
+    /// the wait reads the file every two seconds, so it gets the first
+    /// `WAIT_FIRST` after the close. Past that, or once the wait has ended,
+    /// the window gives the outcome itself (told twice rather than not at all).
+    pub fn left_to_wait(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.waited_on()
+            && self
+                .closed_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|at| now - at.with_timezone(&chrono::Utc) < WAIT_FIRST)
+    }
+
     pub fn close(&mut self, status: AskStatus, answer: Option<&str>, by: &str) {
         self.status = status;
         self.closed_at = Some(chrono::Utc::now().to_rfc3339());
@@ -898,6 +911,10 @@ fn update_locked(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(
 
 /// How often `wait` rereads the asks file: a local read, so a short one.
 const WAIT_POLL: Duration = Duration::from_secs(2);
+
+/// How long a running `wait` has to take an outcome before the window (its
+/// card or the Slack engine) gives it to the session itself.
+pub const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 
 /// Block until the item is answered, done or dropped, wherever that
 /// happens (the window, Slack, the agent), and hand the text the session
