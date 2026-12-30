@@ -92,20 +92,28 @@ pub fn classify_ticket_ref(
     }
 }
 
-/// A ticket reference in a pasted link: a Jira issue page (`/browse/KEY`, or
-/// a board or search URL with `selectedIssue=KEY`) or a GitHub issue or pull
-/// request (`github.com/owner/repo/issues/N`).
-fn ref_from_url(input: &str) -> Option<TicketRef> {
+/// What a pasted link names, from one reading of it: the host (lowercase)
+/// and the ticket, with whether a GitHub one is an issue or a pull request.
+struct Link {
+    host: String,
+    ticket: TicketRef,
+    github_issue: bool,
+}
+
+fn parse_link(input: &str) -> Option<Link> {
     let rest = input.strip_prefix("https://").or_else(|| input.strip_prefix("http://"))?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let path = path.split('#').next().unwrap_or(path);
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if host == "github.com" || host == "www.github.com" {
         return match segments.as_slice() {
-            [owner, repo, "issues" | "pull", number, ..] if number.chars().all(|c| c.is_ascii_digit()) => {
-                Some(TicketRef::GitHub(format!("{}/{}#{}", owner, repo, number)))
-            }
+            [owner, repo, kind @ ("issues" | "pull"), number, ..] if number.chars().all(|c| c.is_ascii_digit()) => Some(Link {
+                ticket: TicketRef::GitHub(format!("{}/{}#{}", owner, repo, number)),
+                github_issue: *kind == "issues",
+                host,
+            }),
             _ => None,
         };
     }
@@ -126,32 +134,35 @@ fn ref_from_url(input: &str) -> Option<TicketRef> {
         .filter_map(|pair| pair.split_once('='))
         .find(|(k, v)| *k == "selectedIssue" && is_key(v))
         .map(|(_, v)| v.to_string());
-    browsed.or(selected).map(|key| TicketRef::Jira(key.to_ascii_uppercase()))
+    browsed.or(selected).map(|key| Link { host, ticket: TicketRef::Jira(key.to_ascii_uppercase()), github_issue: false })
+}
+
+/// A ticket reference in a pasted link: a Jira issue page (`/browse/KEY`, or
+/// a board or search URL with `selectedIssue=KEY`) or a GitHub issue or pull
+/// request (`github.com/owner/repo/issues/N`).
+fn ref_from_url(input: &str) -> Option<TicketRef> {
+    parse_link(input).map(|l| l.ticket)
 }
 
 /// The ticket a link names when the window can show it in place of the
 /// browser: a GitHub issue (a pull request has its own view), or an issue on
 /// the Jira site jtk reads (`jira_base`'s host), never another site's issue
-/// with the same key.
+/// with the same key. `jira_base` is called only for a Jira link.
 pub fn preview_ref(url: &str, jira_base: impl FnOnce() -> Option<String>) -> Option<TicketRef> {
-    let url = url.trim();
-    let host = |u: &str| {
-        let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"))?;
-        Some(rest.split(['/', '?', '#']).next().unwrap_or(rest).to_ascii_lowercase())
-    };
-    match ref_from_url(url)? {
-        TicketRef::GitHub(id) => {
-            // `owner/repo/issues/N`: the third segment, so a repository named
-            // "issues" does not make its pull requests issues.
-            let rest = url.split_once("://").map_or(url, |(_, r)| r);
-            let path = rest.split(['?', '#']).next().unwrap_or(rest);
-            (path.split('/').filter(|s| !s.is_empty()).nth(3) == Some("issues")).then_some(TicketRef::GitHub(id))
-        }
-        TicketRef::Jira(key) => {
-            let base = host(&jira_base()?)?;
-            (host(url)? == base).then_some(TicketRef::Jira(key))
+    let link = parse_link(url.trim())?;
+    match link.ticket {
+        TicketRef::GitHub(_) => link.github_issue.then_some(link.ticket),
+        TicketRef::Jira(_) => {
+            let base = jira_base()?;
+            let base = parse_host(&base)?;
+            (link.host == base).then_some(link.ticket)
         }
     }
+}
+
+fn parse_host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://"))?;
+    Some(rest.split(['/', '?', '#']).next().unwrap_or(rest).to_ascii_lowercase())
 }
 
 /// Fetch the ticket `url` names for the window's preview; `None` when the

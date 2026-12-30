@@ -21,11 +21,18 @@ export default function TicketView({ url, onClose }: Props) {
   // Once only: the dev server runs effects twice.
   const sentOn = useRef(false);
 
+  // Each load is numbered; a reply to an older one, or one arriving after
+  // the view closed, is dropped, so it cannot open the browser or close a
+  // newer view.
+  const latest = useRef(0);
   const load = useCallback(() => {
+    const id = ++latest.current;
+    const current = () => latest.current === id;
     setLoading(true);
     setError(null);
     invoke<TicketInfo | null>("preview_ticket", { url })
       .then((t) => {
+        if (!current()) return;
         if (t) setTicket(t);
         else {
           if (!sentOn.current) openUrl(url).catch(console.error);
@@ -33,10 +40,15 @@ export default function TicketView({ url, onClose }: Props) {
           onClose();
         }
       })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
+      .catch((e) => current() && setError(String(e)))
+      .finally(() => current() && setLoading(false));
   }, [url, onClose]);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    return () => {
+      latest.current++;
+    };
+  }, [load]);
   // Focus goes into the view, and back to where it was (the link) once it closes.
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
