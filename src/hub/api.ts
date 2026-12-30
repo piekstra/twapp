@@ -370,7 +370,11 @@ export interface Ask {
   dialog?: boolean;
   /** For a decision: the teammates it asks in Slack (`--ask`), whose answer closes it. */
   asked?: { id: string; name: string }[];
+  /** For a follow-up: how large its agent judged it (`--size`); none is a regular session. */
+  size?: FollowupSize | null;
 }
+
+export type FollowupSize = "quick" | "regular" | "effort";
 
 /** Whether a decision asks a teammate rather than the user. */
 export function isAskedOfTeammate(ask: Ask): boolean {

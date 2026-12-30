@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { SessionView } from "./api";
-import { keptOpenBy } from "./quickTask";
+import { followupStart, keptOpenBy } from "./quickTask";
 
 const ask = (kind: string) => ({ kind });
 const waiting = (asks: unknown[], blockers: unknown[] = []) =>
@@ -18,4 +18,11 @@ it("counts each kind that keeps a done task in the window", () => {
   expect(keptOpenBy(waiting([ask("followup"), ask("decision"), ask("action"), ask("action")], [{}, {}]))).toBe(
     "1 decision, 2 actions, 1 follow-up, 2 blockers",
   );
+});
+
+it("names what starting a follow-up makes, by its size", () => {
+  expect(followupStart("quick").label).toBe("Start a quick task");
+  expect(followupStart("effort").label).toBe("Start an effort");
+  expect(followupStart("regular").label).toBe("Start a session");
+  expect(followupStart(undefined).label).toBe("Start a session");
 });

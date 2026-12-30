@@ -225,6 +225,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         asked: Vec::new(),
         answered_by: None,
         on_github: None,
+        size: None,
         })
     })
 }
