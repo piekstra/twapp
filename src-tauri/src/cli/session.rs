@@ -113,6 +113,13 @@ pub struct SessionData {
     /// key (`hub::session_key`). The window lists this session under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The Slack route (`slack_asks.routes`, by name) this session's asks go
+    /// to whatever its name, effort or directory: set on a session started
+    /// for a request written in that route's requests channel
+    /// (`cli::slack::requests`). A route by that name no longer configured
+    /// counts as unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_route: Option<String>,
     /// Set by `twapp ungroup`, **Show on its own** in the window and `twapp
     /// work --separate`: the session is listed on its own by choice, so
     /// `twapp group --backfill` leaves it alone. `twapp group --under`
@@ -147,6 +154,7 @@ impl SessionData {
             quick_task: None,
             started_by: None,
             ungrouped: None,
+            slack_route: None,
         }
     }
 
@@ -750,6 +758,7 @@ mod tests {
             quick_task: None,
             started_by: None,
             ungrouped: None,
+            slack_route: None,
         }
     }
 
@@ -817,6 +826,7 @@ mod tests {
             quick_task: None,
             started_by: None,
             ungrouped: None,
+            slack_route: None,
         };
 
         assert_eq!(
@@ -854,6 +864,7 @@ mod tests {
             quick_task: None,
             started_by: None,
             ungrouped: None,
+            slack_route: None,
         };
 
         assert!(data.needs_migration(AgentProvider::Codex));

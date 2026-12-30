@@ -871,6 +871,31 @@ in `config.yaml` sets at least one route.
   answer and the same words typed by a person still are. A build from before
   reminders does not know them: going back to one with a reminder unread in
   an open item's thread would read it as the owner's reply.
+- **Requests channels.** A route's `requests:` (`SlackRequests`: a channel,
+  its name, and the routing model) is read by its own loop
+  (`gui/requests.rs`, every 20 seconds), apart from the decisions' engine,
+  so a routing call never holds up an answer. `cli/slack/requests.rs` keeps
+  `requests.json` beside `state.json`: each channel's cursor (the newest
+  top-level post read, from `slck messages history -o table`; a channel
+  never read, or changed, is followed from that moment) and its requests.
+  Only the route owner's posts become requests. One a pass is routed:
+  :eyes:, its permalink, then `summary::route::route_with`, one headless call
+  (sonnet for Claude unless the route names a model, metered as
+  `requests`) given the route's sessions (`route_for`, so the same sessions
+  whose asks go there) as short ids with their summary, which answers
+  `session`, `new` or `ask`; a session id it was not given becomes `ask`.
+  A placed request keeps what its session is owed until `Desk::ready` (the
+  turn has ended, or a Codex session, which `owed` queues for), waking a
+  session whose agent does not run once; a new one is started by
+  `sessions::start_for_request`, pinned to the route
+  (`SessionData::slack_route`, which `route_for` takes before any pattern)
+  before its agent starts. A question takes the owner's reply in the thread
+  (`pick`: a number, `new`, `skip`, or the one session a name fits). The
+  owner's later replies in a placed request's thread are owed to its session
+  for `FOLLOW_FOR`, 48 hours. A routing call that fails is tried three
+  times, then the thread asks; a channel whose call fails backs off as a
+  route does, half an hour after one that hung. Nothing is posted twice on
+  purpose, but a reply whose call hung is tried again and may show twice.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
@@ -1188,7 +1213,10 @@ in `config.yaml` sets at least one route.
     route, message ts and permalink, the newest reply seen, and an answer
     waiting for its session; and the unconfirmed sends;
   - `slack.log`: posts, answers and ignored replies;
-  - `bump/`: one file for each `twapp decision bump` not yet posted.
+  - `bump/`: one file for each `twapp decision bump` not yet posted;
+  - `requests.json`: each requests channel's cursor, last error and
+    requests (where each went, what its session is still owed), kept 30
+    days after they finish.
 
   Each post in `state.json` also keeps its reminders: how many the route
   posted, when the last one went, and their texts.

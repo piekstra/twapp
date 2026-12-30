@@ -730,6 +730,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: None }],
         invalid_people: vec![],
         remind: None,
+        requests: None,
     }
 }
 
@@ -1686,7 +1687,7 @@ fn routes_match_by_effort_name_directory_or_repository_then_default() {
     studio.repos = vec!["owner/app".into(), "tool-cli".into()];
     let mut personal = route("personal", "C2", "U2");
     personal.efforts.clear();
-    let facts = |dir: &'static str, name: &'static str, effort: Option<&'static str>, repos: &'static [String]| SessionFacts { dir, name, effort, repos };
+    let facts = |dir: &'static str, name: &'static str, effort: Option<&'static str>, repos: &'static [String]| SessionFacts { dir, name, effort, repos, pinned: None };
     let none: &[String] = &[];
     let routes = vec![studio.clone(), personal.clone()];
     let name_of = |f: &SessionFacts| route_for(&routes, f).map(|r| r.name.clone());
@@ -1710,7 +1711,7 @@ fn a_session_matching_two_routes_shows_the_other() {
     let mut b = route("b", "C2", "U2");
     b.efforts = vec!["Clock*".into()];
     let routes = vec![a, b];
-    let facts = SessionFacts { dir: "/x", name: "clock work", effort: Some("Clock work"), repos: &[] };
+    let facts = SessionFacts { dir: "/x", name: "clock work", effort: Some("Clock work"), repos: &[], pinned: None };
     assert_eq!(route_for(&routes, &facts).map(|r| r.name.as_str()), Some("a"), "the first in config.yaml wins");
     assert_eq!(also_matching(&routes, &facts, &routes[0]), vec!["b".to_string()]);
 
@@ -1723,6 +1724,19 @@ fn a_session_matching_two_routes_shows_the_other() {
     assert_eq!((shown.route.as_deref(), shown.also.clone()), (Some("a"), vec!["b".to_string()]));
     let log = std::fs::read_to_string(world.dir.join("state/slack.log")).unwrap();
     assert!(log.contains("matches routes a and b; posting to a"), "{}", log);
+}
+
+#[test]
+fn a_session_pinned_to_a_route_goes_there_whatever_else_it_matches() {
+    let mut a = route("a", "C1", "U1");
+    a.names = vec!["*clock*".into()];
+    let b = route("b", "C2", "U2");
+    let routes = vec![a, b];
+    let pinned = SessionFacts { dir: "/x", name: "clock work", effort: None, repos: &[], pinned: Some("b") };
+    assert_eq!(route_for(&routes, &pinned).map(|r| r.name.as_str()), Some("b"));
+    assert!(also_matching(&routes, &pinned, &routes[1]).is_empty(), "a pin is no overlap to show");
+    let gone = SessionFacts { pinned: Some("removed"), ..pinned };
+    assert_eq!(route_for(&routes, &gone).map(|r| r.name.as_str()), Some("a"), "a pin to a route no longer configured counts as none");
 }
 
 #[test]

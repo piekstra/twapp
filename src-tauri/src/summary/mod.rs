@@ -7,6 +7,7 @@ pub mod cache;
 pub mod condense;
 pub mod efforts;
 pub mod queue;
+pub mod route;
 pub mod runner;
 pub mod triage;
 pub mod usage;

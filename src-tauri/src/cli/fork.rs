@@ -210,6 +210,7 @@ pub fn prepare_fork_session(
                 quick_task: None,
                 started_by: None,
                 ungrouped: None,
+                slack_route: None,
             },
         )
     } else {
@@ -259,6 +260,7 @@ pub fn prepare_fork_session(
                 quick_task: None,
                 started_by: None,
                 ungrouped: None,
+                slack_route: None,
             },
         )
     };

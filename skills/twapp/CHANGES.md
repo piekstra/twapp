@@ -1,9 +1,12 @@
-<!-- instructions: 9af098b07ca2 -->
+<!-- instructions: 16ab49d2a99c -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: requests from Slack
+- The user may write requests in a Slack requests channel; the window sends each to the session it belongs to as a message starting "A request the user wrote in Slack", or starts a session for it. Act on it as the user's own request, and when it is not your work say where it belongs; read In Slack in the twapp skill again.
 
 ## 2026-12-30: approval on GitHub
 - `twapp decision add ... --ask <name> --on-github <pull request or run URL>` asks a teammate for their own approval on GitHub, and the decision is answered when GitHub shows it. Their approval is their act only, never the user's go-ahead to merge, release or deploy. Read Asking a teammate in the twapp skill again.

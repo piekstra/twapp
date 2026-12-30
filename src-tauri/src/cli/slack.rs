@@ -70,6 +70,7 @@ use super::presence::{Away, Signals};
 
 pub mod clicks;
 mod links;
+pub mod requests;
 
 /// What an error says when `slck` itself could not be run.
 const NOT_STARTED: &str = "starting slck";
@@ -919,18 +920,32 @@ pub struct SessionFacts<'a> {
     pub effort: Option<&'a str>,
     /// `owner/repo` of the repositories in the session's directory.
     pub repos: &'a [String],
+    /// The route the session is pinned to (`SessionData::slack_route`).
+    pub pinned: Option<&'a str>,
 }
 
 /// The route a session's decisions and actions go to: the first route with
 /// a pattern that matches it, or else the default route; none without one.
 pub fn route_for<'a>(routes: &'a [SlackRoute], facts: &SessionFacts) -> Option<&'a SlackRoute> {
-    routes.iter().find(|r| matches_route(r, facts)).or_else(|| routes.iter().find(|r| r.default))
+    facts
+        .pinned
+        .and_then(|name| routes.iter().find(|r| r.name == name))
+        .or_else(|| routes.iter().find(|r| matches_route(r, facts)))
+        .or_else(|| routes.iter().find(|r| r.default))
 }
 
 /// The other routes whose patterns match the session as well: the first
 /// match wins, and these are shown so a session that spans two is seen.
 pub fn also_matching(routes: &[SlackRoute], facts: &SessionFacts, chosen: &SlackRoute) -> Vec<String> {
+    if facts.pinned == Some(chosen.name.as_str()) {
+        return Vec::new();
+    }
     routes.iter().filter(|r| r.name != chosen.name && matches_route(r, facts)).map(|r| r.name.clone()).collect()
+}
+
+/// The route the session in `dir` is pinned to, if any.
+pub fn pinned_route(dir: &Path) -> Option<String> {
+    super::session::read_session(dir).ok().and_then(|d| d.slack_route)
 }
 
 fn matches_route(route: &SlackRoute, facts: &SessionFacts) -> bool {
@@ -2268,7 +2283,8 @@ impl<S: Slack> Engine<S> {
             let name = host.name(session);
             let effort = host.effort(session);
             let repos = self.repos(session);
-            let facts = SessionFacts { dir: session, name: &name, effort: effort.as_deref(), repos: &repos };
+            let pinned = pinned_route(Path::new(session));
+            let facts = SessionFacts { dir: session, name: &name, effort: effort.as_deref(), repos: &repos, pinned: pinned.as_deref() };
             let route = route_for(&self.routes, &facts).cloned();
             let also = route.as_ref().map(|r| also_matching(&self.routes, &facts, r)).unwrap_or_default();
             if self.spanning.get(session) != Some(&also) {
@@ -3797,15 +3813,22 @@ pub enum SlackCommands {
         #[arg(long)]
         route: Option<String>,
     },
+    /// Show each route's requests channel and where its recent requests went
+    Requests {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The route of the session in `dir`, as the window finds it, and the other
 /// routes it matches too.
 pub fn route_of_dir(routes: &[SlackRoute], dir: &Path, effort: Option<&str>) -> (Option<SlackRoute>, Vec<String>) {
     let key = crate::gui::hub::session_key(&dir.to_string_lossy());
-    let name = super::session::read_session(Path::new(&key)).map(|d| d.name).unwrap_or_default();
+    let data = super::session::read_session(Path::new(&key)).ok();
+    let name = data.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+    let pinned = data.and_then(|d| d.slack_route);
     let repos = repos_of(Path::new(&key));
-    let facts = SessionFacts { dir: &key, name: &name, effort, repos: &repos };
+    let facts = SessionFacts { dir: &key, name: &name, effort, repos: &repos, pinned: pinned.as_deref() };
     let route = route_for(routes, &facts).cloned();
     let also = route.as_ref().map(|r| also_matching(routes, &facts, r)).unwrap_or_default();
     (route, also)
@@ -3867,6 +3890,9 @@ fn on_off(on: bool) -> &'static str {
 pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<String>) -> i32 {
     let path = state_path();
     let routes = super::config::get_slack_routes();
+    if let SlackCommands::Requests { json } = command {
+        return requests::show(&routes, &requests::read_state(&requests::state_path()), json, chrono::Utc::now());
+    }
     let state = match (read_state(&path), &command) {
         (Ok(state), _) => state,
         // A route comes from config.yaml and the session alone, so it is
@@ -4012,6 +4038,8 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
             println!("Asked the window to start calls again on {}; it does within 20 seconds while it runs.", wanted.join(", "));
             0
         }
+        // Answered before the state is read.
+        SlackCommands::Requests { .. } => 0,
     }
 }
 

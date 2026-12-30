@@ -1248,6 +1248,7 @@ pub fn create_session_core(
             &crate::gui::hub::session_key(&work_dir.to_string_lossy()),
         ),
         ungrouped: new.separate.then_some(true),
+        slack_route: None,
     };
     session::write_session(&work_dir, &session_data)?;
 
@@ -1705,6 +1706,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             // Forked in place: the same directory, so the same place in the list.
             started_by: session_data.started_by,
             ungrouped: session_data.ungrouped,
+            slack_route: session_data.slack_route,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {

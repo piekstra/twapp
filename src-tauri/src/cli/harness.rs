@@ -455,6 +455,7 @@ mod tests {
             quick_task: None,
             started_by: None,
             ungrouped: None,
+            slack_route: None,
         }
     }
 

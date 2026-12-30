@@ -1032,6 +1032,8 @@ impl Hub {
         std::thread::spawn(move || super::watch::watch_loop(watcher));
         let slack = Arc::clone(&hub);
         std::thread::spawn(move || super::slack::slack_loop(slack));
+        let requests = hub.clone();
+        std::thread::spawn(move || super::requests::requests_loop(requests));
         let owed = Arc::clone(&hub);
         std::thread::spawn(move || super::owed::send_loop(owed));
         let pulls = Arc::clone(&hub);
@@ -2602,6 +2604,26 @@ impl Hub {
             }
             std::thread::sleep(Duration::from_secs(600));
         }
+    }
+
+    /// Each hosted session as a request in a Slack requests channel is
+    /// routed by: its name, state and current summary.
+    pub fn request_views(&self) -> Vec<super::requests::RequestView> {
+        let inner = self.inner.lock();
+        inner
+            .sessions
+            .iter()
+            .map(|s| {
+                let summary = s.current_summary();
+                super::requests::RequestView {
+                    key: s.key.clone(),
+                    name: s.view().name,
+                    state: s.status.state.as_str().to_string(),
+                    headline: summary.map(|x| x.headline.clone()).or_else(|| s.status.title.clone()).unwrap_or_default(),
+                    doing: summary.map(|x| x.doing.clone()).unwrap_or_default(),
+                }
+            })
+            .collect()
     }
 
     pub fn triage(&self) -> Result<crate::summary::Triage, String> {

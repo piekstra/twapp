@@ -475,6 +475,35 @@ pub async fn start_disk_cleanup() -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Start a session in the background for a request written in a Slack
+/// requests channel (`cli::slack::requests`), on `brief`, pinned to the
+/// route `route` so its asks go back to that workspace. Named `name`, or the
+/// first free variant of it. Returns its key and name.
+pub(crate) fn start_for_request(route: &str, name: &str, brief: &str) -> Result<(String, String), String> {
+    let hub = super::hub::hub().ok_or_else(|| "hub is not running".to_string())?;
+    let provider = launchable(crate::cli::config::GlobalConfig::load()?.agent_provider)?;
+    let name = crate::cli::unused_session_name(name)?;
+    let result = crate::cli::create_session_core(
+        None,
+        Some(name),
+        None,
+        None,
+        provider,
+        false,
+        None,
+        None,
+        false,
+        crate::cli::NewSession { brief: Some(brief.to_string()), separate: true, ..Default::default() },
+    )?;
+    // Pinned before its agent starts, so its first ask finds the route.
+    let dir = std::path::Path::new(&result.directory);
+    let mut data = crate::cli::session::read_session(dir)?;
+    data.slack_route = Some(route.to_string());
+    crate::cli::session::write_session(dir, &data)?;
+    let key = hub.open_argv(&result.app_args, false)?;
+    Ok((key, result.name))
+}
+
 #[tauri::command]
 pub async fn create_and_launch_session(
     ticket: Option<String>,
@@ -1311,6 +1340,7 @@ fn imported_session_data(
         quick_task: None,
         started_by: None,
         ungrouped: None,
+        slack_route: None,
     }
 }
 

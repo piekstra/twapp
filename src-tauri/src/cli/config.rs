@@ -447,6 +447,36 @@ pub struct SlackRoute {
     pub invalid_people: Vec<String>,
     /// When it reminds the user of an item still open; none when off.
     pub remind: Option<SlackRemind>,
+    /// The channel where the owner writes requests for the sessions
+    /// (`cli::slack::requests`); none when the route has none.
+    pub requests: Option<SlackRequests>,
+}
+
+/// A route's requests channel: the owner's top-level posts there go to the
+/// route's session that owns their subject, or start a new one.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SlackRequests {
+    /// The channel id.
+    pub channel: String,
+    /// The channel's name, as the owner is shown it.
+    pub channel_name: Option<String>,
+    /// The model that picks the session, for the summaries' harness; its
+    /// own default when unset (`summary::route::DEFAULT_MODEL`).
+    pub model: Option<String>,
+}
+
+/// `requests:` is a channel id, or a mapping of `channel:` and the optional
+/// `channel_name:` and `model:`. A channel id is the only check: one that
+/// does not start with C or G is left out.
+fn parse_requests(value: Option<&serde_yaml::Value>) -> Option<SlackRequests> {
+    let text = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let (channel, channel_name, model) = match value? {
+        serde_yaml::Value::String(id) => (Some(id.trim().to_string()), None, None),
+        serde_yaml::Value::Mapping(m) => (text(m.get("channel")), text(m.get("channel_name")), text(m.get("model"))),
+        _ => return None,
+    };
+    let channel = channel.filter(|c| (c.starts_with('C') || c.starts_with('G')) && c.len() > 1 && c.chars().all(|ch| ch.is_ascii_alphanumeric()))?;
+    Some(SlackRequests { channel, channel_name: channel_name.map(|c| c.trim_start_matches('#').to_string()), model })
 }
 
 /// One of a route's `people:`: a name sessions ask by, and the Slack user id
@@ -599,6 +629,7 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
                 .collect(),
             invalid_people: listed.iter().filter(|(_, id, _)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _, _)| name.clone()).collect(),
             remind: parse_remind(entry.get("remind"), section.get("remind")),
+            requests: parse_requests(entry.get("requests")),
         });
     }
     routes
@@ -1102,6 +1133,20 @@ mod slack_routes_tests {
         assert_eq!(of("", "      remind:\n        quiet: false\n").unwrap().quiet, None);
         let wrong = of("", "      remind:\n        after: soon\n        times: 0\n        quiet: late\n").unwrap();
         assert_eq!(wrong, default, "what does not parse keeps the default");
+    }
+
+    #[test]
+    fn a_route_takes_a_requests_channel_by_id_or_with_its_name_and_model() {
+        let of = |route: &str| parse(&format!("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", route)).remove(0).requests;
+        assert_eq!(of(""), None);
+        assert_eq!(of("      requests: C0REQ00001\n"), Some(super::SlackRequests { channel: "C0REQ00001".into(), channel_name: None, model: None }));
+        assert_eq!(
+            of("      requests:\n        channel: ' G0REQ00001 '\n        channel_name: '#work-requests'\n        model: opus\n"),
+            Some(super::SlackRequests { channel: "G0REQ00001".into(), channel_name: Some("work-requests".into()), model: Some("opus".into()) })
+        );
+        assert_eq!(of("      requests: work-requests\n"), None, "a name is no channel id");
+        assert_eq!(of("      requests:\n        channel_name: work-requests\n"), None);
+        assert_eq!(of("      requests: true\n"), None);
     }
 
     #[test]
