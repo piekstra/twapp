@@ -1360,7 +1360,7 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
 - **Watchers.** A command that only waits for something to happen may run
   for days, so it is not shown as work. `isWatcher` (`hub/runs.ts`) takes a
   monitor, a known waiting command (`twapp decision wait`, `twapp action
-  wait`, `twapp blocker wait`, `slck watch wait`, `slck watch listen`), and a background command whose description
+  wait`, `twapp decision add --wait`, `twapp action add --wait`, `twapp blocker wait`, `slck watch wait`, `slck watch listen`), and a background command whose description
   starts with "Wait for" or "Watch" and names no end ("until"), and one that
   sleeps in a loop until a time (`hub/waits.ts`), until that time comes: what
   it does next is work. A command with no description that waits in such a

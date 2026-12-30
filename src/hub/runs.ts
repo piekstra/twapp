@@ -30,7 +30,7 @@ export function isRunning(run: Run): boolean {
 }
 
 /** Commands that only wait for something to happen. */
-const WAITING_COMMAND = /^(?:twapp (?:decision|action|blocker) wait|slck (?:--profile \S+ )?watch (?:wait|listen))\b/;
+const WAITING_COMMAND = /^(?:twapp (?:decision|action|blocker) wait|twapp (?:decision|action) add\b.*\s--wait\b|slck (?:--profile \S+ )?watch (?:wait|listen))\b/;
 const WAITING_WORDS = /^(?:wait(?:ing)? for|watch(?:ing)?)\b(?!.*\buntil\b)/i;
 
 /**

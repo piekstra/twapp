@@ -939,6 +939,14 @@ pub enum AskCommands {
         /// Remove the item's files (when adding it again)
         #[arg(long, conflicts_with = "attachments")]
         no_attach: bool,
+        /// Print the id, then wait as `wait <id>` does (decisions and
+        /// actions). Run it in the background: it exits with the answer or
+        /// outcome once the user gives it, in the window or in Slack.
+        #[arg(long)]
+        wait: bool,
+        /// With --wait: give up after this many minutes (exits 1; the item stays open)
+        #[arg(long, requires = "wait")]
+        timeout: Option<u64>,
         /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -1053,7 +1061,7 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, wait: wait_after, timeout, dir } => {
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
@@ -1063,20 +1071,32 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             if kind == AskKind::Followup && (!attachments.is_empty() || no_attach) {
                 return Err("--attach is for decisions and actions".into());
             }
+            if kind == AskKind::Followup && wait_after {
+                return Err("--wait is for decisions and actions".into());
+            }
+            let timeout = timeout_of(timeout)?;
             let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
             let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach })?;
             super::hub_link::notify_changed();
-            println!("{}", ask.id);
+            {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", ask.id).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            }
             if !new {
                 eprintln!("Updated the open {} with the same title.", kind.noun());
-            } else if kind != AskKind::Followup {
-                eprintln!(
-                    "When your work waits on it, run `twapp {} wait {}` in the background: it exits with the {} once the user gives it, in the window or in Slack.",
-                    kind_command(kind),
-                    ask.id,
-                    if kind == AskKind::Decision { "answer" } else { "outcome" }
-                );
+            }
+            if wait_after {
+                return wait(&dir, &ask.id, timeout, |text| {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "{}", text)?;
+                    out.flush()
+                });
+            }
+            if let Some(hint) = wait_hint(kind, &ask.id).filter(|_| new) {
+                eprintln!("{}", hint);
             }
             Ok(())
         }
@@ -1147,19 +1167,27 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     }
 }
 
+/// What `add` tells the agent about waiting for the item. A decision's answer
+/// reaches a session that works on only through a `wait`, so for a decision
+/// it is a requirement; for an action, only when the work waits on it.
+fn wait_hint(kind: AskKind, id: &str) -> Option<String> {
+    match kind {
+        AskKind::Decision => Some(format!(
+            "Now run `twapp decision wait {}` in the background (or add with --wait), and act on the answer when it exits: nothing else tells this session the answer arrived while it works, in the window or in Slack.",
+            id
+        )),
+        AskKind::Action => Some(format!(
+            "When your work waits on it, run `twapp action wait {}` in the background: it exits with the outcome once the user gives it.",
+            id
+        )),
+        _ => None,
+    }
+}
+
 /// `--timeout` in minutes as a duration; a number of minutes too large to
 /// count in seconds is refused rather than wrapped to a short wait.
 fn timeout_of(minutes: Option<u64>) -> Result<Option<Duration>, String> {
     minutes.map(|m| m.checked_mul(60).map(Duration::from_secs).ok_or_else(|| "--timeout is too large".to_string())).transpose()
-}
-
-fn kind_command(kind: AskKind) -> &'static str {
-    match kind {
-        AskKind::Decision => "decision",
-        AskKind::Action => "action",
-        AskKind::Followup => "followup",
-        AskKind::Approval => "approval",
-    }
 }
 
 fn close_cmd(id: &str, status: AskStatus, note: Option<String>, dir: Option<String>) -> Result<(), String> {
@@ -1298,6 +1326,9 @@ mod tests {
     #[test]
     fn a_wait_timeout_too_large_to_count_is_refused() {
         assert_eq!(timeout_of(None), Ok(None));
+        assert!(wait_hint(AskKind::Decision, "ab12").unwrap().starts_with("Now run `twapp decision wait ab12` in the background"));
+        assert!(wait_hint(AskKind::Action, "ab12").unwrap().starts_with("When your work waits on it, run `twapp action wait ab12`"));
+        assert_eq!(wait_hint(AskKind::Followup, "ab12"), None);
         assert_eq!(timeout_of(Some(90)), Ok(Some(Duration::from_secs(90 * 60))));
         assert_eq!(timeout_of(Some(u64::MAX)), Err("--timeout is too large".to_string()));
     }
