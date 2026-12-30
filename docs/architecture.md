@@ -892,10 +892,20 @@ in `config.yaml` sets at least one route.
   before its agent starts. A question takes the owner's reply in the thread
   (`pick`: a number, `new`, `skip`, or the one session a name fits). The
   owner's later replies in a placed request's thread are owed to its session
-  for `FOLLOW_FOR`, 48 hours. A routing call that fails is tried three
-  times, then the thread asks; a channel whose call fails backs off as a
-  route does, half an hour after one that hung. Nothing is posted twice on
-  purpose, but a reply whose call hung is tried again and may show twice.
+  for `FOLLOW_FOR`, 48 hours, including those written in the same read
+  as the answer to a question. A routing call that fails is tried three
+  times, then the thread asks. A failed history call backs the channel off
+  as a route does; a failed call about one request (its reaction, thread
+  or reply) backs off that request alone, which is given up on after five
+  in a row, or at once when its post or thread is gone, so the requests
+  after it go on; a call that hung backs the channel off half an hour.
+  The state is saved after each step with an outside effect: the cursor
+  once read, a request once placed, `Stage::Starting` before a session is
+  started (a window that stops then asks in the thread instead of starting
+  a second), and a message once sent, before its reactions, which stay
+  listed (`unmarked`) until added. A `requests.json` that does not parse is
+  moved aside as `requests.json.bad-<seconds>` and logged, as `state.json`
+  is. A reply whose call hung is tried again and may show twice.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,

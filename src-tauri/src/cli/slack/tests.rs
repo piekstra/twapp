@@ -731,6 +731,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         invalid_people: vec![],
         remind: None,
         requests: None,
+        invalid_requests: None,
     }
 }
 

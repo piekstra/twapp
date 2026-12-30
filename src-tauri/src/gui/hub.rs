@@ -2607,17 +2607,19 @@ impl Hub {
     }
 
     /// Each hosted session as a request in a Slack requests channel is
-    /// routed by: its name, state and current summary.
-    pub fn request_views(&self) -> Vec<super::requests::RequestView> {
+    /// routed by: its name, state and current summary; the effort is left
+    /// to the caller (`effort_of`).
+    pub fn request_views(&self) -> Vec<crate::summary::route::Candidate> {
         let inner = self.inner.lock();
         inner
             .sessions
             .iter()
             .map(|s| {
                 let summary = s.current_summary();
-                super::requests::RequestView {
+                crate::summary::route::Candidate {
                     key: s.key.clone(),
                     name: s.view().name,
+                    effort: None,
                     state: s.status.state.as_str().to_string(),
                     headline: summary.map(|x| x.headline.clone()).or_else(|| s.status.title.clone()).unwrap_or_default(),
                     doing: summary.map(|x| x.doing.clone()).unwrap_or_default(),

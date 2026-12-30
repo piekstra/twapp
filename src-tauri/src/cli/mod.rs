@@ -895,6 +895,7 @@ pub fn run(cmd: Commands) -> i32 {
                 brief,
                 running_in: std::env::var("TWAPP_SESSION_KEY").ok(),
                 separate,
+                slack_route: None,
             },
             effort,
         ),
@@ -1058,6 +1059,8 @@ pub struct NewSession {
     /// under (`starter`), and whether `--separate` said not to.
     pub running_in: Option<String>,
     pub separate: bool,
+    /// The Slack route it is pinned to (`SessionData::slack_route`).
+    pub slack_route: Option<String>,
 }
 
 /// The session a new one is listed under: the session `twapp work` runs in
@@ -1248,7 +1251,7 @@ pub fn create_session_core(
             &crate::gui::hub::session_key(&work_dir.to_string_lossy()),
         ),
         ungrouped: new.separate.then_some(true),
-        slack_route: None,
+        slack_route: new.slack_route.clone(),
     };
     session::write_session(&work_dir, &session_data)?;
 

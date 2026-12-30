@@ -13,6 +13,10 @@ struct FakeChannel {
     reactions: RefCell<Vec<(String, String, bool)>>,
     history_calls: Cell<u32>,
     fail_history: RefCell<Option<CallError>>,
+    /// Replies in these threads fail, with this error, every time.
+    fail_reply: RefCell<BTreeMap<String, String>>,
+    /// The next reaction fails with this error.
+    fail_react: RefCell<Option<CallError>>,
 }
 
 impl Channel for &FakeChannel {
@@ -30,10 +34,16 @@ impl Channel for &FakeChannel {
         Ok(self.threads.borrow().get(ts).cloned().unwrap_or_default().into_iter().filter(|r| since.is_none_or(|s| newer(&r.ts, s))).collect())
     }
     fn reply(&self, _: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+        if let Some(e) = self.fail_reply.borrow().get(ts) {
+            return Err(CallError::Failed(e.clone()));
+        }
         self.replies.borrow_mut().push((ts.to_string(), text.to_string()));
         Ok(())
     }
     fn react(&self, _: &Target, ts: &str, name: &str) -> Result<(), CallError> {
+        if let Some(e) = self.fail_react.borrow_mut().take() {
+            return Err(e);
+        }
         self.reactions.borrow_mut().push((ts.to_string(), name.to_string(), true));
         Ok(())
     }
@@ -82,6 +92,7 @@ struct FakeDesk {
     ready: RefCell<HashSet<String>>,
     woke: RefCell<Vec<String>>,
     sent: RefCell<Vec<(String, String)>>,
+    fail_send: Cell<bool>,
 }
 
 impl Desk for FakeDesk {
@@ -112,8 +123,12 @@ impl Desk for FakeDesk {
     fn ready(&self, session: &str) -> bool {
         self.runs(session) && self.ready.borrow().contains(session)
     }
-    fn send(&self, session: &str, text: &str) {
+    fn send(&self, session: &str, text: &str) -> Result<(), String> {
+        if self.fail_send.get() {
+            return Err("its agent stopped".into());
+        }
         self.sent.borrow_mut().push((session.to_string(), text.to_string()));
+        Ok(())
     }
 }
 
@@ -157,6 +172,7 @@ fn route() -> SlackRoute {
         invalid_people: vec![],
         remind: None,
         requests: Some(SlackRequests { channel: "C0REQ00001".into(), channel_name: Some("work-requests".into()), model: None }),
+        invalid_requests: None,
     }
 }
 
@@ -183,7 +199,7 @@ impl World {
         Requests::new(vec![route()], slack, self.dir.join("state/requests.json"))
     }
     fn state(&self) -> State {
-        read_state(&self.dir.join("state/requests.json"))
+        read_state(&self.dir.join("state/requests.json")).unwrap()
     }
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("state/slack.log")).unwrap_or_default()
@@ -500,4 +516,180 @@ fn the_status_lists_each_channel_and_where_its_requests_went() {
     assert!(shown.contains("something else: being routed\n"), "{}", shown);
     assert!(!shown.contains("home"), "a route without a channel is not listed");
     assert!(describe(&[SlackRoute { requests: None, ..route() }], &State::default(), noon()).starts_with("No route has a requests channel."));
+}
+
+#[test]
+fn what_the_owner_writes_after_answering_a_question_follows_the_request() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2", "KDP publishing CLI"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "the cover");
+    desk.answers(Routing::Ask { keys: vec!["/work/Story 2".into(), "/work/KDP publishing CLI".into()], name: "Cover".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    slack.answer(&ts(10), &ts(30), OWNER, "2");
+    slack.answer(&ts(10), &ts(31), OWNER, "and it is for the paperback");
+    engine.tick(&desk, after(40));
+
+    let sent = desk.sent.borrow();
+    assert_eq!(sent.len(), 1, "both in one message");
+    assert_eq!(sent[0].0, "/work/KDP publishing CLI");
+    let request_at = sent[0].1.find("> the cover").unwrap();
+    let later_at = sent[0].1.find("> and it is for the paperback").expect("the reply after the answer goes too");
+    assert!(request_at < later_at, "the request first: {}", sent[0].1);
+    assert_eq!(slack.reacted(&ts(31)), vec![SENT.to_string()]);
+}
+
+#[test]
+fn a_request_whose_calls_fail_waits_alone_and_one_whose_post_is_gone_is_given_up() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "deleted before it was routed");
+    slack.post(&ts(11), OWNER, "a rate limit on its thread");
+    slack.post(&ts(12), OWNER, "fine");
+    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages send exited with 1: message_not_found".into());
+    slack.fail_reply.borrow_mut().insert(ts(11), "slck messages send exited with 1: ratelimited".into());
+    for _ in 0..3 {
+        desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    }
+    engine.tick(&desk, after(20));
+    engine.tick(&desk, after(40));
+    engine.tick(&desk, after(60));
+
+    let state = world.state();
+    let requests = &state.channels["crane"].requests;
+    assert_eq!(requests[0].stage, Stage::Dropped, "its post is gone");
+    assert_eq!(requests[1].stage, Stage::New);
+    assert_eq!(requests[1].failures, 1);
+    assert!(requests[1].retry_at.is_some(), "it waits before its next try");
+    assert_eq!(requests[2].stage, Stage::Placed, "the request behind them goes on");
+    assert_eq!(state.channels["crane"].failures, 0, "the channel itself is fine");
+    assert!(world.log().contains("gave up on the request at"), "{}", world.log());
+
+    for i in 0..10 {
+        desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+        engine.tick(&desk, after(3600 * (i + 1)));
+    }
+    assert_eq!(world.state().channels["crane"].requests[1].stage, Stage::Dropped, "given up after five failures in a row");
+}
+
+#[test]
+fn a_reaction_already_there_counts_and_one_that_failed_is_added_later() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "one");
+    *slack.fail_react.borrow_mut() = Some(CallError::Failed("slck messages react exited with 1: already_reacted".into()));
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    assert_eq!(desk.sent.borrow().len(), 1, "already_reacted stops nothing");
+
+    slack.post(&ts(30), OWNER, "two");
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    engine.tick(&desk, after(40));
+    // The check on "two" fails once.
+    slack.answer(&ts(30), &ts(50), OWNER, "more");
+    *slack.fail_react.borrow_mut() = Some(CallError::Failed("slck messages react exited with 1: ratelimited".into()));
+    engine.tick(&desk, after(200));
+    assert_eq!(desk.sent.borrow().len(), 3, "the reply was sent once");
+    assert!(slack.reacted(&ts(50)).is_empty());
+    engine.tick(&desk, after(400));
+    assert_eq!(slack.reacted(&ts(50)), vec![SENT.to_string()], "added on a later pass");
+    assert_eq!(desk.sent.borrow().len(), 3, "and the reply not sent again");
+}
+
+#[test]
+fn a_message_the_session_could_not_take_is_kept_for_the_next_pass() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    desk.fail_send.set(true);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "one");
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    assert!(desk.sent.borrow().is_empty());
+    assert_eq!(world.state().channels["crane"].requests[0].owed.len(), 1);
+    assert_eq!(slack.reacted(&ts(10)), vec![SEEN.to_string()], "no check before it has it");
+    desk.fail_send.set(false);
+    engine.tick(&desk, after(40));
+    assert_eq!(desk.sent.borrow().len(), 1);
+    assert_eq!(slack.reacted(&ts(10)), vec![SENT.to_string()]);
+}
+
+#[test]
+fn a_window_that_stopped_while_starting_a_session_asks_instead_of_starting_another() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&[]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    let mut request = Request::new(&Reply { ts: ts(10), user: OWNER.into(), text: "a new thing".into() }, noon());
+    request.stage = Stage::Starting;
+    let mut state = world.state();
+    state.channels.get_mut("crane").unwrap().requests.push(request);
+    save_state(&world.dir.join("state/requests.json"), &state).unwrap();
+    engine.tick(&desk, after(20));
+
+    assert!(desk.started.borrow().is_empty());
+    assert!(slack.replies_to(&ts(10))[0].starts_with("twapp stopped while it started a session for this."));
+    assert_eq!(world.state().channels["crane"].requests[0].stage, Stage::Asking);
+}
+
+#[test]
+fn a_new_sessions_start_is_saved_before_it_starts() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let path = world.dir.join("state/requests.json");
+    struct Peek<'a>(FakeDesk, &'a Path, RefCell<Option<Stage>>);
+    impl Desk for Peek<'_> {
+        fn candidates(&self, r: &SlackRoute) -> Vec<Candidate> { self.0.candidates(r) }
+        fn route(&self, r: &SlackRoute, q: &str, c: &[Candidate]) -> Result<Routing, String> { self.0.route(r, q, c) }
+        fn start(&self, r: &SlackRoute, n: &str, b: &str) -> Result<(String, String), String> {
+            *self.2.borrow_mut() = Some(read_state(self.1).unwrap().channels["crane"].requests[0].stage);
+            self.0.start(r, n, b)
+        }
+        fn name(&self, s: &str) -> Option<String> { self.0.name(s) }
+        fn runs(&self, s: &str) -> bool { self.0.runs(s) }
+        fn wake(&self, s: &str) -> Result<(), String> { self.0.wake(s) }
+        fn ready(&self, s: &str) -> bool { self.0.ready(s) }
+        fn send(&self, s: &str, t: &str) -> Result<(), String> { self.0.send(s, t) }
+    }
+    let desk = Peek(FakeDesk::with(&[]), &path, RefCell::new(None));
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "a new thing");
+    desk.0.answers(Routing::New { name: "New thing".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    assert_eq!(*desk.2.borrow(), Some(Stage::Starting));
+    assert_eq!(world.state().channels["crane"].requests[0].stage, Stage::Placed);
+}
+
+#[test]
+fn a_state_file_that_does_not_parse_is_moved_aside_and_logged() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&[]);
+    std::fs::create_dir_all(world.dir.join("state")).unwrap();
+    std::fs::write(world.dir.join("state/requests.json"), "{ not json").unwrap();
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    let aside: Vec<_> = std::fs::read_dir(world.dir.join("state")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("requests.json.bad-")).collect();
+    assert_eq!(aside.len(), 1);
+    assert!(world.log().contains("does not parse"), "{}", world.log());
+    assert!(world.state().channels["crane"].cursor.is_some(), "followed from now");
+}
+
+#[test]
+fn the_status_says_why_a_requests_value_reads_no_channel() {
+    let wrong = SlackRoute { requests: None, invalid_requests: Some("work-requests".into()), ..route() };
+    let shown = describe(&[wrong], &State::default(), noon());
+    assert_eq!(shown, "crane: requests: work-requests is not a channel id (one that starts with C or G), so no channel is read\n");
 }

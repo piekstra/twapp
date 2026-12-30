@@ -374,6 +374,12 @@ fn follows(state: &State, session: &str, route: &SlackRoute, created: &str) -> O
 }
 
 /// Whether Slack says the message a call names was deleted.
+/// Slack refused a reaction the message already has from this bot: as good
+/// as added. Matched here, where slck's errors are read.
+fn already_reacted(e: &CallError) -> bool {
+    matches!(e, CallError::Failed(m) if m.contains("already_reacted"))
+}
+
 fn is_gone(e: &CallError) -> bool {
     matches!(e, CallError::Failed(m) if m.contains("thread_not_found") || m.contains("message_not_found"))
 }
@@ -3891,7 +3897,11 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
     let path = state_path();
     let routes = super::config::get_slack_routes();
     if let SlackCommands::Requests { json } = command {
-        return requests::show(&routes, &requests::read_state(&requests::state_path()), json, chrono::Utc::now());
+        let state = requests::read_state(&requests::state_path()).unwrap_or_else(|e| {
+            eprintln!("Warning: {}; the window moves it aside and follows each channel from then", e);
+            requests::State::default()
+        });
+        return requests::show(&routes, &state, json, chrono::Utc::now());
     }
     let state = match (read_state(&path), &command) {
         (Ok(state), _) => state,

@@ -10,19 +10,10 @@ use std::time::Duration;
 use crate::cli::config::SlackRoute;
 use crate::cli::slack::requests::{state_path, Desk, Requests};
 use crate::cli::slack::{repos_of, route_for, pinned_route, SessionFacts, Slck};
-use crate::summary::route::{Candidate, Routing, DEFAULT_CLAUDE_MODEL};
+use crate::summary::route::{model_for, Candidate, Routing};
 
 /// How often each requests channel is read.
 const TICK: Duration = Duration::from_secs(20);
-
-/// A hosted session as a request is routed by.
-pub struct RequestView {
-    pub key: String,
-    pub name: String,
-    pub state: String,
-    pub headline: String,
-    pub doing: String,
-}
 
 struct Window<'a> {
     hub: &'a super::hub::Hub,
@@ -34,19 +25,13 @@ impl Desk for Window<'_> {
         self.hub
             .request_views()
             .into_iter()
-            .filter_map(|view| {
-                let effort = self.hub.effort_of(&view.key);
-                let repos = repos_of(Path::new(&view.key));
-                let pinned = pinned_route(Path::new(&view.key));
-                let facts = SessionFacts { dir: &view.key, name: &view.name, effort: effort.as_deref(), repos: &repos, pinned: pinned.as_deref() };
-                (route_for(self.routes, &facts)?.name == route.name).then_some(Candidate {
-                    key: view.key,
-                    name: view.name,
-                    effort,
-                    state: view.state,
-                    headline: view.headline,
-                    doing: view.doing,
-                })
+            .filter_map(|candidate| {
+                let effort = self.hub.effort_of(&candidate.key);
+                let repos = repos_of(Path::new(&candidate.key));
+                let pinned = pinned_route(Path::new(&candidate.key));
+                let facts = SessionFacts { dir: &candidate.key, name: &candidate.name, effort: effort.as_deref(), repos: &repos, pinned: pinned.as_deref() };
+                let ours = route_for(self.routes, &facts)?.name == route.name;
+                ours.then_some(Candidate { effort, ..candidate })
             })
             .collect()
     }
@@ -54,10 +39,8 @@ impl Desk for Window<'_> {
     fn route(&self, route: &SlackRoute, request: &str, candidates: &[Candidate]) -> Result<Routing, String> {
         let cfg = crate::summary::SummarizerConfig::from_config(std::env::var("PATH").ok());
         let mut runner = cfg.runner().ok_or("summaries are off, so no model can route requests: set summaries.provider in config.yaml")?;
-        match route.requests.as_ref().and_then(|r| r.model.clone()) {
-            Some(model) => runner.model = model,
-            None if runner.harness == crate::summary::SummaryHarness::Claude => runner.model = DEFAULT_CLAUDE_MODEL.to_string(),
-            None => {}
+        if let Some(model) = model_for(runner.harness, route.requests.as_ref().and_then(|r| r.model.as_deref())) {
+            runner.model = model;
         }
         let metered = crate::summary::usage::MeteredRunner::new(
             Arc::new(runner.clone()),
@@ -90,8 +73,13 @@ impl Desk for Window<'_> {
         crate::cli::owed::is_codex(Path::new(session)) || self.hub.waits_for_input(session)
     }
 
-    fn send(&self, session: &str, text: &str) {
+    fn send(&self, session: &str, text: &str) -> Result<(), String> {
+        // A session that stopped since `ready` said yes does not get it.
+        if !self.hub.agent_runs(session) {
+            return Err("its agent stopped".to_string());
+        }
         self.hub.send_blocker_update(session, text, true);
+        Ok(())
     }
 }
 

@@ -12,6 +12,16 @@ use super::runner::{extract_json_object, Runner};
 /// often for a call made a few times a day.
 pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 
+/// The model a route's requests are routed with: the route's own, else
+/// `DEFAULT_CLAUDE_MODEL` for Claude; none keeps the summaries' model.
+pub fn model_for(harness: super::SummaryHarness, route_model: Option<&str>) -> Option<String> {
+    match (route_model.map(str::trim).filter(|m| !m.is_empty()), harness) {
+        (Some(model), _) => Some(model.to_string()),
+        (None, super::SummaryHarness::Claude) => Some(DEFAULT_CLAUDE_MODEL.to_string()),
+        (None, super::SummaryHarness::Codex) => None,
+    }
+}
+
 /// The longest name a new session gets, as a follow-up's title.
 pub const NAME_CHARS: usize = 48;
 
@@ -180,6 +190,16 @@ mod tests {
         assert!(matches!(route(r#"{"route":"session","session":"s7","sessions":["s2"],"name":"x","why":"y"}"#).unwrap(), Routing::Ask { keys, .. } if keys == vec!["/work/2".to_string()]));
         assert!(route(r#"{"route":"maybe"}"#).is_err());
         assert!(route("no json here").is_err());
+    }
+
+    #[test]
+    fn requests_route_with_the_routes_model_else_sonnet_on_claude_else_the_summaries_model() {
+        use crate::summary::SummaryHarness::{Claude, Codex};
+        assert_eq!(model_for(Claude, None).as_deref(), Some("sonnet"));
+        assert_eq!(model_for(Claude, Some(" opus ")).as_deref(), Some("opus"));
+        assert_eq!(model_for(Codex, Some("gpt-5.6")).as_deref(), Some("gpt-5.6"));
+        assert_eq!(model_for(Codex, None), None);
+        assert_eq!(model_for(Claude, Some("  ")).as_deref(), Some("sonnet"));
     }
 
     #[test]

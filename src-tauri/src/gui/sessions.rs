@@ -493,15 +493,17 @@ pub(crate) fn start_for_request(route: &str, name: &str, brief: &str) -> Result<
         None,
         None,
         false,
-        crate::cli::NewSession { brief: Some(brief.to_string()), separate: true, ..Default::default() },
+        crate::cli::NewSession { brief: Some(brief.to_string()), separate: true, slack_route: Some(route.to_string()), ..Default::default() },
     )?;
-    // Pinned before its agent starts, so its first ask finds the route.
-    let dir = std::path::Path::new(&result.directory);
-    let mut data = crate::cli::session::read_session(dir)?;
-    data.slack_route = Some(route.to_string());
-    crate::cli::session::write_session(dir, &data)?;
-    let key = hub.open_argv(&result.app_args, false)?;
-    Ok((key, result.name))
+    match hub.open_argv(&result.app_args, false) {
+        Ok(key) => Ok((key, result.name)),
+        Err(e) => {
+            // Made just now and never opened, so nothing of the user's is in
+            // it: removed, so trying again does not leave a second.
+            let _ = std::fs::remove_dir_all(&result.directory);
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]

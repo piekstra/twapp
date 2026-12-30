@@ -450,6 +450,9 @@ pub struct SlackRoute {
     /// The channel where the owner writes requests for the sessions
     /// (`cli::slack::requests`); none when the route has none.
     pub requests: Option<SlackRequests>,
+    /// A `requests:` value that names no channel id, kept so `twapp slack
+    /// requests` can say why the route reads none.
+    pub invalid_requests: Option<String>,
 }
 
 /// A route's requests channel: the owner's top-level posts there go to the
@@ -460,23 +463,30 @@ pub struct SlackRequests {
     pub channel: String,
     /// The channel's name, as the owner is shown it.
     pub channel_name: Option<String>,
-    /// The model that picks the session, for the summaries' harness; its
-    /// own default when unset (`summary::route::DEFAULT_MODEL`).
+    /// The model that picks the session, for the summaries' harness; unset,
+    /// `summary::route::model_for` picks it.
     pub model: Option<String>,
 }
 
 /// `requests:` is a channel id, or a mapping of `channel:` and the optional
-/// `channel_name:` and `model:`. A channel id is the only check: one that
-/// does not start with C or G is left out.
-fn parse_requests(value: Option<&serde_yaml::Value>) -> Option<SlackRequests> {
+/// `channel_name:` and `model:`. A channel id is the only check: a value
+/// without one comes back as the error, as written, and the route reads no
+/// channel.
+fn parse_requests(value: Option<&serde_yaml::Value>) -> Result<Option<SlackRequests>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
     let text = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-    let (channel, channel_name, model) = match value? {
+    let (channel, channel_name, model) = match value {
         serde_yaml::Value::String(id) => (Some(id.trim().to_string()), None, None),
         serde_yaml::Value::Mapping(m) => (text(m.get("channel")), text(m.get("channel_name")), text(m.get("model"))),
-        _ => return None,
+        _ => (None, None, None),
     };
-    let channel = channel.filter(|c| (c.starts_with('C') || c.starts_with('G')) && c.len() > 1 && c.chars().all(|ch| ch.is_ascii_alphanumeric()))?;
-    Some(SlackRequests { channel, channel_name: channel_name.map(|c| c.trim_start_matches('#').to_string()), model })
+    let is_id = |c: &String| (c.starts_with('C') || c.starts_with('G')) && c.len() > 1 && c.chars().all(|ch| ch.is_ascii_alphanumeric());
+    match channel.filter(is_id) {
+        Some(channel) => Ok(Some(SlackRequests { channel, channel_name: channel_name.map(|c| c.trim_start_matches('#').to_string()), model })),
+        None => Err(serde_yaml::to_string(value).map(|v| v.trim().replace('\n', " ")).unwrap_or_default()),
+    }
 }
 
 /// One of a route's `people:`: a name sessions ask by, and the Slack user id
@@ -629,7 +639,8 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
                 .collect(),
             invalid_people: listed.iter().filter(|(_, id, _)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _, _)| name.clone()).collect(),
             remind: parse_remind(entry.get("remind"), section.get("remind")),
-            requests: parse_requests(entry.get("requests")),
+            requests: parse_requests(entry.get("requests")).ok().flatten(),
+            invalid_requests: parse_requests(entry.get("requests")).err(),
         });
     }
     routes
@@ -1147,6 +1158,11 @@ mod slack_routes_tests {
         assert_eq!(of("      requests: work-requests\n"), None, "a name is no channel id");
         assert_eq!(of("      requests:\n        channel_name: work-requests\n"), None);
         assert_eq!(of("      requests: true\n"), None);
+        let invalid = |route: &str| parse(&format!("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", route)).remove(0).invalid_requests;
+        assert_eq!(invalid("      requests: work-requests\n").as_deref(), Some("work-requests"), "kept as written, to say why");
+        assert_eq!(invalid("      requests:\n        channel_name: work-requests\n").as_deref(), Some("channel_name: work-requests"));
+        assert_eq!(invalid("      requests: C0REQ00001\n"), None);
+        assert_eq!(invalid(""), None);
     }
 
     #[test]
