@@ -146,14 +146,14 @@ pub fn start(command: &str) -> Option<(String, String)> {
     Some((format!("{}{}", cut, if whole_lines { "\n…" } else { "…" }), part))
 }
 
-/// Why the request cannot be approved from Slack, when it cannot: its card
-/// then says only that something waits in the window.
 /// Whether a stage a program reported may show in Slack: nothing in it
 /// looks like a secret or hides characters.
 pub fn stage_shows(stage: &asks::Stage) -> bool {
     [Some(stage.text.as_str()), stage.url.as_deref()].into_iter().flatten().all(|t| !looks_secret(t) && !misleads(t))
 }
 
+/// Why the request cannot be approved from Slack, when it cannot: its card
+/// then says only that something waits in the window.
 pub fn kept_back(ask: &Ask) -> Option<&'static str> {
     let command = ask.command.as_deref().unwrap_or("");
     let all = [Some(ask.title.as_str()), ask.context.as_deref(), ask.cwd.as_deref(), Some(command)];
@@ -564,6 +564,9 @@ impl Progress {
 fn stages(runs: &[crate::status::feeds::FeedDetail]) -> Vec<asks::Stage> {
     fn of(run: &crate::status::feeds::FeedDetail, out: &mut Vec<asks::Stage>) {
         let link = |record: Option<&str>| run.links.iter().find(|l| l.record.as_deref() == record).map(|l| l.url.clone());
+        // Unlike the window's run pill, the run's own end decides first, and a
+        // run that stopped without one is an error: on an approval card it
+        // means the approved command's program died.
         let state = match (&run.end, &run.root, run.condition) {
             (Some(end), _, _) => end.state.clone(),
             (None, Some(root), crate::status::feeds::FeedCondition::Running) => root.state.clone(),
