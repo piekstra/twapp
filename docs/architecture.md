@@ -1749,7 +1749,8 @@ opens and when one was found or fetched since.
 A pull request link anywhere in the window (a pull request card, a note or
 summary, the Board, a terminal) opens the review view (`hub/PullView.tsx`)
 instead of the browser: `openLink` in `hub/pullLinks.ts` sends a URL that
-`pullUrl` recognizes there and any other URL to the browser. A link into the
+`pullUrl` recognizes there, a possible ticket to the ticket view (below), and
+any other URL to the browser. A link into the
 pull request already on screen, such as a comment's anchor, goes to the
 browser, which can scroll to it. The view loads on first use, since it
 carries an HTML parser.
@@ -1883,6 +1884,21 @@ report reached no blocker.
 Only the session's current transcript is scanned, so pull requests from a
 conversation the session left before the window first scanned it are not
 found.
+
+### Ticket view
+
+A ticket link anywhere in the window opens the ticket view
+(`hub/TicketView.tsx`) instead of the browser: its key, title, type, status,
+assignee, priority, sprint, points, parent and description, with Open in Jira
+(or GitHub). `openLink` sends a URL that `ticketUrl` takes for a possible
+ticket (a GitHub issue, or a `/browse/KEY` or `selectedIssue=KEY` page) to
+the view, which asks `preview_ticket` (`ticket::fetch_preview`). The backend
+shows a GitHub issue, and a Jira issue only from the site jtk reads
+(`jira_base_url`, matched by host), since another site's issue with the same
+key is not the one jtk would fetch; for any other link it returns nothing and
+the view sends the link to the browser. The view opens above the review view,
+so a ticket chip in a pull request's description opens over it, and Escape
+closes the ticket first.
 
 ## Rendering cost
 

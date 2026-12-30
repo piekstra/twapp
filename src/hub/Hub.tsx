@@ -15,10 +15,11 @@ import { getDarkTheme, getLightTheme } from "../types";
 import { isCodexImagePaste } from "./imagePaste";
 import { isNewerVersion } from "../utils/version";
 import FilePreviewOverlay, { type FilePreviewHandle, type GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
-import { setPullOpener } from "./pullLinks";
+import { setPullOpener, setTicketOpener } from "./pullLinks";
 
 // The review view carries an HTML parser; it loads the first time a pull request opens.
 const PullView = lazy(() => import("./PullView"));
+const TicketView = lazy(() => import("./TicketView"));
 import { markdownComponents } from "../components/markdown";
 import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
@@ -143,6 +144,12 @@ export default function Hub() {
     return () => setPullOpener(null);
   }, []);
   const closePull = useCallback(() => setPullOpen(null), []);
+  const [ticketOpen, setTicketOpen] = useState<string | null>(null);
+  useEffect(() => {
+    setTicketOpener(setTicketOpen);
+    return () => setTicketOpener(null);
+  }, []);
+  const closeTicket = useCallback(() => setTicketOpen(null), []);
   const previewFromPull = useCallback((path: string) => previewRef.current?.open(path, null), []);
   const galleryFromPull = useCallback((items: GalleryItem[], index: number) => previewRef.current?.openGallery(items, index), []);
   const managerRef = useRef<TerminalManager | null>(null);
@@ -1518,6 +1525,13 @@ export default function Hub() {
         </Suspense>
       )}
       <FilePreviewOverlay ref={previewRef} />
+      {/* After the review view and file previews, so a ticket opened from
+          either shows above it while it holds Escape and Tab. */}
+      {ticketOpen && (
+        <Suspense fallback={null}>
+          <TicketView key={ticketOpen} url={ticketOpen} onClose={closeTicket} />
+        </Suspense>
+      )}
       {imageHover && <ImageHover hover={imageHover} />}
     </div>
   );
