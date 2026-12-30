@@ -220,8 +220,9 @@ fn pattern_regex(pattern: &str) -> Option<regex::Regex> {
 pub fn resolve(route: &SlackRoute, sources: &[Source], named: &[Asked], github: &dyn Github) -> Result<(Vec<Asked>, Vec<String>), String> {
     let me = github.me()?;
     let mut logins: Vec<String> = Vec::new();
-    // Teams whose members the user cannot read (GitHub answers 404 outside
-    // the org), reported with the logins nobody maps.
+    // Sources that name nobody, and teams whose members the user cannot read
+    // (GitHub answers 404 outside the org), reported with the logins nobody
+    // maps.
     let mut unreadable: Vec<String> = Vec::new();
     let add = |login: String, logins: &mut Vec<String>| {
         if !login.eq_ignore_ascii_case(&me) && !logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
@@ -252,7 +253,8 @@ pub fn resolve(route: &SlackRoute, sources: &[Source], named: &[Asked], github: 
             Source::Environment { owner, repo, name } => (github.environment_reviewers(owner, repo, name)?, None),
         };
         if reviewers.is_empty() {
-            return Err(format!("GitHub names nobody as the {}", source.label()));
+            unreadable.push(format!("nobody GitHub names as the {}", source.label()));
+            continue;
         }
         for r in reviewers {
             let members = match r {
@@ -292,7 +294,7 @@ pub fn resolve(route: &SlackRoute, sources: &[Source], named: &[Asked], github: 
     if asked.is_empty() {
         let named = if unmapped.is_empty() { "nobody but you".to_string() } else { unmapped.join(", ") };
         return Err(format!(
-            "GitHub names {named}, and route {}'s people: maps none of them (a person maps with `Name: {{ slack: <id>, github: <login> }}`); only the user can add someone, in slack_asks in config.yaml",
+            "Not asked: {named}; route {}'s people: maps nobody GitHub names (a person maps with `Name: {{ slack: <id>, github: <login> }}`); only the user can add someone, in slack_asks in config.yaml",
             route.name
         ));
     }
@@ -555,6 +557,11 @@ README.md           @readme # trailing comment
         let (asked, unmapped) = resolve(&route(), &[source], &named, &f).unwrap();
         assert_eq!(names(&asked), vec!["Kim"]);
         assert_eq!(unmapped, vec!["pat"]);
+        f.environment = vec![];
+        let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
+        let (asked, unmapped) = resolve(&route(), &[source], &named, &f).unwrap();
+        assert_eq!(names(&asked), vec!["Kim"], "a source naming nobody does not stop the person named");
+        assert_eq!(unmapped, vec!["nobody GitHub names as the reviewers of owner/app environment production"]);
     }
 
     #[test]
@@ -575,7 +582,7 @@ README.md           @readme # trailing comment
         assert!(err.contains("pat") && err.contains("github: <login>"), "{err}");
         f.environment = vec![];
         let err = resolve(&route(), &[source], &[], &f).unwrap_err();
-        assert!(err.contains("names nobody"), "{err}");
+        assert!(err.contains("nobody GitHub names as the reviewers"), "{err}");
     }
 }
 
