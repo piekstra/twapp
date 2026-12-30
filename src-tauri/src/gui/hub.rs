@@ -1435,6 +1435,40 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// Type a command into the session's prompt as the harness's shell
+    /// command: `!` first, which Claude Code, Codex and Antigravity read as a
+    /// switch to their shell mode only when typed, then the command pasted,
+    /// for the user to check and run with Enter. The agent sees the command
+    /// and its output. Only at an empty prompt with the turn ended, so it
+    /// neither joins text the user typed nor waits behind a turn.
+    pub fn type_shell_command(&self, key: &str, command: &str) -> Result<(), String> {
+        let [bang, paste] = shell_command_input(command)?;
+        {
+            let mut inner = self.inner.lock();
+            let s = inner.session(key).ok_or("no such session")?;
+            if !s.main_running() {
+                return Err("the session's agent is not running".into());
+            }
+            if s.draft {
+                return Err("the session's prompt has text in it: clear it first".into());
+            }
+            if !takes_messages(&s.status) {
+                return Err("the session is working: try again when its turn ends".into());
+            }
+            // Marked as typed in, so nothing else the window has for the
+            // session is pasted over it.
+            s.draft = true;
+        }
+        let write = |data: Vec<u8>| {
+            let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
+        };
+        write(bang);
+        // A pause lets the harness switch modes before the paste arrives.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        write(paste);
+        Ok(())
+    }
+
     /// When the user last wrote to this session through Remote Control.
     pub(super) fn remote_prompt_of(&self, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         let tracker = self.inner.lock().session(key).map(|s| Arc::clone(&s.tracker))?;
@@ -3889,6 +3923,20 @@ pub async fn hub_start(
     .map_err(|e| e.to_string())?
 }
 
+/// What typing a shell command into a harness's prompt writes: `!`, then
+/// the command as a paste. One line only: a newline in shell mode would run
+/// or submit part of it.
+fn shell_command_input(command: &str) -> Result<[Vec<u8>; 2], String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("no command".into());
+    }
+    if command.contains(['\n', '\r']) {
+        return Err("a command of several lines runs only in a shell tab".into());
+    }
+    Ok([b"!".to_vec(), paste_bytes(command)])
+}
+
 /// A message as a bracketed paste, with its control characters (other than
 /// newlines and tabs) removed, so quoted text cannot end the paste or type
 /// keys.
@@ -4017,6 +4065,15 @@ pub fn hub_log(message: String) {
 pub fn hub_resize(key: String, tab: String, rows: u16, cols: u16) -> Result<(), String> {
     require_hub()?.resize(&key, &tab, rows, cols);
     Ok(())
+}
+
+/// Type a command into the session's prompt as its harness's `!` command.
+#[tauri::command]
+pub async fn hub_run_in_session(key: String, command: String) -> Result<(), String> {
+    let hub = require_hub()?;
+    tauri::async_runtime::spawn_blocking(move || hub.type_shell_command(&key, &command))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4595,6 +4652,15 @@ mod tests {
         assert!(!native_command("codex 'explain && claude'", true).contains("--settings"));
         assert!(pinned.contains("--settings"));
         assert!(!pinned.contains("tui."));
+    }
+
+    #[test]
+    fn a_shell_command_is_typed_as_bang_then_pasted() {
+        let [bang, paste] = shell_command_input("  echo hi \x1b[201~x ").unwrap();
+        assert_eq!(bang, b"!");
+        assert_eq!(paste, b"\x1b[200~echo hi [201~x\x1b[201~", "trimmed, and it cannot end the paste");
+        assert!(shell_command_input(" ").is_err());
+        assert!(shell_command_input("echo a\necho b").is_err(), "one line only");
     }
 
     #[test]

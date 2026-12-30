@@ -74,6 +74,11 @@ async function open(theme, { width = 1280, height = 820, layout = {}, aside = nu
         if (cmd === 'plugin:event|listen') { (listeners[args.event] ||= []).push(args.handler); return ++counter; }
         if (cmd === 'hub_write') window.__writes.push(args.data);
         if (cmd.startsWith('hub_check_asks')) (window.__checks ||= []).push([cmd, args?.items]);
+        if (cmd === 'hub_run_in_session') {
+          if (window.__runFails) throw window.__runFails;
+          (window.__ranInSession ||= []).push([args.key, args.command]);
+          return null;
+        }
         if (cmd === 'hub_ask_close') {
           window.__closed.push(args);
           for (const s of window.__snapshot.sessions) s.asks = s.asks.filter((a) => !(s.key === args.key && a.id === args.id));
@@ -197,6 +202,22 @@ async function check(theme) {
   await page.waitForTimeout(1100);
   await page.screenshot({ path: path.join(dir, `action-${theme}.png`) });
   assert.deepEqual(await outside(), []);
+
+  // Its command can be typed into the session's prompt as a ! command, or
+  // the card says why not.
+  await change(page, `for (const s of snapshot.sessions) for (const a of s.asks) if (a.title === "Answer the Keychain dialog for the display's login") a.command = 'security unlock-keychain login.keychain-db'`);
+  const inSession = card.getByRole('button', { name: "Run in session: Answer the Keychain dialog for the display's login" });
+  await inSession.waitFor();
+  await page.evaluate(() => { window.__runFails = 'the session is working: try again when its turn ends'; });
+  await inSession.click();
+  await card.getByRole('alert').filter({ hasText: 'the session is working' }).waitFor();
+  await page.screenshot({ path: path.join(dir, `action-command-${theme}.png`) });
+  assert.deepEqual(await outside(), []);
+  await page.evaluate(() => { window.__runFails = null; });
+  await inSession.click();
+  await page.waitForFunction(() => window.__ranInSession?.length === 1);
+  assert.equal((await page.evaluate(() => window.__ranInSession[0]))[1], 'security unlock-keychain login.keychain-db');
+  assert.equal(await card.getByRole('alert').count(), 0, 'the reason goes once it is typed in');
 
   // Later folds it to a count, which stays, and something new opens it.
   await page.waitForTimeout(1100);

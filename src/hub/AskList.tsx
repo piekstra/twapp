@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isImageFile } from "../utils/file";
 import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, askWhere, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, askWhere, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -67,7 +67,9 @@ function AttachedFile({ path, session, onPreview }: { path: string; session: str
 }
 
 /** A command for the user, to copy or, with `shell`, to open typed into a
- * shell tab of the session. The window never runs it. With `onRead` a long
+ * shell tab of the session or, while its agent runs, into the session's own
+ * prompt as a `!` command, so the agent sees the output. The window never
+ * runs it. With `onRead` a long
  * one scrolls in a box, and `onRead` is called once its end has been shown. */
 function CommandLine({ command, label, session, shell, onRead }: { command: string; label: string; session: SessionView; shell: boolean; onRead?: () => void }) {
   const box = useRef<HTMLElement>(null);
@@ -82,6 +84,9 @@ function CommandLine({ command, label, session, shell, onRead }: { command: stri
     sizes.observe(box.current);
     return () => sizes.disconnect();
   }, [command]);
+  const [failed, setFailed] = useState<string | null>(null);
+  const agent = session.tabs.some((t) => t.tab === "main" && t.alive);
+  const oneLine = !/[\r\n]/.test(command.trim());
   return (
     <div className="ask-command">
       <code ref={box} className={onRead ? "boxed" : undefined} onScroll={onRead && look} tabIndex={onRead ? 0 : undefined}>{command}</code>
@@ -97,6 +102,21 @@ function CommandLine({ command, label, session, shell, onRead }: { command: stri
           Run in a shell tab
         </button>
       )}
+      {shell && agent && oneLine && (
+        <button
+          type="button"
+          className="button ghost small"
+          aria-label={`Run in session: ${label}`}
+          onClick={() => {
+            setFailed(null);
+            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail: { key: session.key, command, fail: setFailed } }));
+          }}
+          title="Type this into the session's prompt as a ! command, for you to check and run with Enter. The agent sees what it prints."
+        >
+          Run in session
+        </button>
+      )}
+      {failed && <div className="blocker-error ask-command-error" role="alert">{failed}</div>}
     </div>
   );
 }

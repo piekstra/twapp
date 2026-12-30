@@ -27,7 +27,7 @@ import RestartNote from "./RestartNote";
 import DiskNote, { DiskAnnouncer, DiskFree, dismissAt, keptDismissal, noteShown } from "./DiskNote";
 import OwedNote from "./OwedNote";
 import SlackNote, { stoppedRoutes } from "./SlackNote";
-import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
 import AskCard, { OPEN_ASKS_EVENT } from "./AskCard";
@@ -484,6 +484,24 @@ export default function Hub() {
     window.addEventListener(RUN_IN_SHELL_EVENT, run);
     return () => window.removeEventListener(RUN_IN_SHELL_EVENT, run);
   }, [selectSession]);
+
+  // An action's command typed into the session's own prompt as a `!`
+  // command, with the session in view on its agent's tab.
+  useEffect(() => {
+    const run = (e: Event) => {
+      const { key, command, fail } = (e as CustomEvent<{ key: string; command: string; fail: (why: string) => void }>).detail;
+      hubApi
+        .runInSession(key, command)
+        .then(() => {
+          setActiveTabs((prev) => ({ ...prev, [key]: "main" }));
+          selectSession(key);
+          manager.focus();
+        })
+        .catch((err) => fail(String(err)));
+    };
+    window.addEventListener(RUN_IN_SESSION_EVENT, run);
+    return () => window.removeEventListener(RUN_IN_SESSION_EVENT, run);
+  }, [selectSession, manager]);
 
   const closeTab = useCallback(
     async (tab: string) => {

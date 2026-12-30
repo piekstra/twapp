@@ -4191,6 +4191,10 @@ html:not(.dark) .menu-item.danger {
   font: 11.5px var(--font-mono);
 }
 
+.ask-command-error {
+  flex: 1 1 100%;
+}
+
 .ask-actions {
   display: flex;
   flex-wrap: wrap;
