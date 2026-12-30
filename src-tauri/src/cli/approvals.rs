@@ -212,6 +212,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         later_replies: Vec::new(),
         stands_at: None,
         asked: Vec::new(),
+        answered_by: None,
     })
 }
 

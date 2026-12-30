@@ -126,7 +126,7 @@ impl<S: Slack> Clicks<S> {
             let answer = asks.iter().find(|a| a.id == post.ask && a.is_open()).and_then(|ask| Some((ask, clicked(ask, &click.action, &click.value)?)));
             if let Some((ask, answer)) = answer {
                 let status = if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done };
-                if close_from_slack(dir, ask, status, &answer, &click.user, link).is_err() {
+                if close_from_slack(dir, ask, status, &answer, &click.user, &post.owner, link).is_err() {
                     continue;
                 }
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, post.session, link));

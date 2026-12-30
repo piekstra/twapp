@@ -144,6 +144,10 @@ pub struct Ask {
     /// does, and answers only this question.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
+    /// Who answered it in Slack when that was not the route's owner: a
+    /// teammate it asked. Their answer is not the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<Asked>,
 }
 
 /// A teammate a decision asks: their Slack user id, and the name the route
@@ -200,6 +204,7 @@ impl Ask {
         self.answer = answer.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
         self.closed_by = Some(by.to_string());
         self.source = None;
+        self.answered_by = None;
         self.delivered_at = None;
     }
 
@@ -214,24 +219,14 @@ impl Ask {
             && self.answer.as_deref() == Some(HANDED_BACK)
     }
 
-    /// The teammate whose answer in Slack closed it, when that was one it
-    /// asked rather than the user.
-    pub fn answered_by(&self) -> Option<&Asked> {
-        if self.closed_by.as_deref() != Some("slack") {
-            return None;
-        }
-        let user = self.source.as_deref()?.strip_prefix("slack:")?.split(' ').next()?;
-        self.asked.iter().find(|a| a.id == user)
-    }
-
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
         match (self.kind, self.status) {
-            (AskKind::Decision, AskStatus::Done) if self.answered_by().is_some() => {
-                let by = self.answered_by().unwrap();
+            (AskKind::Decision, AskStatus::Done) if self.answered_by.is_some() => {
+                let by = self.answered_by.as_ref().unwrap();
                 format!(
                     "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
                     self.title,
@@ -477,6 +472,9 @@ pub fn resolve_asked(route: Option<&super::config::SlackRoute>, given: &[String]
     };
     let mut asked: Vec<Asked> = Vec::new();
     for name in given {
+        if route.invalid_people.iter().any(|p| p.eq_ignore_ascii_case(name.trim())) {
+            return Err(format!("{} is listed under route {}'s people:, but its value is not a Slack user id (U or W, then capitals and digits); only the user can fix it, in slack_asks in config.yaml", name.trim(), route.name));
+        }
         let Some(person) = route.person(name) else {
             let known: Vec<&str> = route.people.iter().map(|p| p.name.as_str()).collect();
             let listed = if known.is_empty() { "none listed".to_string() } else { known.join(", ") };
@@ -852,6 +850,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 later_replies: Vec::new(),
                 stands_at: None,
                 asked: fields.asked,
+                answered_by: None,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -1133,7 +1132,7 @@ pub(super) fn print_ask(a: &Ask) {
         println!("          asked: {}", who.join(", "));
     }
     if let Some(source) = &a.source {
-        match a.answered_by() {
+        match &a.answered_by {
             Some(by) => println!("          from: {} {}", by.name, source),
             None => println!("          from: {}", source),
         }
@@ -1418,7 +1417,7 @@ mod tests {
     }
 
     fn route_with_people() -> super::super::config::SlackRoute {
-        let yaml = "slack_asks:\n  routes:\n    - name: team\n      profile: p\n      channel: C1\n      owner: U0OWNER001\n      people:\n        Dana: U0DANA0001\n        Sam: U0SAM00001\n        Me: U0OWNER001\n";
+        let yaml = "slack_asks:\n  routes:\n    - name: team\n      profile: p\n      channel: C1\n      owner: U0OWNER001\n      people:\n        Dana: U0DANA0001\n        Sam: U0SAM00001\n        Me: U0OWNER001\n        Lee: lee@example.com\n";
         super::super::config::parse_slack_routes(&serde_yaml::from_str(yaml).unwrap()).remove(0)
     }
 
@@ -1437,6 +1436,9 @@ mod tests {
         assert!(err.contains("Alex is not one of route team's people (Dana, Sam, Me)"), "{}", err);
         let err = resolve_asked(Some(&route), &given(&["U0OTHER001"])).unwrap_err();
         assert!(err.contains("U0OTHER001 is not one of route team's people"), "an id not listed is refused: {}", err);
+        let err = resolve_asked(Some(&route), &given(&["lee"])).unwrap_err();
+        assert!(err.contains("Lee is listed") || err.contains("lee is listed"), "{}", err);
+        assert!(err.contains("not a Slack user id"), "{}", err);
         let err = resolve_asked(Some(&route), &given(&["Me"])).unwrap_err();
         assert!(err.contains("the route's owner"), "{}", err);
     }
@@ -1477,6 +1479,7 @@ mod tests {
         let answered = update(&d, &ask.id, |a| {
             a.close(AskStatus::Done, Some("Yes"), "slack");
             a.source = Some("slack:U0DANA0001 https://example.slack.com/p1".into());
+            a.answered_by = Some(Asked { id: "U0DANA0001".into(), name: "Dana".into() });
             Ok(())
         })
         .unwrap();
@@ -1486,13 +1489,12 @@ mod tests {
             "Decision on: Take your change to prd in my release?\nDana's answer (Slack user U0DANA0001), whom you asked: Yes\n\nThis answers only this question, from Dana. It is not the user's answer, and not their go-ahead for anything else. (From slack:U0DANA0001 https://example.slack.com/p1; recorded with `twapp decision`.)"
         );
         assert!(!message.contains("My answer"));
-        assert_eq!(answered.answered_by().map(|a| a.name.as_str()), Some("Dana"));
 
         // The owner's answer on the same item is the user's own.
         let mut owners = answered.clone();
         owners.source = Some("slack:U0OWNER001 https://example.slack.com/p2".into());
+        owners.answered_by = None;
         assert!(owners.message().contains("\nMy answer: Yes\n"), "{}", owners.message());
-        assert_eq!(owners.answered_by(), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1562,6 +1564,7 @@ mod tests {
             later_replies: Vec::new(),
             stands_at: None,
             asked: Vec::new(),
+            answered_by: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();

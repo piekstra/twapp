@@ -396,6 +396,31 @@ impl Post {
     fn may_answer(&self, user: &str) -> bool {
         user == self.owner || self.asked.iter().any(|a| a == user)
     }
+}
+
+/// The item as the route may show it: a decision asks only people the
+/// route's `people:` lists, and never its owner. The asks file is the
+/// session's to write, so whom it names is checked against the user's
+/// config every time.
+fn as_route_allows(ask: &Ask, route: &SlackRoute) -> Ask {
+    let mut ask = ask.clone();
+    ask.asked.retain(|a| a.id != route.owner && route.people.iter().any(|p| p.id == a.id));
+    ask
+}
+
+/// Who answered, when not the owner: a teammate the post asks.
+fn teammate(ask: &Ask, owner: &str, user: &str) -> Option<asks::Asked> {
+    (user != owner).then(|| asks::Asked {
+        id: user.to_string(),
+        name: ask.asked.iter().find(|a| a.id == user).map_or_else(|| user.to_string(), |a| a.name.clone()),
+    })
+}
+
+impl Post {
+    /// Whom it asks, as `as_route_allows` lets the item say.
+    fn asked_ids(ask: &Ask) -> Vec<String> {
+        ask.asked.iter().map(|a| a.id.clone()).collect()
+    }
 
     /// The configured route it was posted on, while that route still has the
     /// same profile, channel and owner.
@@ -2017,6 +2042,14 @@ impl<S: Slack> Engine<S> {
             .map(|d| d.with_timezone(&chrono::Utc))
             .unwrap_or(now);
         for ask in asks {
+            let allowed = as_route_allows(ask, route);
+            if allowed.asked.len() != ask.asked.len() {
+                let refused: Vec<&str> = ask.asked.iter().filter(|a| !allowed.asked.iter().any(|b| b.id == a.id)).map(|a| a.id.as_str()).collect();
+                if !state.posts.iter().any(|p| p.session == session && p.ask == ask.id) {
+                    log_line(&self.state_path, &format!("{} {} from {} names {}, not among route {}'s people; not asked", ask.kind.noun(), ask.id, session, refused.join(", "), route.name));
+                }
+            }
+            let ask = &allowed;
             let new = ask.is_open()
                 && matches!(ask.kind, AskKind::Decision | AskKind::Approval)
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
@@ -2092,7 +2125,7 @@ impl<S: Slack> Engine<S> {
                         whole: None,
                         late: Vec::new(),
                         gone: false,
-                        asked: ask.asked.iter().map(|a| a.id.clone()).collect(),
+                        asked: Post::asked_ids(ask),
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -2146,10 +2179,13 @@ impl<S: Slack> Engine<S> {
             }
             self.save(state)?;
         }
-        // Whom the decision asks, as the item says now: re-adding it with
-        // --ask changes them.
-        if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
-            let asked: Vec<String> = open.asked.iter().map(|a| a.id.clone()).collect();
+        // Whom the decision asks, as the item says now (re-adding it with
+        // --ask changes them) and the route allows.
+        if let (Some(route), Some(item)) = (route, ask.as_mut()) {
+            *item = as_route_allows(item, route);
+        }
+        if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed && route.is_some()) {
+            let asked = Post::asked_ids(open);
             if state.posts[index].asked != asked {
                 state.posts[index].asked = asked;
                 self.save(state)?;
@@ -2781,7 +2817,7 @@ impl<S: Slack> Engine<S> {
     /// thread is told; a click shows on the card itself.
     #[allow(clippy::too_many_arguments)]
     fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
-        let recorded = close_from_slack(dir, ask, status, answer, user, link);
+        let recorded = close_from_slack(dir, ask, status, answer, user, &state.posts[index].owner, link);
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
@@ -2810,7 +2846,7 @@ impl<S: Slack> Engine<S> {
 
 /// Close the item with an answer `user` gave in Slack, unless it closed or
 /// changed since it was read.
-fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, link: &str) -> Result<Ask, String> {
+fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, owner: &str, link: &str) -> Result<Ask, String> {
     asks::update(dir, &ask.id, |a| {
         if !a.is_open() {
             return Err("closed meanwhile".into());
@@ -2821,6 +2857,7 @@ fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user
         }
         a.close(status, Some(answer), "slack");
         a.source = Some(source(user, link));
+        a.answered_by = teammate(ask, owner, user);
         Ok(())
     })
 }

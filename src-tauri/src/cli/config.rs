@@ -377,6 +377,9 @@ pub struct SlackRoute {
     /// People in the workspace a decision may ask (`--ask`), besides the
     /// owner, in the order `people:` lists them.
     pub people: Vec<SlackPerson>,
+    /// Names under `people:` whose value is not a Slack user id, left out of
+    /// `people`, so `--ask` can say why it refuses them.
+    pub invalid_people: Vec<String>,
 }
 
 /// One of a route's `people:`: a name sessions ask by, and the Slack user id
@@ -462,6 +465,15 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             continue;
         }
         let default = entry.get("default").and_then(|v| v.as_bool()) == Some(true) && !routes.iter().any(|r| r.default);
+        // Each `people:` name with its value, when that is text.
+        let listed: Vec<(String, Option<String>)> = entry
+            .get("people")
+            .and_then(|v| v.as_mapping())
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, id)| Some((name.as_str()?.trim().to_string(), id.as_str().map(|i| i.trim().to_string()))))
+            .filter(|(name, _)| !name.is_empty())
+            .collect();
         routes.push(SlackRoute {
             workspace: field("workspace").unwrap_or_else(|| name.clone()),
             name,
@@ -487,17 +499,8 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
             names: patterns("names"),
-            people: entry
-                .get("people")
-                .and_then(|v| v.as_mapping())
-                .into_iter()
-                .flatten()
-                .filter_map(|(name, id)| {
-                    let name = name.as_str()?.trim();
-                    let id = id.as_str()?.trim();
-                    (!name.is_empty() && is_slack_user(id)).then(|| SlackPerson { name: name.to_string(), id: id.to_string() })
-                })
-                .collect(),
+            people: listed.iter().filter(|(_, id)| id.as_deref().is_some_and(is_slack_user)).map(|(name, id)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default() }).collect(),
+            invalid_people: listed.iter().filter(|(_, id)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _)| name.clone()).collect(),
         });
     }
     routes
@@ -997,6 +1000,7 @@ mod slack_routes_tests {
         assert_eq!(route.person("W0SAM00001").map(|p| p.name.as_str()), Some("Sam Lee"), "or the id listed");
         assert_eq!(route.person("U0OTHER001"), None, "an id not listed is nobody");
         assert_eq!(route.person("nobody"), None);
+        assert_eq!(route.invalid_people, vec!["nobody", "empty"], "kept by name, so --ask can say why");
         assert!(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n")[0].people.is_empty());
     }
 

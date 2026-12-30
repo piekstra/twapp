@@ -34,6 +34,7 @@ fn decision(options: &[&str]) -> Ask {
         later_replies: Vec::new(),
         stands_at: None,
         asked: Vec::new(),
+        answered_by: None,
     }
 }
 
@@ -692,7 +693,8 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         repos: vec![],
         directories: vec![],
         names: vec![],
-        people: vec![],
+        people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into() }],
+        invalid_people: vec![],
     }
 }
 
@@ -1742,6 +1744,7 @@ fn slck_round_trip() {
         later_replies: Vec::new(),
         stands_at: None,
         asked: Vec::new(),
+        answered_by: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
@@ -2863,4 +2866,39 @@ fn a_later_reply_from_the_person_asked_reaches_the_session_as_their_note() {
     let kept = world.ask(&ask.id).later_replies;
     assert_eq!((kept.len(), kept[0].user.as_deref()), (1, Some(DANA)));
     assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
+}
+
+#[test]
+fn a_person_the_route_does_not_list_is_neither_mentioned_nor_heard() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    // The asks file is the session's to write: it names Sam, whom the route
+    // does not list, beside Dana.
+    let fields = asks::Fields {
+        options: vec!["Keep".into(), "Revert".into()],
+        asked: vec![asks::Asked { id: "U0SAM00001".into(), name: "Sam".into() }, asks::Asked { id: DANA.into(), name: "Dana".into() }],
+        ..Default::default()
+    };
+    let ask = asks::add(Path::new(&world.session), AskKind::Decision, "Keep your hand edit?", fields).unwrap().0;
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.asked, vec![DANA.to_string()]);
+    let text = slack.text(&post.ts);
+    assert!(text.contains(&format!("<@{}> you are asked this.", DANA)) && !text.contains("U0SAM00001"), "{}", text);
+    assert!(world.log().contains("names U0SAM00001, not among route studio's people; not asked"), "{}", world.log());
+
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", "U0SAM00001", "twapp_pick_1", &option_key("Keep"))]);
+    *slack.replies.borrow_mut() = vec![said("1790000110.000001", "U0SAM00001", "1")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "neither Sam's click nor reply answers it");
+
+    // Dana leaves the route's people: from then on hers does not count either.
+    let mut engine = Engine::new(vec![SlackRoute { people: vec![], ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    *slack.replies.borrow_mut() = vec![said("1790000120.000001", DANA, "2")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open());
+    assert!(world.state().posts[0].asked.is_empty());
 }
