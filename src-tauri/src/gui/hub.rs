@@ -331,7 +331,8 @@ fn name_suggestion(name: &str, summary: Option<&Summary>, dismissed: &[String]) 
 pub const SESSION_CONTEXT: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user. \
 When the work waits on someone outside the session (a support case, a ticket, an email, a review, a reply to a chat message), record \
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
-twapp decision or twapp action, when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
+twapp decision or twapp action (follow every twapp decision add at once with twapp decision wait <id> in the background, \
+and act on the answer when it exits), when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
 release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
 and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Start a script or loop that works through many items, or runs \
 longer than about a minute, with twapp progress '<what it does>' -- <command>, and have it print how far it is, such as 120 of 4000, \
