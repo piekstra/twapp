@@ -1288,11 +1288,12 @@ pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: 
 }
 
 /// An approved command's stages, a line each with a mark for its state and
-/// a link where its program gave one, as many as fit.
+/// a link where its program gave one; a stage that may not show in Slack is
+/// left out. When they do not fit, the finished ones are counted on one line
+/// first, then what is left is cut with a count of the rest.
 fn stages(stages: &[asks::Stage]) -> Option<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut used = 0;
-    for (i, stage) in stages.iter().enumerate() {
+    let shown: Vec<&asks::Stage> = stages.iter().filter(|s| approvals::stage_shows(s)).collect();
+    let line = |stage: &asks::Stage| {
         let mark = match stage.state.as_str() {
             "done" => ":white_check_mark:",
             "working" => ":large_blue_circle:",
@@ -1301,19 +1302,30 @@ fn stages(stages: &[asks::Stage]) -> Option<String> {
             _ => ":white_circle:",
         };
         let text = escape(&crate::summary::truncate_chars(&stage.text, 120));
-        let line = match stage.url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-            Some(url) => format!("{} <{}|{}>", mark, escape(url), text),
+        match stage.url.as_deref().filter(|u| is_link(u)) {
+            Some(url) => format!("{} <{}|{}>", mark, url, text),
             None => format!("{} {}", mark, text),
-        };
-        let more = format!("and {} more", stages.len() - i);
-        if used + line.chars().count() + 1 + more.chars().count() > SECTION_CHARS {
-            lines.push(more);
+        }
+    };
+    let mut lines: Vec<String> = shown.iter().map(|s| line(s)).collect();
+    let length = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+    if length(&lines) > SECTION_CHARS {
+        let done = shown.iter().filter(|s| s.state == "done").count();
+        lines = shown.iter().filter(|s| s.state != "done").map(|s| line(s)).collect();
+        if done > 0 {
+            lines.insert(0, format!(":white_check_mark: {} done", done));
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let more = format!("and {} more", lines.len() - i);
+        if length(&kept) + l.chars().count() + 1 + more.chars().count() > SECTION_CHARS {
+            kept.push(more);
             break;
         }
-        used += line.chars().count() + 1;
-        lines.push(line);
+        kept.push(l.clone());
     }
-    (!lines.is_empty()).then(|| lines.join("\n"))
+    (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
 /// A decision's answer from a reply: a number or an option's own words pick

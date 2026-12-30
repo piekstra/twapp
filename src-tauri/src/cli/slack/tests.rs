@@ -1866,10 +1866,18 @@ fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
 
     // What its programs report shows on the same card as it changes.
     let stage = |state: &str, text: &str, url: Option<&str>| asks::Stage { state: state.into(), text: text.into(), url: url.map(str::to_string) };
-    world.change(&ask.id, |a| a.stages = vec![stage("working", "Release api <2.4.1>", Some("https://ci.example.com/runs/7")), stage("blocked", "prd gate", None)]);
+    world.change(&ask.id, |a| {
+        a.stages = vec![
+            stage("working", "Release api <2.4.1>", Some("https://ci.example.com/runs/7")),
+            stage("done", "Upload", Some("https://files.example.com/a?token=abcdef123456")),
+            stage("blocked", "prd gate", Some("http://ci.example.com/gate")),
+        ]
+    });
     engine.tick(&world.host, chrono::Utc::now());
     let shown = slack.text(&post.ts);
-    assert!(shown.contains(":large_blue_circle: <https://ci.example.com/runs/7|Release api &lt;2.4.1&gt;>\n:double_vertical_bar: prd gate"), "{}", shown);
+    // A stage that looks like it holds a secret is left out, and only an https link is linked.
+    assert!(shown.contains(":large_blue_circle: <https://ci.example.com/runs/7|Release api &lt;2.4.1&gt;>\n:double_vertical_bar: prd gate\n"), "{}", shown);
+    assert!(!shown.contains("token="), "{}", shown);
     assert_eq!(world.state().posts.len(), 1, "edited, not posted again");
 
     world.change(&ask.id, |a| a.result = Some("It ran and succeeded".into()));
@@ -2770,4 +2778,16 @@ fn an_ask_held_for_over_a_week_is_still_posted_when_the_user_leaves() {
     *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
     engine.tick(&world.host, later);
     assert_eq!(world.state().posts.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), vec![ask.id]);
+}
+
+#[test]
+fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
+    let stage = |state: &str, i: usize| asks::Stage { state: state.into(), text: format!("step {} {}", i, "x".repeat(100)), url: None };
+    let mut many: Vec<asks::Stage> = (0..40).map(|i| stage("done", i)).collect();
+    many.push(stage("working", 40));
+    let shown = stages(&many).unwrap();
+    assert!(shown.starts_with(":white_check_mark: 40 done\n:large_blue_circle: step 40"), "{}", shown);
+    let crowded: Vec<asks::Stage> = (0..60).map(|i| stage("working", i)).collect();
+    let shown = stages(&crowded).unwrap();
+    assert!(shown.chars().count() <= SECTION_CHARS && shown.ends_with(" more"), "{}", shown);
 }

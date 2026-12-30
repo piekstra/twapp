@@ -148,6 +148,12 @@ pub fn start(command: &str) -> Option<(String, String)> {
 
 /// Why the request cannot be approved from Slack, when it cannot: its card
 /// then says only that something waits in the window.
+/// Whether a stage a program reported may show in Slack: nothing in it
+/// looks like a secret or hides characters.
+pub fn stage_shows(stage: &asks::Stage) -> bool {
+    [Some(stage.text.as_str()), stage.url.as_deref()].into_iter().flatten().all(|t| !looks_secret(t) && !misleads(t))
+}
+
 pub fn kept_back(ask: &Ask) -> Option<&'static str> {
     let command = ask.command.as_deref().unwrap_or("");
     let all = [Some(ask.title.as_str()), ask.context.as_deref(), ask.cwd.as_deref(), Some(command)];
@@ -406,14 +412,20 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
             println!("The user approved this command; running it:\n{}\n", command);
             let mut progress = Progress::new(std::env::var_os("STATUS_FEED_DIR").map(PathBuf::from));
             let (code, result) = execute(command, &cwd, |pid| {
-                if let Some(stages) = progress.read(pid, false) {
-                    let _ = asks::update(dir, &asked.id, |a| {
+                let procs = crate::status::proctree::ProcTable::snapshot;
+                if let Some(stages) = progress.read(pid, procs, std::time::Instant::now(), false) {
+                    // Kept as not written when this fails, so the next read tries again.
+                    if asks::update(dir, &asked.id, |a| {
                         a.stages = stages;
                         Ok(())
-                    });
+                    })
+                    .is_ok()
+                    {
+                        progress.written(std::time::Instant::now());
+                    }
                 }
             });
-            let last = progress.last();
+            let last = progress.last(crate::status::proctree::ProcTable::snapshot);
             let _ = asks::update(dir, &asked.id, |a| {
                 a.result = Some(result.clone());
                 if let Some(stages) = last {
@@ -492,8 +504,6 @@ const PROGRESS_READ: Duration = Duration::from_secs(5);
 /// How often its stages may change on the request, so a Slack card showing
 /// them is edited no more often.
 const PROGRESS_EDIT: Duration = Duration::from_secs(30);
-/// Stages kept on the request at most.
-const STAGES: usize = 12;
 
 /// The stages an approved command's programs report in the session's status
 /// feeds (`STATUS_FEED_DIR`), read as it runs.
@@ -506,44 +516,47 @@ struct Progress {
     edited_at: Option<std::time::Instant>,
     /// The stages last read, and whether the request has them.
     stages: Vec<asks::Stage>,
-    written: bool,
+    current: bool,
 }
 
 impl Progress {
     fn new(dir: Option<PathBuf>) -> Self {
-        Progress { dir, reader: Default::default(), seen: Default::default(), pid: None, read_at: None, edited_at: None, stages: Vec::new(), written: true }
+        Progress { dir, reader: Default::default(), seen: Default::default(), pid: None, read_at: None, edited_at: None, stages: Vec::new(), current: true }
     }
 
-    /// The stages to put on the request now: when they changed, at most
-    /// once per `PROGRESS_EDIT` (the first change at once), or whenever they
-    /// changed with `now`.
-    fn read(&mut self, pid: u32, now: bool) -> Option<Vec<asks::Stage>> {
+    /// The stages to put on the request at `at`, reading the feeds once per
+    /// `PROGRESS_READ` (`procs` gives the process table): when they differ
+    /// from what the request has, at most once per `PROGRESS_EDIT` (the first
+    /// change at once), or whenever they differ with `force`. Call `written`
+    /// once the request has them.
+    fn read(&mut self, pid: u32, procs: impl FnOnce() -> crate::status::proctree::ProcTable, at: std::time::Instant, force: bool) -> Option<Vec<asks::Stage>> {
         let dir = self.dir.clone()?;
         self.pid = Some(pid);
-        if now || self.read_at.is_none_or(|at| at.elapsed() >= PROGRESS_READ) {
-            self.read_at = Some(std::time::Instant::now());
+        if force || self.read_at.is_none_or(|t| at.duration_since(t) >= PROGRESS_READ) {
+            self.read_at = Some(at);
             self.reader.read(&dir);
             let here = status_feed::Here::this_host(std::time::SystemTime::now().into());
-            let procs = crate::status::proctree::ProcTable::snapshot();
-            let stages = stages(&self.reader.runs_below(pid, &procs, &here, &mut self.seen));
+            let stages = stages(&self.reader.runs_below(pid, &procs(), &here, &mut self.seen));
             if stages != self.stages {
                 self.stages = stages;
-                self.written = false;
+                self.current = false;
             }
         }
-        let due = now || self.edited_at.is_none_or(|at| at.elapsed() >= PROGRESS_EDIT);
-        if self.written || !due {
-            return None;
-        }
-        self.written = true;
-        self.edited_at = Some(std::time::Instant::now());
-        Some(self.stages.clone())
+        let due = force || self.edited_at.is_none_or(|t| at.duration_since(t) >= PROGRESS_EDIT);
+        (!self.current && due).then(|| self.stages.clone())
+    }
+
+    fn written(&mut self, at: std::time::Instant) {
+        self.current = true;
+        self.edited_at = Some(at);
     }
 
     /// The stages as the command ended, when the request does not have them.
-    fn last(&mut self) -> Option<Vec<asks::Stage>> {
+    fn last(&mut self, procs: impl FnOnce() -> crate::status::proctree::ProcTable) -> Option<Vec<asks::Stage>> {
         let pid = self.pid?;
-        self.read(pid, true)
+        let stages = self.read(pid, procs, std::time::Instant::now(), true);
+        self.current = true;
+        stages
     }
 }
 
@@ -560,7 +573,8 @@ fn stages(runs: &[crate::status::feeds::FeedDetail]) -> Vec<asks::Stage> {
         let name = run.title.clone().unwrap_or_else(|| run.app.clone());
         out.push(asks::Stage { state, text: name, url: link(None) });
         for r in &run.records {
-            let mut text = r.title.clone().or_else(|| r.id.clone()).unwrap_or_default();
+            // A record without a title by the last part of its id, as the window names it.
+            let mut text = r.title.clone().or_else(|| r.id.as_deref().map(|id| id.rsplit('/').next().unwrap_or(id).to_string())).unwrap_or_default();
             if let (Some(p), "working") = (r.progress, r.state.as_str()) {
                 text = format!("{} ({}%)", text, p);
             }
@@ -574,7 +588,6 @@ fn stages(runs: &[crate::status::feeds::FeedDetail]) -> Vec<asks::Stage> {
     for run in runs {
         of(run, &mut out);
     }
-    out.truncate(STAGES);
     out
 }
 
@@ -943,6 +956,44 @@ mod tests {
     }
 
     #[test]
+    fn a_run_its_steps_and_the_runs_it_started_become_stages() {
+        use crate::status::feeds::{FeedCondition, FeedDetail, FeedEnd, FeedLink, FeedRecord};
+        let record = |id: &str, title: Option<&str>, state: &str, progress: Option<u8>| FeedRecord { id: Some(id.into()), title: title.map(str::to_string), state: state.into(), kind: None, progress, msg: None };
+        let run = |title: &str, condition, end: Option<&str>, records, children| FeedDetail {
+            run: title.into(),
+            app: "shipit".into(),
+            version: None,
+            title: Some(title.into()),
+            condition,
+            root: None,
+            records,
+            links: vec![FeedLink { record: Some("api/build".into()), rel: None, label: "log".into(), url: "https://ci.example.com/7".into() }],
+            actions: Vec::new(),
+            notes: Vec::new(),
+            end: end.map(|state| FeedEnd { state: state.into(), kind: None, exit: 0, msg: String::new() }),
+            children,
+        };
+        let lost = run("Smoke test", FeedCondition::Lost, None, Vec::new(), Vec::new());
+        let release = run(
+            "Release api",
+            FeedCondition::Running,
+            None,
+            vec![record("api/build", None, "working", Some(40)), record("api/gate", Some("prd gate"), "blocked", Some(10))],
+            vec![lost],
+        );
+        let ended = run("Release web", FeedCondition::Ended, Some("done"), Vec::new(), Vec::new());
+        let got: Vec<(String, String, Option<String>)> = stages(&[release, ended]).into_iter().map(|s| (s.state, s.text, s.url)).collect();
+        let want = [
+            ("working", "Release api", None),
+            ("working", "build (40%)", Some("https://ci.example.com/7")),
+            ("blocked", "prd gate", None),
+            ("error", "Smoke test", None),
+            ("done", "Release web", None),
+        ];
+        assert_eq!(got, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.map(str::to_string))));
+    }
+
+    #[test]
     fn a_running_command_is_told_its_process_and_its_stages_change_at_most_every_half_minute() {
         let d = std::env::temp_dir().join(format!("twapp-progress-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
@@ -957,18 +1008,25 @@ mod tests {
         };
         let file = d.join("20990101T090000Z-shipit-1-r1.jsonl");
         std::fs::write(&file, feed("blocked")).unwrap();
+        let me = std::process::id();
+        let procs = crate::status::proctree::ProcTable::snapshot;
+        let t0 = std::time::Instant::now();
+        let after = |secs| t0 + Duration::from_secs(secs);
         let mut progress = Progress::new(Some(d.clone()));
-        let first = progress.read(std::process::id(), false).expect("the first stages at once");
+        let first = progress.read(me, procs, t0, false).expect("the first stages at once");
         assert_eq!(first.iter().map(|s| (s.state.as_str(), s.text.as_str())).collect::<Vec<_>>(), vec![("working", "Release api"), ("blocked", "prd gate")]);
+        // Not written yet (the request could not be changed): offered again.
+        assert_eq!(progress.read(me, procs, after(1), false), Some(first.clone()));
+        progress.written(after(1));
         // Unchanged: nothing to write.
-        progress.read_at = None;
-        assert_eq!(progress.read(std::process::id(), false), None);
-        // Changed within the half minute: held, then given when the command ends.
+        assert_eq!(progress.read(me, procs, after(6), false), None);
+        // Changed within the half minute: held until it is up.
         std::fs::write(&file, feed("done")).unwrap();
-        progress.read_at = None;
-        assert_eq!(progress.read(std::process::id(), false), None);
-        assert_eq!(progress.last().map(|s| s[1].state.clone()), Some("done".into()));
-        assert_eq!(progress.last(), None, "given once");
+        assert_eq!(progress.read(me, procs, after(12), false), None);
+        let held = progress.read(me, procs, after(31), false).expect("given once the half minute is up");
+        assert_eq!(held[1].state, "done");
+        progress.written(after(31));
+        assert_eq!(progress.last(procs), None, "the end changes nothing it has");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

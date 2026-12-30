@@ -152,7 +152,7 @@ pub struct Stage {
     /// `idle`, `working`, `blocked`, `done` or `error`.
     pub state: String,
     pub text: String,
-    /// An `http` or `https` URL the program gave for it.
+    /// The URL the program gave for it; Slack links only an `https` one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
