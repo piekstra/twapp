@@ -1,4 +1,4 @@
-<!-- instructions: 3dd126b954ed -->
+<!-- instructions: 49c159576d6d -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
@@ -8,6 +8,12 @@ Add an entry, one line under a dated heading, for every change an agent should a
 ## 2026-12-30: relays start sessions
 - A relay that finds no session holding an ask from a colleague in the user's own workspace (by their account: not a guest, outside member, bot or app) starts a Claude session for it (`twapp work --separate --background --provider claude` with a brief in its own words), sends it the ask with SendMessage, and records a follow-up instead for anyone else, or while three such sessions have unsettled threads.
 - A relay checks an answer for secrets, settings and file contents beyond what the ask needs before posting it.
+
+## 2026-12-30: questions to others in a card's thread
+- A reply of the user's in a card's Slack thread that opens with a mention of someone is them asking that person, not an answer or a denial: the item stays open until the user answers.
+
+## 2026-12-30: follow-ups in the card's thread
+- A decision or approval made within an hour of your previous one on that route being answered (anywhere) or its approved command ending goes into that card's Slack thread, and replies after it belong to the new item.
 
 ## 2026-12-30: reminders in Slack
 - twapp reminds the user of a decision still open in Slack in its own thread, with a mention, on its own. When the work cannot go on without the answer, `twapp decision bump <id>` posts that reminder at once; use it once, not on a loop.
