@@ -319,6 +319,10 @@ slack_asks:              # optional; decisions and approval requests posted to S
       efforts: ["Studio*"]
       directories: ["~/projects/studio*"]
       names: ["*studio*"]
+      requests:          # optional; a channel where you write requests for the sessions (see Requests)
+        channel: C0REQ0001
+        channel_name: work-requests
+        model: sonnet    # the model that picks the session; sonnet by default for Claude, the summaries' model for Codex
     - name: personal
       default: true      # every session no other route matches; without one they have no Slack
       profile: personal
@@ -359,6 +363,14 @@ When a session raises a decision or an approval request, or an action you can do
 **While you are at the Mac.** With `when: away` under `slack_asks`, an item you are there to see is not posted: the window's card shows it. You count as away when the keyboard and mouse have been idle for `away_after` minutes (5 by default), when the screen is locked or asleep, or when the last thing you did was write to a Claude session through Remote Control. Items still open when you leave are then posted, within about 20 seconds; items already in Slack stay there, show in the window as well, and their cards are marked answered wherever you answer. When twapp cannot tell where you are, it posts. twapp reads these from macOS without asking for a permission. `~/.local/state/twapp/slack/slack.log` records each time you left or came back, and by which sign. Without `when`, or with any other value, everything is posted at once. The setting is about you being at the Mac, not about twapp being in front: while you work in another app, a new item waits in the window.
 
 **Reminders.** A decision or approval request still open in Slack 3 hours after it was posted gets a reply in its own thread that mentions you (and the teammates it asks), so Slack notifies you even if you do not follow the thread: "Still waiting on this one: <title>". Further reminders come at most once a day, never between 22:00 and 08:00 local time, and at most 3 times; they stop once the item is answered, done or dropped, none comes for an item posted more than 7 days ago, and with `when: away` none comes while you are at the Mac. `remind:` under `slack_asks` or a route changes this, and `remind: false` turns it off. A session can post one at once with `twapp decision bump <id>`, which counts toward no limit and moves the next reminder a day on. `slack.log` records each.
+
+**Requests.** A route's `requests:` channel takes requests you write in Slack instead of typing them into a session. Post one at the top level of the channel, in your own words. The window reads the channel every 20 seconds (only your posts; anyone else's are left and logged) and marks your post :eyes:. One model call then picks where it goes among the sessions open in the window whose Slack route is that route:
+
+- a session whose work it belongs to: it gets the post as a message from you once its turn ends (a stopped session is woken), and the thread says "This goes to *<session>*: <why>";
+- no session: a new one starts in the background with the post as its brief, pinned to the route so its decisions come back to that workspace, and the thread says "Started a new session for this: *<name>*";
+- unsure: the thread lists the likely sessions and a new one by number; reply with a number, `new`, `skip`, or a session's name.
+
+:white_check_mark: replaces :eyes: once the session has it. Your later replies in the thread go to the same session for 48 hours, each marked the same way. `twapp slack requests` lists each channel and where its requests went. The bot needs `channels:history`, `chat:write` and `reactions:write` in that workspace, and slck 4.0.109 or later.
 
 With `slack_asks` routes set, the window posts each decision and approval request a session raises (all of them, or with `when: away` those open while you are away) to the channel of that session's route, so you can answer away from the window. A route matches sessions by effort, repository (`owner/repo`, or `repo` alone for the name), directory or name, and the first match wins, so put narrower routes first; the `default: true` route takes the rest, and a session no route matches stays out of Slack. `twapp slack route` also names the other routes a session matches. The panel shows a **Slack: Workspace #channel** line only while the session's route is failing or stopped, with the state and a `+N` badge when the session matches other routes too; a working route, or a session no route matches, shows no line. `twapp slack route` prints the route for the session it runs in, and `twapp status` lists the sessions on each route.
 

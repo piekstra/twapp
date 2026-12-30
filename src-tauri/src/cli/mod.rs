@@ -895,6 +895,7 @@ pub fn run(cmd: Commands) -> i32 {
                 brief,
                 running_in: std::env::var("TWAPP_SESSION_KEY").ok(),
                 separate,
+                slack_route: None,
             },
             effort,
         ),
@@ -1040,6 +1041,9 @@ pub fn run(cmd: Commands) -> i32 {
 
 pub struct SessionCreationResult {
     pub directory: String,
+    /// Whether the directory was made for this session; false when one of
+    /// that name was already there (and may hold the user's files).
+    pub created: bool,
     /// The session it is listed under.
     pub started_by: Option<String>,
     pub name: String,
@@ -1058,6 +1062,8 @@ pub struct NewSession {
     /// under (`starter`), and whether `--separate` said not to.
     pub running_in: Option<String>,
     pub separate: bool,
+    /// The Slack route it is pinned to (`SessionData::slack_route`).
+    pub slack_route: Option<String>,
 }
 
 /// The session a new one is listed under: the session `twapp work` runs in
@@ -1248,6 +1254,7 @@ pub fn create_session_core(
             &crate::gui::hub::session_key(&work_dir.to_string_lossy()),
         ),
         ungrouped: new.separate.then_some(true),
+        slack_route: new.slack_route.clone(),
     };
     session::write_session(&work_dir, &session_data)?;
 
@@ -1340,6 +1347,7 @@ pub fn create_session_core(
 
     Ok(SessionCreationResult {
         directory: work_dir.to_string_lossy().to_string(),
+        created: !dir_already_existed,
         started_by: session_data.started_by,
         name: window_name,
         color,
@@ -1705,6 +1713,7 @@ fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
             // Forked in place: the same directory, so the same place in the list.
             started_by: session_data.started_by,
             ungrouped: session_data.ungrouped,
+            slack_route: session_data.slack_route,
         };
         session_id = new_id;
         if let Err(e) = session::write_session(&work_dir, &session_data) {

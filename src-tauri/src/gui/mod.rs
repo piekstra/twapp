@@ -18,6 +18,7 @@ pub mod presence;
 pub mod pull_view;
 pub mod pulls;
 pub mod remote_control;
+pub mod requests;
 pub mod sessions;
 pub mod shell_env;
 pub mod slack;
