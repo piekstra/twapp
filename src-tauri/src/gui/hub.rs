@@ -187,6 +187,8 @@ pub struct SessionView {
     pub blockers: Vec<super::blockers::BlockerView>,
     /// Open decisions, actions and follow-ups the agent recorded for the user.
     pub asks: Vec<crate::cli::asks::Ask>,
+    /// Permission dialogs that wait in the session and are asked elsewhere too.
+    pub dialogs: Vec<crate::cli::asks::Ask>,
     /// Tangents the session took, and its main effort, as summaries saw them.
     pub yaks: crate::cli::yaks::YakLog,
     /// Pull requests found in the session's transcript, worked-on ones first.
@@ -245,6 +247,8 @@ pub struct HubSnapshot {
     pub restart: Option<super::last_active::RestartView>,
     /// Free disk space and its thresholds, once read.
     pub disk: Option<crate::cli::disk::DiskState>,
+    /// The check of old asks, while it runs and until the user closes its result.
+    pub ask_check: Option<super::ask_check::View>,
 }
 
 #[derive(Serialize, Clone)]
@@ -321,13 +325,20 @@ fn name_suggestion(name: &str, summary: Option<&Summary>, dismissed: &[String]) 
     Some(suggested.to_string())
 }
 
+/// How every version of `SESSION_CONTEXT` opens: an agent whose command line
+/// lacks it was started without twapp's instructions. One started with an
+/// older version hears what changed from `gui/instructions.rs`, so a wording
+/// change asks for no restart.
+const CONTEXT_OPENING: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user.";
+
 /// Told to every harness twapp starts, so the agent knows its session is
 /// one of the user's twapp sessions and where the conventions are. No double
 /// quotes or backslashes, since Codex reads it inside a TOML string.
 pub const SESSION_CONTEXT: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user. \
 When the work waits on someone outside the session (a support case, a ticket, an email, a review, a reply to a chat message), record \
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
-twapp decision or twapp action, when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
+twapp decision or twapp action (follow every twapp decision add at once with twapp decision wait <id> in the background, \
+and act on the answer when it exits), when it needs the user's OK to run a command you could run yourself (push a tag, publish, \
 release, merge, install, send, delete), run twapp approval run in the background, which asks the user, also on their phone, \
 and runs that exact command once they approve, and work noticed outside the scope of the session with twapp followup. Start a script or loop that works through many items, or runs \
 longer than about a minute, with twapp progress '<what it does>' -- <command>, and have it print how far it is, such as 120 of 4000, \
@@ -508,6 +519,9 @@ struct HubSession {
     /// The user typed into the main tab since last pressing Enter there: a
     /// draft may sit in the harness's input, so the window sends nothing.
     draft: bool,
+    /// The window is typing a command into the main tab's input. Anything
+    /// the user types there ends the claim (`claim_input`).
+    claimed: bool,
     /// Memory and CPU of every process under the session's live terminals,
     /// main or not, as of the last refresh. `None` when none is live.
     resources: Option<Resources>,
@@ -545,7 +559,7 @@ fn draft_after(draft: bool, data: &[u8]) -> bool {
 /// Whether a message submitted now starts the session's next turn: its turn
 /// ended, even while agents or commands it left in the background still run
 /// (the state then says how many, which it does not during a turn).
-fn takes_messages(status: &crate::status::SessionStatus) -> bool {
+pub(super) fn takes_messages(status: &crate::status::SessionStatus) -> bool {
     status.state == State::YourTurn || (status.state == State::Working && status.detail.is_some())
 }
 
@@ -574,6 +588,7 @@ impl HubSession {
             ticket_failed: Vec::new(),
             blocker_update_at: super::blockers::latest_update(Path::new(&key_for_blockers)),
             draft: false,
+            claimed: false,
             effort: None,
             launch_kind: None,
             context_check: None,
@@ -679,6 +694,7 @@ impl HubSession {
             },
             blockers: super::blockers::open_blockers(Path::new(&self.key)),
             asks: crate::cli::asks::open_asks(Path::new(&self.key)),
+            dialogs: crate::cli::asks::open_dialogs(Path::new(&self.key)),
             yaks: crate::cli::yaks::load(Path::new(&self.key)),
             pulls: crate::cli::pulls::brief(Path::new(&self.key)),
             pull_marker: crate::cli::pulls::marker_of(Path::new(&self.key)),
@@ -912,6 +928,10 @@ pub struct Hub {
     /// Signalled when a finished quick task's copy is made.
     copied: parking_lot::Condvar,
     focused: std::sync::atomic::AtomicBool,
+    /// When the user last wrote to any session through Remote Control. Kept
+    /// here since a long turn pushes the message out of the part of the
+    /// transcript the status is read from.
+    remote_prompt: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     /// What the dock icon's progress bar shows now.
     dock: Mutex<Option<DockProgress>>,
     /// The feed runs whose end this window has kept for the journal.
@@ -925,6 +945,10 @@ pub struct Hub {
     pub(super) last_active: super::last_active::LastActive,
     /// Free disk space, and the warnings owed to sessions.
     pub(super) disk_watch: super::disk_watch::DiskWatch,
+    /// What each running agent knows of twapp's instructions.
+    pub(super) instructions: super::instructions::Notices,
+    /// The check of old asks with their sessions.
+    pub(super) ask_check: super::ask_check::AskCheck,
 }
 
 impl Hub {
@@ -952,6 +976,7 @@ impl Hub {
             persist_lock: Mutex::new(()),
             copied: parking_lot::Condvar::new(),
             focused: std::sync::atomic::AtomicBool::new(true),
+            remote_prompt: Mutex::new(None),
             dock: Mutex::new(None),
             recorded: Mutex::new(Default::default()),
             summarizer,
@@ -959,6 +984,8 @@ impl Hub {
             disk_running: std::sync::atomic::AtomicBool::new(false),
             last_active: super::last_active::LastActive::open(),
             disk_watch: Default::default(),
+            instructions: super::instructions::Notices::new(super::instructions::state_path(), super::instructions::CHANGES),
+            ask_check: Default::default(),
         });
         let _ = HUB.set(Arc::clone(&hub));
 
@@ -993,8 +1020,12 @@ impl Hub {
         std::thread::spawn(move || listener.socket_loop());
         let waker = Arc::clone(&hub);
         std::thread::spawn(move || super::last_active::wake_loop(waker));
+        let asker = Arc::clone(&hub);
+        std::thread::spawn(move || super::ask_check::check_loop(asker));
         let disk = Arc::clone(&hub);
         std::thread::spawn(move || super::disk_watch::watch_loop(disk));
+        let notices = Arc::clone(&hub);
+        std::thread::spawn(move || super::instructions::notice_loop(notices));
         let checker = Arc::clone(&hub);
         std::thread::spawn(move || super::blockers::check_loop(checker));
         let watcher = Arc::clone(&hub);
@@ -1014,6 +1045,10 @@ impl Hub {
             Err(e) => log::warn!("twapp skill: {}", e),
         });
         hub
+    }
+
+    pub fn last_remote_prompt(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        *self.remote_prompt.lock()
     }
 
     pub fn set_focused(&self, focused: bool) {
@@ -1232,6 +1267,7 @@ impl Hub {
     pub fn snapshot(&self) -> HubSnapshot {
         let restart = self.last_active.view();
         let disk = self.disk_watch.state();
+        let ask_check = self.ask_check.view();
         let inner = self.inner.lock();
         HubSnapshot {
             sessions: inner.sessions.iter().map(|s| s.view()).collect(),
@@ -1240,6 +1276,7 @@ impl Hub {
             completed: inner.completed.clone(),
             restart,
             disk,
+            ask_check,
         }
     }
 
@@ -1409,6 +1446,47 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// Type a command into the session's prompt as its harness's shell
+    /// command (`AgentProvider::shell_prefix`, typed as a key, then the
+    /// command pasted), for the user to check and run with Enter. The agent
+    /// sees the command and its output. Only at an empty prompt with the
+    /// turn ended, so it neither joins text the user typed nor waits behind
+    /// a turn.
+    pub fn type_shell_command(&self, key: &str, command: &str) -> Result<(), String> {
+        let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
+        let [prefix, paste] = shell_command_input(provider, command)?;
+        {
+            // Checked, claimed and the prefix queued under one lock: `write`
+            // marks the user's typing under it before it queues their keys,
+            // so none can come between.
+            let mut inner = self.inner.lock();
+            let s = inner.session(key).ok_or("no such session")?;
+            if let Some(why) = shell_command_refusal(s.main_running(), s.draft, takes_messages(&s.status)) {
+                return Err(why.into());
+            }
+            (s.draft, s.claimed) = (true, true);
+            self.write_claimed(key, prefix);
+        }
+        // A pause lets the harness switch modes before the paste arrives.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if !self.paste_claimed(key, paste) {
+            return Err("you typed in the session meanwhile, so the command was not pasted".into());
+        }
+        Ok(())
+    }
+
+    /// When the user last wrote to this session through Remote Control.
+    pub(super) fn remote_prompt_of(&self, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        let tracker = self.inner.lock().session(key).map(|s| Arc::clone(&s.tracker))?;
+        let at = tracker.lock().remote_prompt_at();
+        at
+    }
+
+    /// Whether the user has the session open in front of them.
+    pub(super) fn on_screen(&self, key: &str) -> bool {
+        self.focused.load(std::sync::atomic::Ordering::SeqCst) && self.inner.lock().selected.as_deref() == Some(key)
+    }
+
     /// Whether the session's turn has ended, whatever is typed in it.
     pub fn turn_ended(&self, key: &str) -> bool {
         self.inner.lock().sessions.iter().any(|s| s.key == key && takes_messages(&s.status) && s.main_running())
@@ -1468,8 +1546,74 @@ impl Hub {
         if submit {
             // A pause lets the harness take the paste before Enter submits it.
             std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data: b"\r".to_vec() });
+            self.press_enter(key);
         }
+    }
+
+    /// What turning Remote Control back on needs to know of a session.
+    pub(super) fn remote_control_view(&self, key: &str) -> Option<super::remote_control::View> {
+        let inner = self.inner.lock();
+        let s = inner.sessions.iter().find(|s| s.key == key)?;
+        Some(super::remote_control::View {
+            pty: s.tabs.first().and_then(|t| t.pty).filter(|_| s.main_running()),
+            status: s.status.clone(),
+            draft: s.draft,
+        })
+    }
+
+    /// Mark the main tab's input as in use, so nothing else the window has
+    /// for the session is pasted meanwhile. False when it already is.
+    pub(super) fn claim_input(&self, key: &str) -> bool {
+        self.inner.lock().session(key).is_some_and(|s| {
+            let free = !s.draft;
+            (s.draft, s.claimed) = (true, s.claimed || free);
+            free
+        })
+    }
+
+    pub(super) fn release_input(&self, key: &str) {
+        if let Some(s) = self.inner.lock().session(key) {
+            (s.draft, s.claimed) = (false, false);
+        }
+    }
+
+    /// Press Enter on what the claim was for and end the claim. False, and
+    /// nothing pressed, when the user typed since. Decided and queued under
+    /// one lock: `write` marks typing under it before it queues the keys, so
+    /// none can come between.
+    /// Queue bytes the window types under a claim, past `write`, so they
+    /// do not end it.
+    fn write_claimed(&self, key: &str, data: Vec<u8>) {
+        let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
+    }
+
+    /// Queue the rest of what the claim was for and end the claim, leaving
+    /// the input marked in use since it now holds text. False, and nothing
+    /// queued, when the user typed since. One lock, as in `enter_claimed`.
+    fn paste_claimed(&self, key: &str, data: Vec<u8>) -> bool {
+        let mut inner = self.inner.lock();
+        let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
+        s.claimed = false;
+        self.write_claimed(key, data);
+        true
+    }
+
+    pub(super) fn enter_claimed(&self, key: &str) -> bool {
+        let mut inner = self.inner.lock();
+        let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
+        (s.draft, s.claimed) = (false, false);
+        self.press_enter(key);
+        true
+    }
+
+    /// Paste `/remote-control` into the main tab, without Enter. The text is
+    /// fixed: this must not type anything else for whoever asks.
+    pub(super) fn paste_remote_control(&self, key: &str) {
+        self.paste(key, super::remote_control::COMMAND, false);
+    }
+
+    fn press_enter(&self, key: &str) {
+        let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data: b"\r".to_vec() });
     }
 
     pub fn is_hosted_running(&self, directory: &str) -> bool {
@@ -1566,6 +1710,18 @@ impl Hub {
         if let Some(req) = request {
             self.summarizer.request(req);
         }
+    }
+
+    /// Select the session `key` when it is open in the window and a quick task
+    /// not done yet. Returns whether it was.
+    pub fn select_open_quick_task(&self, key: &str) -> bool {
+        let open = self.inner.lock().sessions.iter().any(|s| s.key == key);
+        if !open || !quick_task_open(read_session(Path::new(key)).ok().as_ref()) {
+            return false;
+        }
+        self.select(key);
+        self.emit_changed();
+        true
     }
 
     pub fn select(&self, key: &str) {
@@ -1731,6 +1887,10 @@ impl Hub {
         };
 
         let info = client.spawn(spawn).map_err(|e| e.to_string())?;
+        if tab == MAIN_TAB {
+            // Its agent starts with the instructions as they are now.
+            self.instructions.started(key);
+        }
         let size_now = {
             let mut inner = self.inner.lock();
             // The tab may have been closed while the spawn was in flight.
@@ -2096,6 +2256,7 @@ impl Hub {
         if tab == MAIN_TAB {
             if let Some(s) = self.inner.lock().session(key) {
                 s.draft = draft_after(s.draft, &data);
+                s.claimed &= !draft_after(false, &data);
             }
         }
         // Sending a blocked session a message (such as asking it to check on
@@ -2706,6 +2867,10 @@ impl Hub {
             };
             let mut tracker = w.tracker.lock();
             let mut status = tracker.poll(&probe, &ctx);
+            if let Some(sent) = tracker.remote_prompt_at() {
+                let mut last = self.remote_prompt.lock();
+                *last = (*last).max(Some(sent));
+            }
             if w.restored && matches!(status.state, State::YourTurn | State::Errored) {
                 if let Some(since) = status
                     .transcript_path
@@ -2727,7 +2892,7 @@ impl Hub {
             let context_check = match (harness, w.context_check) {
                 (Some(pid), Some((checked, _))) if pid == checked => w.context_check,
                 (Some(pid), _) => crate::status::proctree::args(pid)
-                    .map(|args| (pid, !args.contains(SESSION_CONTEXT)))
+                    .map(|args| (pid, !args.contains(CONTEXT_OPENING)))
                     .or(w.context_check),
                 (None, _) => w.context_check,
             };
@@ -3072,6 +3237,11 @@ impl Hub {
                     Err(e) => HubReply::err(e),
                 }
             }
+            Ok(HubRequest::RestoreRemoteControl { key, dry_run, named }) => {
+                let key = session_key(&key);
+                let outcome = super::remote_control::restore(self, &key, dry_run, named);
+                HubReply { remote_control: Some(outcome), ..HubReply::ok(Some(key)) }
+            }
             Ok(HubRequest::Changed) => {
                 self.refresh_blockers();
                 HubReply::ok(None)
@@ -3287,6 +3457,11 @@ pub enum HubRequest {
     Wake { key: String, select: bool },
     /// Wake the sessions the last restart stopped (`twapp wake --last-active`).
     WakeLastActive,
+    /// Turn Remote Control back on in a session that lost it to a login
+    /// change, when it is idle at an empty prompt; with `dry_run`, only say
+    /// whether that is so. `named`: the caller named this session, so one
+    /// whose agent was restarted since counts too (`twapp remote-control`).
+    RestoreRemoteControl { key: String, dry_run: bool, named: bool },
     /// Session files changed on disk (a rename from the CLI); redraw.
     Changed,
     /// Whether a hosted session shows a dialog that waits on the user
@@ -3318,6 +3493,8 @@ pub struct HubReply {
     /// For `join_effort`: the effort the session is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<super::remote_control::Outcome>,
 }
 
 impl HubReply {
@@ -3379,6 +3556,34 @@ pub async fn hub_restart_wake() -> Result<bool, String> {
 #[tauri::command]
 pub fn hub_slack_resume(route: String) -> Result<(), String> {
     crate::cli::slack::request_resume(&[route])
+}
+
+/// Ask the sessions of these old asks whether they still stand, one session
+/// at a time.
+#[tauri::command]
+pub fn hub_check_asks(items: Vec<super::ask_check::Item>) -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.start(items)?;
+    hub.emit_changed();
+    Ok(())
+}
+
+/// Ask no further session.
+#[tauri::command]
+pub fn hub_check_asks_stop() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.stop();
+    hub.emit_changed();
+    Ok(())
+}
+
+/// Close the result of a check that is over.
+#[tauri::command]
+pub fn hub_check_asks_dismiss() -> Result<(), String> {
+    let hub = require_hub()?;
+    hub.ask_check.dismiss();
+    hub.emit_changed();
+    Ok(())
 }
 
 /// Close the window's note about the last restart.
@@ -3519,10 +3724,18 @@ pub fn hub_blocker_send(key: String, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a session's data is a quick task that is not done yet.
+pub fn quick_task_open(data: Option<&crate::cli::session::SessionData>) -> bool {
+    data.and_then(|d| d.quick_task.as_ref()).is_some_and(|t| t.done.is_none())
+}
+
 /// Close a decision, action or follow-up from the window: `answered` (with
-/// the answer), `done` or `dropped`. With `send`, the outcome is pasted into
+/// the answer), `done`, `dropped`, `here` (a follow-up picked up in its
+/// session) or `yours` (an action handed back for the session to do itself). With `send`, the outcome is pasted into
 /// the session for the user to submit; a decision is always sent when the
-/// session runs, since its work waits on the answer. To a Codex session the
+/// session runs, since its work waits on the answer. While a `wait` on the
+/// item runs, the wait gives the agent the outcome and the window pastes it
+/// only if the wait does not take it (`paste_unless_taken`). To a Codex session the
 /// window submits it itself (`cli::owed`), running or not. Returns whether it
 /// was pasted.
 #[tauri::command]
@@ -3530,8 +3743,9 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
     use crate::cli::asks::{AskKind, AskStatus};
     let hub = require_hub()?;
     let here = outcome == "here";
+    let yours = outcome == "yours";
     let status = match outcome.as_str() {
-        "answered" | "done" | "here" => AskStatus::Done,
+        "answered" | "done" | "here" | "yours" => AskStatus::Done,
         "dropped" => AskStatus::Dropped,
         other => return Err(format!("unknown outcome {}", other)),
     };
@@ -3542,14 +3756,26 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         if here && a.kind != AskKind::Followup {
             return Err("only a follow-up is picked up in its session".into());
         }
+        if yours && a.kind != AskKind::Action {
+            return Err("only an action is handed back to its session".into());
+        }
         if a.kind == AskKind::Approval && !a.live(chrono::Utc::now()) {
             return Err("the session no longer waits for this".into());
         }
-        a.close(status, answer.as_deref().or(here.then_some("Picked up in this session")), "user");
+        let note = if here {
+            Some("Picked up in this session")
+        } else if yours {
+            Some(crate::cli::asks::HANDED_BACK)
+        } else {
+            None
+        };
+        // A hand-back always closes with its own note, so it stays one.
+        let answer = if yours { None } else { answer.as_deref() };
+        a.close(status, answer.or(note), "user");
         Ok(())
     })?;
     // An approval is read by the process that asked for it.
-    let send = (send || here || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
+    let send = (send || here || yours || ask.kind == AskKind::Decision) && ask.kind != AskKind::Approval;
     let text = if here { ask.pickup_message() } else { ask.message() };
     if send && crate::cli::owed::is_codex(Path::new(&key)) {
         let owed = crate::cli::owed::owe_answer(Path::new(&key), &ask, &text);
@@ -3557,12 +3783,59 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         return owed.map(|_| false).map_err(|e| format!("recorded, but not sent to the session: {}", e));
     }
     let send = send && hub.is_hosted_running(&key);
+    if send && ask.waited_on() {
+        // The agent's `twapp ... wait` gives it the answer, so pasting it too
+        // would leave a second copy at the prompt. It is pasted only once the
+        // answer is no longer left to the wait (`Ask::left_to_wait`) and the
+        // wait has not taken it. A window that quits meanwhile pastes nothing;
+        // the wait still gives it unless it ends first. An item closed again
+        // since (a changed answer) is the newer close's to deliver.
+        let (dir, id, closed_at) = (key.clone(), ask.id.clone(), ask.closed_at.clone());
+        std::thread::spawn(move || {
+            let pasted = paste_unless_taken(
+                || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id && a.closed_at == closed_at),
+                || {
+                    if let Some(hub) = self::hub().filter(|h| h.is_hosted_running(&dir)) {
+                        hub.write(&dir, MAIN_TAB, paste_bytes(&text));
+                    }
+                },
+                std::time::Duration::from_secs(1),
+                chrono::Utc::now,
+            );
+            if pasted {
+                log::info!("{}: the session's wait did not take the answer to {}; pasted it", dir, id);
+            }
+        });
+        hub.emit_changed();
+        return Ok(false);
+    }
     if send {
-        let paste = format!("\x1b[200~{}\x1b[201~", text);
-        hub.write(&key, MAIN_TAB, paste.into_bytes());
+        hub.write(&key, MAIN_TAB, paste_bytes(&text));
     }
     hub.emit_changed();
     Ok(send)
+}
+
+/// Check the item every `every` until a wait took it (`delivered_at`) or it
+/// was removed, or it is no longer left to the wait (`Ask::left_to_wait`), in
+/// which case `paste` runs. Returns whether it pasted.
+fn paste_unless_taken(
+    load: impl Fn() -> Option<crate::cli::asks::Ask>,
+    paste: impl FnOnce(),
+    every: std::time::Duration,
+    now: impl Fn() -> chrono::DateTime<chrono::Utc>,
+) -> bool {
+    loop {
+        std::thread::sleep(every);
+        let Some(ask) = load() else { return false };
+        if ask.delivered_at.is_some() {
+            return false;
+        }
+        if !ask.left_to_wait(now()) {
+            paste();
+            return true;
+        }
+    }
 }
 
 /// Send a Codex session again what has not reached it.
@@ -3595,6 +3868,8 @@ pub async fn hub_ask_start_session(key: String, id: String) -> Result<String, St
         .ok_or_else(|| format!("no item {}", id))?;
     let from = read_session(&dir).map(|d| d.name).unwrap_or_else(|_| key.clone());
     let name = crate::summary::truncate_chars(&ask.title, crate::summary::SUGGESTED_NAME_MAX_CHARS);
+    // Another follow-up with the same title may have started a session already.
+    let name = crate::cli::unused_session_name(&name)?;
     let mut prompt = format!("A follow-up from the session \"{}\": {}", from, ask.title);
     if let Some(context) = &ask.context {
         prompt.push_str(&format!("\n\n{}", context));
@@ -3726,6 +4001,33 @@ pub async fn hub_start(
     .map_err(|e| e.to_string())?
 }
 
+/// What typing a shell command into a harness's prompt writes: its shell
+/// prefix, then the command as a paste. One line only: a newline in shell
+/// mode would run or submit part of it.
+fn shell_command_input(provider: AgentProvider, command: &str) -> Result<[Vec<u8>; 2], String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("no command".into());
+    }
+    if command.contains(['\n', '\r']) {
+        return Err("a command of several lines runs only in a shell tab".into());
+    }
+    Ok([provider.shell_prefix().as_bytes().to_vec(), paste_bytes(command)])
+}
+
+/// Why a command cannot be typed into a session's prompt now, if it cannot.
+fn shell_command_refusal(agent_running: bool, draft: bool, turn_ended: bool) -> Option<&'static str> {
+    if !agent_running {
+        Some("the session's agent is not running")
+    } else if draft {
+        Some("the session's prompt has text in it: clear it first")
+    } else if !turn_ended {
+        Some("the session is working: try again when its turn ends")
+    } else {
+        None
+    }
+}
+
 /// A message as a bracketed paste, with its control characters (other than
 /// newlines and tabs) removed, so quoted text cannot end the paste or type
 /// keys.
@@ -3854,6 +4156,15 @@ pub fn hub_log(message: String) {
 pub fn hub_resize(key: String, tab: String, rows: u16, cols: u16) -> Result<(), String> {
     require_hub()?.resize(&key, &tab, rows, cols);
     Ok(())
+}
+
+/// Type a command into the session's prompt as its harness's `!` command.
+#[tauri::command]
+pub async fn hub_run_in_session(key: String, command: String) -> Result<(), String> {
+    let hub = require_hub()?;
+    tauri::async_runtime::spawn_blocking(move || hub.type_shell_command(&key, &command))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4077,6 +4388,57 @@ pub async fn hub_triage() -> Result<crate::summary::Triage, String> {
 #[cfg(test)]
 mod tests {
 
+    fn answered(waiter: Option<u32>, delivered: bool, closed_ago: i64) -> crate::cli::asks::Ask {
+        let closed = (chrono::Utc::now() - chrono::TimeDelta::seconds(closed_ago)).to_rfc3339();
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "kind": "decision", "title": "t", "status": "done", "created_at": "", "closed_at": closed,
+            "waiter": waiter, "delivered_at": if delivered { Some("2030-01-01T00:00:00Z") } else { None },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_answer_is_pasted_as_written() {
+        let ask = answered(None, false, 0);
+        let mut ask = ask;
+        ask.answer = Some("Leave it with Aaron.\n\tThen check the widgets.".into());
+        let text = ask.message();
+        assert_eq!(super::paste_bytes(&text), format!("\x1b[200~{}\x1b[201~", text).into_bytes(), "a decision's message has no control characters to drop");
+        assert_eq!(super::paste_bytes("a\x1b[201~b"), b"\x1b[200~a[201~b\x1b[201~".to_vec(), "text cannot end the paste");
+    }
+
+    #[test]
+    fn an_answer_a_wait_takes_is_not_pasted_too() {
+        let tick = std::time::Duration::from_millis(1);
+        let me = std::process::id();
+        let at = |secs: i64| move || chrono::Utc::now() + chrono::TimeDelta::seconds(secs);
+        // The wait takes it on its next read: nothing is pasted.
+        let reads = std::cell::Cell::new(0);
+        let mut pasted = false;
+        let load = || {
+            reads.set(reads.get() + 1);
+            Some(answered(Some(me), reads.get() > 2, 0))
+        };
+        assert!(!super::paste_unless_taken(load, || pasted = true, tick, at(0)));
+        assert!(!pasted);
+        // The wait ends without taking it: pasted.
+        let mut pasted = false;
+        assert!(super::paste_unless_taken(|| Some(answered(None, false, 0)), || pasted = true, tick, at(0)));
+        assert!(pasted);
+        // The wait runs but has not taken it by WAIT_FIRST after the answer:
+        // pasted then, and not a read before.
+        let clock = std::cell::Cell::new(0i64);
+        let mut pasted_at = None;
+        let now = || {
+            clock.set(clock.get() + 1);
+            chrono::Utc::now() + chrono::TimeDelta::seconds(clock.get())
+        };
+        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false, 0)), || pasted_at = Some(clock.get()), tick, now));
+        assert_eq!(pasted_at, Some(crate::cli::asks::WAIT_FIRST.num_seconds()));
+        // Removed meanwhile: nothing to paste.
+        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick, at(0)));
+    }
+
     #[test]
     fn only_typing_leaves_a_draft() {
         // What the terminal answers on its own changes nothing.
@@ -4203,6 +4565,7 @@ mod tests {
             waiting_for: None,
             status_updated_at: None,
             started_at: None,
+            remote_control: Default::default(),
         };
         let ctx = PollContext {
             procs: ProcTable::parse("  100     1 0 0.0 /bin/zsh\n  200   100 0 0.0 claude\n  300     1 0 0.0 claude\n"),
@@ -4362,6 +4725,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_quick_task_not_done_counts_as_open() {
+        let mut data: crate::cli::session::SessionData = serde_json::from_value(serde_json::json!({"session_id": "a", "name": "Free up disk space"})).unwrap();
+        assert!(!quick_task_open(Some(&data)), "a session that is not a quick task");
+        data.quick_task = Some(Default::default());
+        assert!(quick_task_open(Some(&data)));
+        data.quick_task.as_mut().unwrap().done = Some(serde_json::from_value(serde_json::json!({"summary": "freed 30 GB", "at": "2099-01-01T09:00:00Z"})).unwrap());
+        assert!(!quick_task_open(Some(&data)), "done");
+        assert!(!quick_task_open(None), "gone");
+    }
+
+    #[test]
     fn a_quick_task_is_told_how_it_ends() {
         let dir = std::env::temp_dir().join(format!("twapp-hub-quick-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4423,6 +4797,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_command_is_typed_as_bang_then_pasted() {
+        for provider in AgentProvider::ALL {
+            let [prefix, paste] = shell_command_input(provider, "  echo hi \x1b[201~x ").unwrap();
+            assert_eq!(prefix, b"!", "{provider:?}");
+            assert_eq!(paste, b"\x1b[200~echo hi [201~x\x1b[201~", "trimmed, and it cannot end the paste");
+        }
+        assert!(shell_command_input(AgentProvider::Claude, " ").is_err());
+        assert!(shell_command_input(AgentProvider::Claude, "echo a\necho b").is_err(), "one line only");
+    }
+
+    #[test]
+    fn a_shell_command_waits_for_an_empty_prompt_and_an_ended_turn() {
+        assert_eq!(shell_command_refusal(true, false, true), None);
+        assert!(shell_command_refusal(false, false, true).unwrap().contains("not running"));
+        assert!(shell_command_refusal(true, true, true).unwrap().contains("clear it"), "text the user typed");
+        assert!(shell_command_refusal(true, false, false).unwrap().contains("working"), "a turn runs");
+    }
+
+    #[test]
     fn harness_commands_carry_the_session_context() {
         assert_eq!(
             native_command("cd '/w' && claude --resume abc --chrome", false),
@@ -4439,6 +4832,7 @@ mod tests {
         );
         assert!(!native_command("codex resume t1", true).contains("--settings"));
         assert!(!SESSION_CONTEXT.contains('"') && !SESSION_CONTEXT.contains('\\'));
+        assert!(SESSION_CONTEXT.starts_with(CONTEXT_OPENING), "an agent started with the current context counts as having twapp's instructions");
     }
 
     #[test]

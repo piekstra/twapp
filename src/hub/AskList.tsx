@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isImageFile } from "../utils/file";
 import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, askWhere, askedNames, type RunInSessionDetail, hubApi, isAskedOfTeammate, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -14,12 +14,22 @@ interface Item {
   session: SessionView;
 }
 
-const GROUPS: { kind: AskKind; label: string; hint: string }[] = [
-  { kind: "decision", label: "Decisions", hint: "The session's work waits on your answer" },
-  { kind: "approval", label: "Approvals", hint: "Commands the session runs once you approve them" },
-  { kind: "action", label: "Actions", hint: "Things only you can do" },
-  { kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
+type GroupKey = AskKind | "asked";
+
+const GROUPS: { key: GroupKey; kind: AskKind; label: string; hint: string }[] = [
+  { key: "decision", kind: "decision", label: "Decisions", hint: "The session's work waits on your answer" },
+  { key: "approval", kind: "approval", label: "Approvals", hint: "Commands the session runs once you approve them" },
+  { key: "action", kind: "action", label: "Actions", hint: "Things only you can do" },
+  { key: "followup", kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
+  { key: "asked", kind: "decision", label: "Waiting on teammates", hint: "Decisions a session asked a teammate in Slack. Their answer goes to the session; you can still answer or drop one here" },
 ];
+
+function inGroup(ask: Ask, key: GroupKey): boolean {
+  return key === "asked" ? isAskedOfTeammate(ask) : ask.kind === key && !isAskedOfTeammate(ask);
+}
+
+/** What one item of each kind is called. */
+export const KIND_NAMES: Record<AskKind, string> = { decision: "Decision", approval: "Approval", action: "Action", followup: "Follow-up" };
 
 function focusTerminal(onSelect: ((key: string) => void) | undefined, key: string) {
   onSelect?.(key);
@@ -64,11 +74,30 @@ function AttachedFile({ path, session, onPreview }: { path: string; session: str
 }
 
 /** A command for the user, to copy or, with `shell`, to open typed into a
- * shell tab of the session. The window never runs it. */
-function CommandLine({ command, label, session, shell }: { command: string; label: string; session: SessionView; shell: boolean }) {
+ * shell tab of the session or, while its agent runs, into the session's own
+ * prompt as a `!` command, so the agent sees the output. The window never
+ * runs it. With `onRead` a long
+ * one scrolls in a box, and `onRead` is called once its end has been shown. */
+function CommandLine({ command, label, session, shell, onRead }: { command: string; label: string; session: SessionView; shell: boolean; onRead?: () => void }) {
+  const box = useRef<HTMLElement>(null);
+  const look = () => {
+    const e = box.current;
+    if (e && e.clientHeight > 0 && e.scrollTop + e.clientHeight >= e.scrollHeight - 2) onRead?.();
+  };
+  useLayoutEffect(() => {
+    if (!onRead || !box.current) return;
+    // Again when its size changes: the window narrows, or the card shows.
+    const sizes = new ResizeObserver(look);
+    sizes.observe(box.current);
+    return () => sizes.disconnect();
+  }, [command]);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [typing, setTyping] = useState(false);
+  const agent = session.tabs.some((t) => t.tab === "main" && t.alive);
+  const oneLine = !/[\r\n]/.test(command.trim());
   return (
     <div className="ask-command">
-      <code>{command}</code>
+      <code ref={box} className={onRead ? "boxed" : undefined} onScroll={onRead && look} tabIndex={onRead ? 0 : undefined}>{command}</code>
       <CopyButton text={command} label={label} />
       {shell && session.tabs.length > 0 && (
         <button
@@ -81,16 +110,51 @@ function CommandLine({ command, label, session, shell }: { command: string; labe
           Run in a shell tab
         </button>
       )}
+      {shell && agent && oneLine && (
+        <button
+          type="button"
+          className="button ghost small"
+          aria-label={`Run in session: ${label}`}
+          // Not `disabled`, which would drop the keyboard focus on a refusal.
+          aria-disabled={typing}
+          onClick={() => {
+            if (typing) return;
+            setFailed(null);
+            setTyping(true);
+            const detail: RunInSessionDetail = { key: session.key, command, fail: setFailed, settled: () => setTyping(false) };
+            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail }));
+          }}
+          title="Type this into the session's prompt as a ! command, for you to check and run with Enter. The agent sees what it prints."
+        >
+          Run in session
+        </button>
+      )}
+      {failed && <div className="blocker-error ask-command-error" role="alert">{failed}</div>}
     </div>
   );
 }
 
-function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { now: number; showSession?: boolean; onSelect?: (key: string) => void; onPreview?: Preview }) {
+/** One item with the ways to answer it. */
+export function AskRow({ ask, session, now, showSession, onSelect, onPreview, onAct, compact = false }: Item & {
+  now: number;
+  showSession?: boolean;
+  onSelect?: (key: string) => void;
+  onPreview?: Preview;
+  /** Called as the user answers. */
+  onAct?: () => void;
+  /** On the card over a session: the context folded, a long command in a box
+   * that must be read to its end before it can be approved. */
+  compact?: boolean;
+}) {
+  const [unfolded, setUnfolded] = useState(false);
+  const [read, setRead] = useState(!compact || !ask.command);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
   const running = session.tabs.some((t) => t.tab === "main" && t.alive);
+  const where = askWhere(ask, session.slack);
   const run = async (fn: () => Promise<unknown>) => {
+    onAct?.();
     setBusy(true);
     setError(null);
     try {
@@ -101,19 +165,26 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
       setBusy(false);
     }
   };
-  const close = (outcome: "answered" | "done" | "dropped" | "here", text: string | null, send: boolean) =>
+  const close = (outcome: "answered" | "done" | "dropped" | "here" | "yours", text: string | null, send: boolean) =>
     run(async () => {
       const sent = await hubApi.askClose(session.key, ask.id, outcome, text, send);
       if (sent) focusTerminal(onSelect, session.key);
     });
   const link = ask.reference && /^https?:\/\//.test(ask.reference) ? ask.reference : null;
   return (
-    <div className={`ask-row ask-${ask.kind}`}>
+    <div className={`ask-row ask-${isAskedOfTeammate(ask) ? "asked" : ask.kind}`}>
       <div className="ask-top">
         <span className="ask-title"><Linkify text={ask.title} /></span>
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
       </div>
-      {ask.context && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {ask.context && !compact && <div className="ask-context"><Linkify text={ask.context} /></div>}
+      {ask.context && compact && (
+        <div className={`ask-context-fold${unfolded ? " open" : ""}`}>
+          <div className="ask-context"><Linkify text={ask.context} /></div>
+          {/* One button for both, so the keyboard stays on it. */}
+          <button className="link-button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>{unfolded ? "Less" : "More"}</button>
+        </div>
+      )}
       {(ask.attachments?.length ?? 0) > 0 && (
         <div className="ask-files">
           {ask.attachments!.map((path) => <AttachedFile key={path} path={path} session={session.key} onPreview={onPreview} />)}
@@ -128,17 +199,19 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
           )}
         </div>
       )}
-      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} />}
+      {ask.command && <CommandLine command={ask.command} label={ask.title} session={session} shell={ask.kind !== "approval"} onRead={compact && (ask.kind === "approval" || ask.kind === "action") ? () => setRead(true) : undefined} />}
       {ask.kind === "approval" && ask.cwd && (
         <div className="ask-meta">
           <span className="ask-after">Runs in {ask.cwd}{ask.expires_at ? `, asked until ${new Date(ask.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}</span>
         </div>
       )}
+      {ask.kind === "approval" && !read && <div className="ask-note">Scroll to the end of the command to approve it.</div>}
+      {ask.kind === "action" && running && !read && <div className="ask-note">Scroll to the end of the command to hand it back.</div>}
       {error && <div className="blocker-error">{error}</div>}
       <div className="ask-actions">
         {ask.kind === "approval" && (
           <>
-            <button className="button primary small" disabled={busy} onClick={() => close("done", null, false)} title="The session runs exactly this command, once">Approve</button>
+            <button className="button primary small" disabled={busy || !read} onClick={() => close("done", null, false)} title={read ? "The session runs exactly this command, once" : "Scroll to the end of the command first"}>Approve</button>
             <input
               className="input ask-answer"
               placeholder="What to change, if you deny it"
@@ -168,6 +241,16 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
         )}
         {ask.kind === "action" && (
           <>
+            {running && (
+              <button
+                className="button small"
+                disabled={busy || !read}
+                onClick={() => close("yours", null, true)}
+                title={read ? "Ask the session to do this step and its exact command itself, with your go-ahead" : "Scroll to the end of the command first"}
+              >
+                Do it for me
+              </button>
+            )}
             <button className="button small" disabled={busy} onClick={() => close("done", null, false)}>Done</button>
             {running && (
               <button className="button ghost small" disabled={busy} onClick={() => close("done", null, true)} title="Mark it done and paste a note saying so into the session, for you to send">
@@ -201,7 +284,13 @@ function Row({ ask, session, now, showSession, onSelect, onPreview }: Item & { n
         )}
         {ask.kind !== "approval" && <button className="button ghost small" disabled={busy} onClick={() => close("dropped", null, false)} title="No longer needed">Drop</button>}
       </div>
+      {isAskedOfTeammate(ask) && <div className="ask-note">Asked of {askedNames(ask)} in Slack; waiting on their answer. You can still answer or drop it.</div>}
       {ask.kind === "decision" && !running && <div className="ask-note">The session is not running; the answer is recorded for its agent to read.</div>}
+      {where && (
+        <div className="ask-note">
+          {where.link ? <ExternalLink url={where.link} label={where.text} /> : where.text}
+        </div>
+      )}
     </div>
   );
 }
@@ -240,7 +329,7 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
   /** Kinds whose group starts folded. */
   folded?: AskKind[];
 }) {
-  const [open, setOpen] = useState<Partial<Record<AskKind, boolean>>>({});
+  const [open, setOpen] = useState<Partial<Record<GroupKey, boolean>>>({});
   return (
     <div className="ask-list">
       {waits.length > 0 && (
@@ -254,17 +343,17 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
         </div>
       )}
       {GROUPS.map((g) => {
-        const rows = items.filter((i) => i.ask.kind === g.kind).sort((a, b) => a.ask.created_at.localeCompare(b.ask.created_at));
+        const rows = items.filter((i) => inGroup(i.ask, g.key)).sort((a, b) => a.ask.created_at.localeCompare(b.ask.created_at));
         if (rows.length === 0) return null;
-        const isOpen = open[g.kind] ?? !folded.includes(g.kind);
+        const isOpen = open[g.key] ?? !folded.includes(g.kind);
         return (
-          <div key={g.kind} className="ask-group">
-            <button className="ask-group-head" title={g.hint} aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [g.kind]: !isOpen }))}>
+          <div key={g.key} className="ask-group">
+            <button className="ask-group-head" title={g.hint} aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [g.key]: !isOpen }))}>
               <svg className={`section-chevron${isOpen ? " open" : ""}`} width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
               {g.label}<span className="count">{rows.length}</span>
             </button>
             {isOpen && rows.map(({ ask, session }) => (
-              <Row key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} onPreview={onPreview} />
+              <AskRow key={`${session.key}:${ask.id}`} ask={ask} session={session} now={now} showSession={showSession} onSelect={onSelect} onPreview={onPreview} />
             ))}
           </div>
         );

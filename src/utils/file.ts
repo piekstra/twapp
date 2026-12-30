@@ -32,6 +32,21 @@ export function imageMimeType(path: string): string {
   return mimes[ext] || "application/octet-stream";
 }
 
+/** What the window plays; `MEDIA` in src-tauri/src/gui/files.rs has the same kinds. */
+const mediaTypes: Record<string, string> = {
+  ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+  ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+};
+
+/** A video or sound file's type; none for any other file. */
+export function mediaMimeType(path: string): string | undefined {
+  return mediaTypes[path.substring(path.lastIndexOf(".")).toLowerCase()];
+}
+
+export function isMediaFile(path: string): boolean {
+  return mediaMimeType(path) !== undefined;
+}
+
 export function normalizeFilePathCandidate(text: string): string {
   return text
     .trim()

@@ -6,6 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use crate::gui::hub::{hub_socket_path, HubReply, HubRequest, Lane};
+use crate::gui::remote_control::Outcome;
 
 const NOT_RUNNING: &str = "twapp is not running";
 
@@ -184,6 +185,19 @@ pub fn prompting(directory: &str) -> Result<bool, String> {
     changed(exchange(&HubRequest::Prompting(directory.to_string()), WAIT).map_err(read_error)?)
 }
 
+/// Have the window turn Remote Control back on in a session, or say why not.
+pub fn restore_remote_control(directory: &str, dry_run: bool, named: bool) -> Result<Outcome, String> {
+    let req = HubRequest::RestoreRemoteControl { key: directory.to_string(), dry_run, named };
+    // It reads the session's whole transcript and its screen first.
+    let reply = exchange(&req, SNAPSHOT_WAIT).map_err(mutation_error)?;
+    Ok(remote_control_outcome(reply))
+}
+
+/// A window that refuses the request, such as one from before it, typed nothing.
+fn remote_control_outcome(mut reply: HubReply) -> Outcome {
+    reply.remote_control.take().unwrap_or_else(|| Outcome::Skipped { why: changed(reply).err().unwrap_or_else(|| refused(None)) })
+}
+
 /// Tell a running window that session files changed; no window is fine.
 pub fn notify_changed() {
     let _ = request(&HubRequest::Changed);
@@ -320,6 +334,8 @@ mod tests {
             changed(reply(&answer)),
             Err("the open twapp window predates this command; quit and reopen twapp, then try again".to_string())
         );
+        let Outcome::Skipped { why } = remote_control_outcome(reply(&answer)) else { panic!("nothing was typed") };
+        assert!(why.contains("predates this command"), "{why}");
         // The session is open by then, so running the command again is wrong.
         let refusal = joined(reply(&answer)).unwrap_err();
         assert!(refusal.contains("twapp effort") && !refusal.contains("try again"), "{refusal}");

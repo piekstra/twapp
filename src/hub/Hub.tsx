@@ -15,10 +15,11 @@ import { getDarkTheme, getLightTheme } from "../types";
 import { isCodexImagePaste } from "./imagePaste";
 import { isNewerVersion } from "../utils/version";
 import FilePreviewOverlay, { type FilePreviewHandle, type GalleryItem } from "../components/FilePreview/FilePreviewOverlay";
-import { setPullOpener } from "./pullLinks";
+import { setPullOpener, setTicketOpener } from "./pullLinks";
 
 // The review view carries an HTML parser; it loads the first time a pull request opens.
 const PullView = lazy(() => import("./PullView"));
+const TicketView = lazy(() => import("./TicketView"));
 import { markdownComponents } from "../components/markdown";
 import SessionLauncher from "../components/SessionLauncher";
 import DeleteSessionDialog from "../components/DeleteSessionDialog";
@@ -27,9 +28,10 @@ import RestartNote from "./RestartNote";
 import DiskNote, { DiskAnnouncer, DiskFree, dismissAt, keptDismissal, noteShown } from "./DiskNote";
 import OwedNote from "./OwedNote";
 import SlackNote, { stoppedRoutes } from "./SlackNote";
-import { RUN_IN_SHELL_EVENT, byLane, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
+import { RUN_IN_SESSION_EVENT, RUN_IN_SHELL_EVENT, byLane, type RunInSessionDetail, effortsOf, hubApi, type Lane, type SessionView, type TurnImages } from "./api";
 import ImageStrip from "./ImageStrip";
 import RunPill from "./RunPill";
+import AskCard, { OPEN_ASKS_EVENT } from "./AskCard";
 import { loadRunsOpen, saveRunsOpen } from "./runsOpen";
 import { ImageReads } from "./imageReads";
 import { loadClosedImages, saveClosedImages } from "./imageTurns";
@@ -46,6 +48,8 @@ import SessionPanel from "./SessionPanel";
 import StartingOverlay from "./StartingOverlay";
 import Overview from "./Overview";
 import CommandPalette, { type PaletteCommand } from "./CommandPalette";
+import SwitchNote from "./SwitchNote";
+import { useSwitchMove } from "./useSwitchMove";
 import { PLAIN_INPUT } from "../utils/plainInput";
 
 type UpdateInfo = { latestVersion: string; releaseNotes: string; releaseUrl: string; downloadUrl: string };
@@ -140,6 +144,12 @@ export default function Hub() {
     return () => setPullOpener(null);
   }, []);
   const closePull = useCallback(() => setPullOpen(null), []);
+  const [ticketOpen, setTicketOpen] = useState<string | null>(null);
+  useEffect(() => {
+    setTicketOpener(setTicketOpen);
+    return () => setTicketOpener(null);
+  }, []);
+  const closeTicket = useCallback(() => setTicketOpen(null), []);
   const previewFromPull = useCallback((path: string) => previewRef.current?.open(path, null), []);
   const galleryFromPull = useCallback((items: GalleryItem[], index: number) => previewRef.current?.openGallery(items, index), []);
   const managerRef = useRef<TerminalManager | null>(null);
@@ -347,6 +357,11 @@ export default function Hub() {
     if (previous) selectSession(previous.key);
   }, [previous, selectSession]);
 
+  // A move the card made: said over the terminal until it times out or the
+  // user goes elsewhere.
+  const focusTerminal = useCallback(() => manager.focus(), [manager]);
+  const move = useSwitchMove({ selected, showingTerminal, sessions, selectSession, focus: focusTerminal, previous, goBack });
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -476,6 +491,25 @@ export default function Hub() {
     window.addEventListener(RUN_IN_SHELL_EVENT, run);
     return () => window.removeEventListener(RUN_IN_SHELL_EVENT, run);
   }, [selectSession]);
+
+  // An action's command typed into the session's own prompt as a `!`
+  // command, with the session in view on its agent's tab.
+  useEffect(() => {
+    const run = (e: Event) => {
+      const { key, command, fail, settled } = (e as CustomEvent<RunInSessionDetail>).detail;
+      hubApi
+        .runInSession(key, command)
+        .then(() => {
+          setActiveTabs((prev) => ({ ...prev, [key]: "main" }));
+          selectSession(key);
+          manager.focus();
+        })
+        .catch((err) => fail(String(err)))
+        .finally(settled);
+    };
+    window.addEventListener(RUN_IN_SESSION_EVENT, run);
+    return () => window.removeEventListener(RUN_IN_SESSION_EVENT, run);
+  }, [selectSession, manager]);
 
   const closeTab = useCallback(
     async (tab: string) => {
@@ -633,6 +667,7 @@ export default function Hub() {
         : []),
       ...(previous ? [{ id: "back", label: `Back to ${previous.name}`, hint: "⌘[", run: () => goBack() }] : []),
       { id: "next", label: "Next session that needs you", hint: "⌘J", run: () => nextAttention() },
+      ...(current ? [{ id: "asks", label: "What waits on you", hint: "⌘⇧A", run: () => openAsks() }] : []),
       { id: "sidebar", label: layout.sidebarThin ? "Expand the sidebar" : "Collapse the sidebar to a thin bar", hint: "⌘\\", run: () => toggleSidebar() },
       ...(layout.mode === "split"
         ? [{ id: "rail", label: layout.railThin ? "Expand the session list" : "Collapse the session list", hint: "⌘⇧\\", run: () => toggleRail() }]
@@ -655,6 +690,15 @@ export default function Hub() {
     ],
     [previous, goBack, current, sessions, selected, openLibrary, restart, newTab, nextAttention, layout, toggleSidebar, toggleRail, setMode, rebuild, updateInfo, checkForUpdate, openFork, restartWindow],
   );
+
+  /** Open the card with what waits on the user, over the session. */
+  const openAsks = useCallback(() => {
+    if (!current) return;
+    setShowLibrary(false);
+    setOverview(false);
+    // Once the session shows: a hidden card cannot take the keyboard.
+    setTimeout(() => window.dispatchEvent(new CustomEvent(OPEN_ASKS_EVENT)), 0);
+  }, [current]);
 
   // --- Keyboard --------------------------------------------------------------
   const zoomRef = useRef(parseFloat(localStorage.getItem("twapp-zoom") || "1"));
@@ -716,6 +760,11 @@ export default function Hub() {
       if (key === "k") {
         e.preventDefault();
         setPaletteOpen(true);
+        return;
+      }
+      if (key.toLowerCase() === "a" && e.shiftKey && current) {
+        e.preventDefault();
+        openAsks();
         return;
       }
       if (key === "j") {
@@ -786,7 +835,7 @@ export default function Hub() {
     };
     document.addEventListener("keydown", handler, true);
     return () => document.removeEventListener("keydown", handler, true);
-  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork]);
+  }, [reading, sessions, selected, current, activeTab, overview, manager, selectSession, nextAttention, goBack, toggleSidebar, toggleRail, layout.mode, layout.collapsedLanes, layout.switcherCollapsedLanes, layout.hideStoppedLanes, openLibrary, newTab, closeTab, openFork, openAsks]);
 
   // --- Render ----------------------------------------------------------------
   const releaseNotesComponents = markdownComponents((path) => previewRef.current?.open(path, null));
@@ -1043,7 +1092,11 @@ export default function Hub() {
           <div className="window-banners">
             {hub.restart && <RestartNote restart={hub.restart} onSelect={hub.select} />}
             {hub.disk && showDiskNote && (
-              <DiskNote disk={hub.disk} onDismiss={(level) => setDiskDismissed((before) => dismissAt(before, level))} />
+              <DiskNote
+                disk={hub.disk}
+                onDismiss={(level) => setDiskDismissed((before) => dismissAt(before, level))}
+                onCleanUp={async () => selectSession(await invoke<string>("start_disk_cleanup"))}
+              />
             )}
             {owed.map((s) => <OwedNote key={s.key} session={s} onSelect={hub.select} />)}
             {slackStopped.map((r) => <SlackNote key={`${r.route} ${r.error}`} route={r} />)}
@@ -1159,6 +1212,12 @@ export default function Hub() {
                 manager.pasteImage();
               }}
             />
+            {/* Always there, since a live region added with its words already
+                in it often goes unsaid. */}
+            <span className="sr-only" role="status">{move.target ? `Now in ${move.target.name}.${move.from ? " ⌘[ goes back." : ""}` : ""}</span>
+            {move.moved && move.target && showingTerminal && (
+              <div key={move.moved.n} className="switch-edge" style={{ borderColor: move.target.color }} aria-hidden="true" />
+            )}
             {current && activeTab === "main" && (
               <RunPill
                 key={current.key}
@@ -1167,6 +1226,18 @@ export default function Hub() {
                 onLeave={() => manager.focus()}
                 sectionOpen={runsOpen}
                 sidebarShown={!layout.sidebarThin}
+              />
+            )}
+            {current && (
+              <AskCard
+                sessions={sessions}
+                check={hub.askCheck}
+                viewing={showingTerminal && activeTab === "main" ? current.key : null}
+                now={now}
+                onSelect={move.moveFromCard}
+                onPreview={(path, key) => previewRef.current?.open(path, key)}
+                onLeave={() => manager.focus()}
+                note={move.moved && move.target && <SwitchNote move={move.moved} to={move.target} from={move.from} onBack={move.moveBack} onDone={move.endMove} />}
               />
             )}
             {/* ptyd types the harness command into a login shell, so the
@@ -1454,6 +1525,13 @@ export default function Hub() {
         </Suspense>
       )}
       <FilePreviewOverlay ref={previewRef} />
+      {/* After the review view and file previews, so a ticket opened from
+          either shows above it while it holds Escape and Tab. */}
+      {ticketOpen && (
+        <Suspense fallback={null}>
+          <TicketView key={ticketOpen} url={ticketOpen} onClose={closeTicket} />
+        </Suspense>
+      )}
       {imageHover && <ImageHover hover={imageHover} />}
     </div>
   );

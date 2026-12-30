@@ -36,6 +36,7 @@ try {
             unregisterCallback: () => {},
             invoke: async (cmd) => {
               if (cmd === 'hub_snapshot') return snapshot;
+              if (cmd === 'start_disk_cleanup') { window.__cleanups = (window.__cleanups ?? 0) + 1; return snapshot.sessions[0]?.key ?? null; }
               if (cmd === 'hub_session_disk') return { running: false, sessions: [] };
               if (cmd === 'hub_outside_agents') return [];
               if (cmd === 'get_theme_preference') return theme;
@@ -100,6 +101,9 @@ try {
           await page.screenshot({ path: path.join(dir, `disk-${level}-${theme}.png`) });
         }
         if (level !== 'ok') {
+          await note.getByRole('button', { name: 'Free up space' }).click();
+          await page.waitForFunction(() => window.__cleanups === 1);
+          await note.getByRole('button', { name: 'Free up space' }).waitFor();
           await note.getByRole('button', { name: 'Dismiss' }).focus();
           await page.keyboard.press('Enter');
           assert.equal(await note.count(), 0);

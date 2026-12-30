@@ -1,0 +1,4 @@
+[
+  {"comment":"Approved by @dana-gh","environments":[{"id":996140977,"name":"production"}],"state":"approved","user":{"login":"gatekeeper[bot]","type":"Bot"}},
+  {"comment":"","environments":[{"id":996140977,"name":"production"}],"state":"approved","user":{"login":"dana-gh","type":"User"}}
+]

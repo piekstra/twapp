@@ -26,15 +26,15 @@ const SETTLE: chrono::Duration = chrono::Duration::seconds(10);
 /// `restart.wake_pause` between starts.
 const AT_ONCE: usize = 1;
 /// How long an agent may take to start before the next one is let through.
-const START_WITHIN: Duration = Duration::from_secs(180);
+pub(super) const START_WITHIN: Duration = Duration::from_secs(180);
 /// How long a woken agent must have waited for input before it is told.
-const CALM: Duration = Duration::from_secs(5);
+pub(super) const CALM: Duration = Duration::from_secs(5);
 /// How long a session must show no agent before that counts as stopped. The
 /// shell comes first and starts slowly on a busy Mac, and a poll under way
 /// while the terminal is made does not see it yet.
-const GONE_FOR: Duration = Duration::from_secs(15);
+pub(super) const GONE_FOR: Duration = Duration::from_secs(15);
 /// How long to hold a message for a Claude that does not say it is ready.
-const READY_WITHIN: Duration = Duration::from_secs(60);
+pub(super) const READY_WITHIN: Duration = Duration::from_secs(60);
 /// How much memory macOS has to spare, as the kernel's memory status reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Memory {
@@ -143,6 +143,9 @@ pub struct LastActive {
     path: PathBuf,
     boot: Boot,
     inner: Mutex<Inner>,
+    /// When the window last woke an agent by itself, after a restart or to
+    /// check old asks: `restart.wake_pause` counts from here for both.
+    last_wake: Mutex<Option<Instant>>,
 }
 
 struct Inner {
@@ -171,7 +174,7 @@ struct RestartSession {
 impl LastActive {
     pub fn open() -> Self {
         let path = last_active::path();
-        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::open(&path), ended: HashMap::new() }), path }
+        Self { boot: last_active::boot(), inner: Mutex::new(Inner { record: last_active::open(&path), ended: HashMap::new() }), path, last_wake: Mutex::new(None) }
     }
 
     /// Change the record and write it if that changed it.
@@ -231,6 +234,22 @@ impl LastActive {
         self.change(|i| i.record.restart.as_mut().is_some_and(Restart::start))
     }
 
+    /// How many agents to wake now, and why none. An agent let through here
+    /// starts the pause before the next, whichever loop asks for it.
+    pub(super) fn admit(&self, waiting: usize, starting: usize) -> (usize, Option<Hold>) {
+        let mut last = self.last_wake.lock();
+        let (room, hold) = admit(waiting, starting, last.map(|t| t.elapsed()), conditions, Limits::from_config());
+        if room > 0 {
+            *last = Some(Instant::now());
+        }
+        (room, hold)
+    }
+
+    /// How many agents the last restart stopped are starting now.
+    pub(super) fn starting(&self) -> usize {
+        self.restart().map_or(0, |r| r.sessions.iter().filter(|s| s.outcome == Outcome::Starting).count())
+    }
+
     pub fn dismiss(&self) {
         self.change(|i| {
             if let Some(r) = i.record.restart.as_mut() {
@@ -282,10 +301,8 @@ pub fn seen(name: impl FnOnce() -> String, running: bool, status: &SessionStatus
 
 /// Follows the sessions being woken, between ticks.
 #[derive(Default)]
-struct Timers {
-    starting: HashMap<String, Instant>,
-    /// When this window last started one.
-    last_start: Option<Instant>,
+pub(super) struct Timers {
+    pub(super) starting: HashMap<String, Instant>,
     gone: HashMap<String, Instant>,
     /// Since when each has waited for input, and been ready for it too.
     waits: HashMap<String, Instant>,
@@ -294,17 +311,17 @@ struct Timers {
 
 /// What the window knows of a session being woken.
 #[derive(Debug, Clone, Copy, Default)]
-struct Look {
+pub(super) struct Look {
     /// `None`: it is not in the window any more.
-    state: Option<State>,
+    pub(super) state: Option<State>,
     /// How long ago this window started it.
-    started: Option<Duration>,
+    pub(super) started: Option<Duration>,
     /// How long it has shown no agent: only a shell, or no terminal.
-    gone: Option<Duration>,
+    pub(super) gone: Option<Duration>,
     /// How long it has waited for input, with nothing typed.
-    waits: Option<Duration>,
+    pub(super) waits: Option<Duration>,
     /// How long its harness has been ready for that input.
-    ready: Option<Duration>,
+    pub(super) ready: Option<Duration>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -356,7 +373,7 @@ impl Timers {
         Some(timers.entry(key.to_string()).or_insert_with(Instant::now).elapsed())
     }
 
-    fn look(&mut self, hub: &Hub, key: &str) -> Look {
+    pub(super) fn look(&mut self, hub: &Hub, key: &str) -> Look {
         let waits = hub.waits_for_input(key);
         let state = hub.agent_state(key);
         Look {
@@ -416,7 +433,7 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
         }
         changed = true;
     }
-    let (room, held) = admit(to_wake.len(), starting, timers.last_start.map(|t| t.elapsed()), conditions, Limits::from_config());
+    let (room, held) = last.admit(to_wake.len(), starting + hub.ask_check.starting());
     if held != restart.hold() {
         // Logged when the reason changes, not with each percent.
         match (held.map(|h| h.reason), restart.hold().map(|h| h.reason)) {
@@ -431,7 +448,6 @@ fn tick(hub: &Hub, timers: &mut Timers) -> bool {
     for key in to_wake.into_iter().take(room) {
         last.set(key, Outcome::Starting, None);
         timers.starting.insert(key.clone(), Instant::now());
-        timers.last_start = Some(Instant::now());
         hub.emit_changed();
         // Starting one already running (the session in view starts by itself)
         // does nothing.

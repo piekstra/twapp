@@ -14,6 +14,11 @@ const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { chromium } = playwright.default || playwright;
 const base = JSON.parse(await fs.readFile(new URL('./fixtures/parked-lane.json', import.meta.url), 'utf8'));
 const view = JSON.parse(await fs.readFile(process.env.PULL_VIEW_FIXTURE || new URL('./fixtures/pull-view.json', import.meta.url), 'utf8'));
+// What a description says about itself, at its start and end: chips, not text.
+const TRAILERS = !process.env.PULL_VIEW_FIXTURE;
+if (TRAILERS) {
+  view.body = `## [WEB-7]\n\n${view.body}\n\nRequires-Deployed: acme/api#41\nRollback: -\nModel: Some Model (1M context, high effort) in Some Harness.\n\n[WEB-7]: https://tracker.example/browse/WEB-7`;
+}
 const dir = process.env.TWAPP_ARTIFACT_DIR || await fs.mkdtemp(path.join(os.tmpdir(), 'twapp-pull-view-'));
 await fs.mkdir(dir, { recursive: true });
 
@@ -83,6 +88,28 @@ try {
     if (view.pictures.length > 0) {
       await dialog.locator('.pull-view-overview .pull-view-picture img').first().evaluate((img) => img.decode());
       assert.equal(await dialog.locator('.pull-view-overview .pull-view-picture').count(), view.pictures.length);
+    }
+    if (TRAILERS) {
+      const fields = dialog.locator('.pull-view-fields .pull-field');
+      assert.deepEqual(await fields.allInnerTexts().then((t) => t.map((x) => x.replace(/\s+/g, ' ').replace(' : ', ': ').trim())), [
+        'WEB-7',
+        'Requires-Deployed: acme/api#41',
+        'Rollback: -',
+        'Model: Some Model 1M context · high effort · Some Harness',
+      ]);
+      const model = fields.nth(3);
+      assert.equal(await model.getAttribute('title'), 'Some Model (1M context, high effort) in Some Harness', 'the whole line on hover');
+      const lines = await model.evaluate((e) => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)));
+      assert.ok(lines <= 1, `the model chip stays on one line where there is room (${lines})`);
+      assert.equal(await fields.nth(1).locator('a').getAttribute('href'), 'https://github.com/acme/api/pull/41');
+      assert.equal(await fields.nth(2).evaluate((e) => e.classList.contains('pull-field-none') && !e.querySelector('ul, ol, h1, h2, blockquote')), true, 'a dash is a dimmed value, not a list');
+      const text = await dialog.locator('.pull-view-overview .pull-view-markdown').first().innerText();
+      assert.ok(!/Requires-Deployed|Model:|WEB-7/.test(text), 'they are not in the description as well');
+      const head = await dialog.locator('.pull-view-head').boundingBox();
+      for (const f of await fields.all()) {
+        const b = await f.boundingBox();
+        assert.ok(b.x >= head.x && b.x + b.width <= head.x + head.width + 1, 'each chip fits the head');
+      }
     }
     // Nothing in the description loads a picture of its own.
     assert.equal(await dialog.locator('.pull-view-markdown img').count(), 0);

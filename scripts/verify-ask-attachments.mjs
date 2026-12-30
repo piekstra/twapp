@@ -85,7 +85,7 @@ try {
     const dialog = page.locator('.details-panel');
     const decision = dialog.locator('.ask-row.ask-decision');
     await decision.locator('.ask-files .image-tile img').first().waitFor();
-    await page.waitForFunction(() => document.querySelectorAll('.ask-decision .ask-files img').length === 2);
+    await page.waitForFunction(() => document.querySelectorAll('.details-panel .ask-decision .ask-files img').length === 2);
     const tiles = decision.locator('.ask-files .image-tile');
     assert.equal(await tiles.count(), 4);
     assert.deepEqual(await tiles.locator('.image-tile-name').allTextContents(), [art, photo, gone, clip].map((p) => p.split('/').pop()));

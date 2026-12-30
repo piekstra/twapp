@@ -1,4 +1,4 @@
-import type { Ask, AskKind, SessionView } from "./api";
+import { askedNames, isAskedOfTeammate, type Ask, type AskKind, type SessionView } from "./api";
 import { feedWaits, type FeedWait } from "./feedWaits";
 
 /** What waits on the user: programs an agent runs, and items it recorded. */
@@ -14,25 +14,35 @@ export function forYou(sessions: SessionView[]): ForYou {
   return { waits, asks, total: waits.length + asks.length };
 }
 
-const NOUNS: [AskKind | "wait", string][] = [
-  ["wait", "waiting program"],
-  ["approval", "approval"],
-  ["decision", "decision"],
-  ["action", "action"],
-  ["followup", "follow-up"],
+/** What For you counts: programs waiting, each kind of item, and decisions
+ * a session asked a teammate (`asked`), which wait on them, not the user. */
+type Counted = AskKind | "wait" | "asked";
+
+const NOUNS: [Counted, string, string][] = [
+  ["wait", "waiting program", "waiting programs"],
+  ["approval", "approval", "approvals"],
+  ["decision", "decision", "decisions"],
+  ["action", "action", "actions"],
+  ["followup", "follow-up", "follow-ups"],
+  ["asked", "waiting on a teammate", "waiting on teammates"],
 ];
 
-/** How many of one kind there are. */
-export function forYouCount(list: ForYou, kind: AskKind | "wait"): number {
-  return kind === "wait" ? list.waits.length : list.asks.filter((a) => a.ask.kind === kind).length;
+function counts(ask: Ask, kind: Counted): boolean {
+  if (kind === "asked") return isAskedOfTeammate(ask);
+  return ask.kind === kind && !isAskedOfTeammate(ask);
+}
+
+/** How many of one kind there are. A decision asked of a teammate counts as `asked`, not as a decision. */
+export function forYouCount(list: ForYou, kind: Counted): number {
+  return kind === "wait" ? list.waits.length : list.asks.filter((a) => counts(a.ask, kind)).length;
 }
 
 /** "1 waiting program", "2 decisions", for the kinds asked for that have any. */
-export function forYouParts(list: ForYou, kinds?: (AskKind | "wait")[]): string[] {
+export function forYouParts(list: ForYou, kinds?: Counted[]): string[] {
   return NOUNS.filter(([kind]) => !kinds || kinds.includes(kind))
-    .map(([kind, noun]) => [forYouCount(list, kind), noun] as const)
+    .map(([kind, one, many]) => [forYouCount(list, kind), one, many] as const)
     .filter(([n]) => n > 0)
-    .map(([n, noun]) => `${n} ${noun}${n > 1 ? "s" : ""}`);
+    .map(([n, one, many]) => `${n} ${n > 1 ? many : one}`);
 }
 
 /** Whether something waits for an answer: a program stopped at a command
@@ -50,10 +60,14 @@ export function forYouSummary(list: ForYou): string | null {
   const waits = list.waits.length;
   const approvals = forYouCount(list, "approval");
   const decisions = forYouCount(list, "decision");
-  const named = (kind: AskKind) => list.asks.find((a) => a.ask.kind === kind)!.ask.title;
+  const named = (kind: Counted) => list.asks.find((a) => counts(a.ask, kind))!.ask;
   if (waits === 1 && approvals + decisions === 0) return `${list.waits[0].wait.program} waits: ${list.waits[0].wait.label}`;
-  if (approvals === 1 && waits + decisions === 0) return `Approve: ${named("approval")}`;
-  if (decisions === 1 && waits + approvals + forYouCount(list, "action") === 0) return `Decide: ${named("decision")}`;
+  if (approvals === 1 && waits + decisions === 0) return `Approve: ${named("approval").title}`;
+  if (decisions === 1 && waits + approvals + forYouCount(list, "action") === 0) return `Decide: ${named("decision").title}`;
+  if (list.asks.length === 1 && waits === 0 && forYouCount(list, "asked") === 1) {
+    const asked = named("asked");
+    return `Waiting on ${askedNames(asked)}: ${asked.title}`;
+  }
   const parts = forYouParts(list);
   return parts.length ? `For you: ${parts.join(" · ")}` : null;
 }

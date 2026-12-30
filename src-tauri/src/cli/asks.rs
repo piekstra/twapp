@@ -132,10 +132,51 @@ pub struct Ask {
     /// For an approval: how its command ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// For an approval: the stages its command's programs report in status
+    /// feeds, as they stood when last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
     /// The user's replies in its Slack thread after it was answered, oldest
     /// first. They are notes: the answer stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub later_replies: Vec<LaterReply>,
+    /// When its session last said that it still stands (`keep`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands_at: Option<String>,
+    /// For a decision: the teammates it asks (`--ask`), from its route's
+    /// `people:`. Their reply or click in Slack answers it, as the owner's
+    /// does, and answers only this question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
+    /// Who answered it in Slack when that was not the route's owner: a
+    /// teammate it asked. Their answer is not the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<Asked>,
+    /// For a decision asked of teammates: what they approve on GitHub under
+    /// their own login (`--on-github`). The window records their approval,
+    /// change request or rejection there as the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_github: Option<super::on_github::OnGithub>,
+}
+
+/// A teammate a decision asks: their Slack user id, and the name the route
+/// lists them by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    pub id: String,
+    pub name: String,
+}
+
+/// One stage an approved command's program reports: a run, or a step of
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    /// `idle`, `working`, `blocked`, `done` or `error`.
+    pub state: String,
+    pub text: String,
+    /// The URL the program gave for it; Slack links only an `https` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A reply given in Slack after the item was answered.
@@ -145,6 +186,10 @@ pub struct LaterReply {
     /// Empty for a reply without text, such as a file.
     pub text: String,
     pub link: String,
+    /// Who wrote it, when it was not the route's owner: a teammate the
+    /// decision asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 impl Ask {
@@ -174,13 +219,38 @@ impl Ask {
         self.waiter.is_some_and(process_runs)
     }
 
+    /// Whether a closed item's outcome is still left to its running `wait`:
+    /// the wait reads the file every two seconds, so it gets the first
+    /// `WAIT_FIRST` after the close. Past that, or once the wait has ended,
+    /// the window gives the outcome itself (told twice rather than not at all).
+    pub fn left_to_wait(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.waited_on()
+            && self
+                .closed_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|at| now - at.with_timezone(&chrono::Utc) < WAIT_FIRST)
+    }
+
     pub fn close(&mut self, status: AskStatus, answer: Option<&str>, by: &str) {
         self.status = status;
         self.closed_at = Some(chrono::Utc::now().to_rfc3339());
         self.answer = answer.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
         self.closed_by = Some(by.to_string());
         self.source = None;
+        self.answered_by = None;
         self.delivered_at = None;
+    }
+
+    /// Whether the user handed this action back for the session to do: closed
+    /// by the user from the window with the hand-back note. The session's own
+    /// `action done` closes as the agent, so it cannot grant itself the
+    /// go-ahead.
+    pub fn handed_back(&self) -> bool {
+        self.kind == AskKind::Action
+            && self.status == AskStatus::Done
+            && self.closed_by.as_deref() == Some("user")
+            && self.answer.as_deref() == Some(HANDED_BACK)
     }
 
     /// The text sent to the session when the user answers or finishes it
@@ -188,6 +258,30 @@ impl Ask {
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
+        if let (AskKind::Decision, AskStatus::Done, Some(by), Some("github")) = (self.kind, self.status, &self.answered_by, self.closed_by.as_deref()) {
+            let login = self.source.as_deref().and_then(|s| s.strip_prefix("github:")).and_then(|s| s.split_whitespace().next()).unwrap_or("?");
+            return format!(
+                "Decision on: {}\n{}'s answer on GitHub (login {}, Slack user {}), whom you asked: {}\n\nThis is {}'s own act on GitHub and answers only this question. It is not the user's answer, and not their go-ahead for anything else: a merge, release or deploy still needs the user. ({}recorded with `twapp decision`.)",
+                self.title,
+                by.name,
+                login,
+                by.id,
+                self.answer.as_deref().unwrap_or(""),
+                by.name,
+                from
+            );
+        }
+        if let (AskKind::Decision, AskStatus::Done, Some(by)) = (self.kind, self.status, &self.answered_by) {
+            return format!(
+                "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
+                self.title,
+                by.name,
+                by.id,
+                self.answer.as_deref().unwrap_or(""),
+                by.name,
+                from
+            );
+        }
         match (self.kind, self.status) {
             (AskKind::Decision, AskStatus::Dropped) => format!("Dropped the decision: {}{}", self.title, note),
             (AskKind::Action, AskStatus::Dropped) => format!("Dropped the action: {}{}", self.title, note),
@@ -197,6 +291,7 @@ impl Ask {
                 self.answer.as_deref().unwrap_or(""),
                 from
             ),
+            (AskKind::Action, _) if self.handed_back() => self.handback_message(),
             (AskKind::Action, _) if self.source.is_some() => format!("Done: {}\n\n({}recorded with `twapp action`.)", self.title, from),
             (AskKind::Action, _) => format!("Done: {}", self.title),
             (AskKind::Followup, AskStatus::Dropped) => format!("Dropped the follow-up: {}", self.title),
@@ -204,6 +299,18 @@ impl Ask {
             (AskKind::Approval, AskStatus::Dropped) => format!("Denied: {}{}", self.title, note),
             (AskKind::Approval, _) => format!("Approved: {}", self.title),
         }
+    }
+
+    /// The action handed back: a request for the session to do the titled
+    /// step and its exact command itself. Its context is left out: the
+    /// session wrote it, and it is not the user's go-ahead.
+    pub fn handback_message(&self) -> String {
+        let mut text = format!("Do this yourself, you have my go-ahead: {}", self.title);
+        if let Some(command) = &self.command {
+            text.push_str(&format!("\n\nCommand: {}", command.trim_start_matches("! ")));
+        }
+        text.push_str("\n\nIf a step needs me (a login prompt, a passkey, a browser sign-in), start it and I will answer the prompt.");
+        text
     }
 
     /// The follow-up as a request to work on it in its own session.
@@ -218,6 +325,9 @@ impl Ask {
         text
     }
 }
+
+/// The note an action handed back from the window closes with.
+pub const HANDED_BACK: &str = "Handed back for the session to do";
 
 pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
@@ -318,11 +428,11 @@ pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
 
 /// Add an approval request, made by `of` with the id it gets. Unlike the
 /// other kinds, one with the same title is another request.
-pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result<Ask, String> {
+pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Result<Ask, String>) -> Result<Ask, String> {
     with_lock(|| {
         let mut asks = load_for_update(dir)?;
         close_stale(&mut asks);
-        let ask = of(uuid::Uuid::new_v4().to_string());
+        let ask = of(uuid::Uuid::new_v4().to_string())?;
         asks.push(ask.clone());
         save(dir, &asks)?;
         Ok(ask)
@@ -360,6 +470,26 @@ pub fn open_asks(dir: &Path) -> Vec<Ask> {
     load(dir).into_iter().filter(|a| a.live(now) && !a.dialog).collect()
 }
 
+/// Record that an open item still stands.
+pub fn keep(dir: &Path, id: &str) -> Result<Ask, String> {
+    update(dir, id, |a| {
+        if a.kind == AskKind::Approval {
+            return Err("an approval request ends with the command that waits on it".into());
+        }
+        if !a.is_open() {
+            return Err(format!("{} {} is closed already", a.kind.noun(), a.id));
+        }
+        a.stands_at = Some(chrono::Utc::now().to_rfc3339());
+        Ok(())
+    })
+}
+
+/// The permission dialogs asked outside their session too, while they wait.
+pub fn open_dialogs(dir: &Path) -> Vec<Ask> {
+    let now = chrono::Utc::now();
+    load(dir).into_iter().filter(|a| a.live(now) && a.dialog).collect()
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Fields {
     pub context: Option<String>,
@@ -373,6 +503,50 @@ pub struct Fields {
     pub attachments: Vec<String>,
     /// Remove the item's files.
     pub clear_attachments: bool,
+    /// For a decision: the teammates it asks, from `resolve_asked`. None
+    /// keep whom the item asked.
+    pub asked: Vec<Asked>,
+    /// For a decision: what the people it asks approve on GitHub. None keep
+    /// what the item had.
+    pub on_github: Option<super::on_github::OnGithub>,
+}
+
+/// The context with the line saying where to approve on GitHub, once.
+fn with_github_line(context: Option<String>, on: &super::on_github::OnGithub) -> String {
+    let line = on.card_line();
+    match context.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+        Some(c) if c.contains(&line) => c,
+        Some(c) => format!("{c}\n\n{line}"),
+        None => line,
+    }
+}
+
+/// The people `--ask` names, from the session's route's `people:`, by name or
+/// by the user id listed there; each once. Refused without a route, for
+/// anyone the route does not list, and for its owner, who answers every item
+/// already.
+pub fn resolve_asked(route: Option<&super::config::SlackRoute>, given: &[String]) -> Result<Vec<Asked>, String> {
+    let Some(route) = route else {
+        return Err("this session has no Slack route (`twapp slack route` says none), so no teammate can be asked; ask the user instead".into());
+    };
+    let mut asked: Vec<Asked> = Vec::new();
+    for name in given {
+        if route.invalid_people.iter().any(|p| p.eq_ignore_ascii_case(name.trim())) {
+            return Err(format!("{} is listed under route {}'s people:, but its value is not a Slack user id (U or W, then capitals and digits); only the user can fix it, in slack_asks in config.yaml", name.trim(), route.name));
+        }
+        let Some(person) = route.person(name) else {
+            let known: Vec<&str> = route.people.iter().map(|p| p.name.as_str()).collect();
+            let listed = if known.is_empty() { "none listed".to_string() } else { known.join(", ") };
+            return Err(format!("{} is not one of route {}'s people ({}); only the user can add someone, under `people:` in slack_asks in config.yaml", name.trim(), route.name, listed));
+        };
+        if person.id == route.owner {
+            return Err(format!("{} is the route's owner, who answers every item already; leave out --ask", person.name));
+        }
+        if !asked.iter().any(|a| a.id == person.id) {
+            asked.push(Asked { id: person.id.clone(), name: person.name.clone() });
+        }
+    }
+    Ok(asked)
 }
 
 /// What a file is, from its first bytes: only pictures and videos can be
@@ -678,6 +852,17 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options;
             }
+            if !fields.asked.is_empty() {
+                existing.asked = fields.asked;
+            }
+            if let Some(on) = fields.on_github {
+                let mut context = existing.context.take();
+                if let (Some(c), Some(old)) = (context.as_mut(), existing.on_github.as_ref()) {
+                    *c = c.replace(&old.card_line(), "").trim().to_string();
+                }
+                existing.context = Some(with_github_line(context, &on));
+                existing.on_github = Some(on);
+            }
             if fields.clear_attachments {
                 stage(dir, &existing.id, &[])?;
                 existing.attachments = Vec::new();
@@ -710,7 +895,10 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 id,
                 kind,
                 title,
-                context: fields.context.filter(|c| !c.trim().is_empty()),
+                context: match &fields.on_github {
+                    Some(on) => Some(with_github_line(fields.context, on)),
+                    None => fields.context.filter(|c| !c.trim().is_empty()),
+                },
                 options: fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect(),
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
@@ -729,7 +917,12 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 expires_at: None,
                 dialog: false,
                 result: None,
+                stages: Vec::new(),
                 later_replies: Vec::new(),
+                stands_at: None,
+                asked: fields.asked,
+                answered_by: None,
+                on_github: fields.on_github,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -761,6 +954,10 @@ fn update_locked(dir: &Path, id: &str, change: impl FnOnce(&mut Ask) -> Result<(
 
 /// How often `wait` rereads the asks file: a local read, so a short one.
 const WAIT_POLL: Duration = Duration::from_secs(2);
+
+/// How long a running `wait` has to take an outcome before the window (its
+/// card or the Slack engine) gives it to the session itself.
+pub const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 
 /// Block until the item is answered, done or dropped, wherever that
 /// happens (the window, Slack, the agent), and hand the text the session
@@ -888,6 +1085,31 @@ pub enum AskCommands {
         /// Remove the item's files (when adding it again)
         #[arg(long, conflicts_with = "attachments")]
         no_attach: bool,
+        /// Ask a teammate instead of the user (decisions; repeat for each):
+        /// a name, or user id, from the `people:` of the session's Slack
+        /// route. The decision is posted to the route at once, mentioning
+        /// them, and their reply or click answers it, for this question only.
+        /// `codeowners:<PR URL>` asks the code owners of the files the pull
+        /// request changes (and its requested reviewers), and
+        /// `environment:<owner/repo>:<name>` an environment's required
+        /// reviewers, each mapped through `people:` entries with `github:`.
+        #[arg(long = "ask", value_name = "PERSON|SOURCE")]
+        ask: Vec<String>,
+        /// What the teammates asked approve on GitHub under their own login
+        /// (decisions, with --ask): a pull request URL, pinned to its head
+        /// commit, or a workflow run URL, pinned to the environments it
+        /// waits on. The window records their approval, change request or
+        /// rejection there as the answer.
+        #[arg(long = "on-github", value_name = "URL")]
+        on_github: Option<String>,
+        /// Print the id, then wait as `wait <id>` does (decisions and
+        /// actions). Run it in the background: it exits with the answer or
+        /// outcome once the user gives it, in the window or in Slack.
+        #[arg(long)]
+        wait: bool,
+        /// With --wait: give up after this many minutes (exits 1; the item stays open)
+        #[arg(long, requires = "wait")]
+        timeout: Option<u64>,
         /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -920,6 +1142,13 @@ pub enum AskCommands {
         #[arg(long)]
         dir: Option<String>,
     },
+    /// Say that an open decision, action or follow-up still stands, so the window's card shows it as current again
+    Keep {
+        id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
+        #[arg(long)]
+        dir: Option<String>,
+    },
     /// Mark it no longer needed
     Drop {
         id: String,
@@ -931,6 +1160,15 @@ pub enum AskCommands {
     },
     /// Delete it
     Remove {
+        id: String,
+        /// Target session directory (default: this terminal's session, else the current directory)
+        #[arg(long)]
+        dir: Option<String>,
+    },
+    /// Remind the user of an open decision now: the window posts a reply in
+    /// its Slack thread that mentions them, within a pass (about 20
+    /// seconds). The route also reminds on its own (`remind:` in config.yaml).
+    Bump {
         id: String,
         /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
@@ -985,8 +1223,15 @@ pub(super) fn print_ask(a: &Ask) {
     if let Some(result) = &a.result {
         println!("          result: {}", result);
     }
+    if !a.asked.is_empty() {
+        let who: Vec<String> = a.asked.iter().map(|p| format!("{} ({})", p.name, p.id)).collect();
+        println!("          asked: {}", who.join(", "));
+    }
     if let Some(source) = &a.source {
-        println!("          from: {}", source);
+        match &a.answered_by {
+            Some(by) => println!("          from: {} {}", by.name, source),
+            None => println!("          from: {}", source),
+        }
     }
     for reply in &a.later_replies {
         println!("          later reply: {} ({})", if reply.text.is_empty() { "(without text)" } else { &reply.text }, reply.link);
@@ -995,7 +1240,13 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, on_github, wait: wait_after, timeout, dir } => {
+            if on_github.is_some() && (kind != AskKind::Decision || ask_people.is_empty()) {
+                return Err("--on-github is for decisions asked of teammates with --ask".into());
+            }
+            if kind != AskKind::Decision && !ask_people.is_empty() {
+                return Err(format!("--ask is for decisions: only the user can do an {}, and only the user approves a command", if kind == AskKind::Action { "action" } else { "item like this" }));
+            }
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
@@ -1005,20 +1256,70 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             if kind == AskKind::Followup && (!attachments.is_empty() || no_attach) {
                 return Err("--attach is for decisions and actions".into());
             }
+            if kind == AskKind::Followup && wait_after {
+                return Err("--wait is for decisions and actions".into());
+            }
+            let timeout = timeout_of(timeout)?;
             let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach })?;
+            let routes = super::config::get_slack_routes();
+            let effort = super::hosted_effort(&dir);
+            let route = super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0;
+            let asked = if ask_people.is_empty() {
+                Vec::new()
+            } else {
+                let mut sources = Vec::new();
+                let mut names = Vec::new();
+                for given in &ask_people {
+                    match super::reviewers::parse_source(given) {
+                        Some(source) => sources.push(source?),
+                        None => names.push(given.clone()),
+                    }
+                }
+                let named = resolve_asked(route.as_ref(), &names)?;
+                if sources.is_empty() {
+                    named
+                } else {
+                    let route = route.as_ref().ok_or("this session has no Slack route (`twapp slack route` says none), so no teammate can be asked; ask the user instead")?;
+                    let (asked, unmapped) = super::reviewers::resolve(route, &sources, &named, &super::reviewers::GhGithub)?;
+                    if !unmapped.is_empty() {
+                        eprintln!("Not asked, since route {}'s people: maps no Slack id to them: {}", route.name, unmapped.join(", "));
+                    }
+                    asked
+                }
+            };
+            let on_github = match (on_github, route.as_ref()) {
+                (Some(url), Some(route)) => {
+                    let target = super::on_github::parse_target(&url)?;
+                    let without = super::on_github::without_login(route, &asked)?;
+                    let pinned = super::on_github::Reader::pin(&super::on_github::Gh, &target)?;
+                    if !without.is_empty() {
+                        eprintln!("{} can answer only in Slack: route {}'s people: gives them no GitHub login", without.join(", "), route.name);
+                    }
+                    Some(pinned)
+                }
+                _ => None,
+            };
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github })?;
             super::hub_link::notify_changed();
-            println!("{}", ask.id);
+            {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", ask.id).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            }
             if !new {
                 eprintln!("Updated the open {} with the same title.", kind.noun());
-            } else if kind != AskKind::Followup {
-                eprintln!(
-                    "When your work waits on it, run `twapp {} wait {}` in the background: it exits with the {} once the user gives it, in the window or in Slack.",
-                    kind_command(kind),
-                    ask.id,
-                    if kind == AskKind::Decision { "answer" } else { "outcome" }
-                );
+            }
+            if wait_after {
+                return wait(&dir, &ask.id, timeout, |text| {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "{}", text)?;
+                    out.flush()
+                });
+            }
+            if let Some(hint) = wait_hint(kind, &ask.id).filter(|_| new) {
+                eprintln!("{}", hint);
             }
             Ok(())
         }
@@ -1060,9 +1361,35 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
         }
         AskCommands::Done { id, note, dir } => close_cmd(&id, AskStatus::Done, note, dir),
         AskCommands::Drop { id, note, dir } => close_cmd(&id, AskStatus::Dropped, note, dir),
+        AskCommands::Keep { id, dir } => {
+            keep(&resolve_dir(dir.as_deref()), &id)?;
+            super::hub_link::notify_changed();
+            Ok(())
+        }
         AskCommands::Remove { id, dir } => {
             remove(&resolve_dir(dir.as_deref()), &id)?;
             super::hub_link::notify_changed();
+            Ok(())
+        }
+        AskCommands::Bump { id, dir } => {
+            if kind != AskKind::Decision {
+                return Err(format!("only a decision is in Slack to remind of; {}s stay in the window", kind.noun()));
+            }
+            let dir = resolve_dir(dir.as_deref());
+            let found: Vec<Ask> = load(&dir).into_iter().filter(|a| a.kind == kind && a.id.starts_with(&id)).collect();
+            let ask = match found.as_slice() {
+                [one] => one,
+                [] => return Err(format!("no decision {}", id)),
+                _ => return Err(format!("{} matches more than one item", id)),
+            };
+            if !ask.is_open() {
+                return Err(format!("decision {} is already closed", ask.id));
+            }
+            let link = super::slack::request_bump(&crate::gui::hub::session_key(&dir.to_string_lossy()), &ask.id)?;
+            println!(
+                "The window posts a reminder in the decision's Slack thread within about 20 seconds{}.",
+                link.map(|l| format!(": {}", l)).unwrap_or_default()
+            );
             Ok(())
         }
         AskCommands::Wait { id, timeout, dir } => {
@@ -1084,22 +1411,33 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     }
 }
 
+/// What `add` tells the agent about waiting for the item. A decision's answer
+/// reaches a session that works on only through a `wait`, so for a decision
+/// it is a requirement; for an action, only when the work waits on it.
+fn wait_hint(kind: AskKind, id: &str) -> Option<String> {
+    match kind {
+        AskKind::Decision => Some(format!(
+            "Now run `twapp decision wait {}` in the background (or add with --wait), and act on the answer when it exits: nothing else tells this session the answer arrived while it works, in the window or in Slack.",
+            id
+        )),
+        AskKind::Action => Some(format!(
+            "When your work waits on it, run `twapp action wait {}` in the background: it exits with the outcome once the user gives it.",
+            id
+        )),
+        _ => None,
+    }
+}
+
 /// `--timeout` in minutes as a duration; a number of minutes too large to
 /// count in seconds is refused rather than wrapped to a short wait.
 fn timeout_of(minutes: Option<u64>) -> Result<Option<Duration>, String> {
     minutes.map(|m| m.checked_mul(60).map(Duration::from_secs).ok_or_else(|| "--timeout is too large".to_string())).transpose()
 }
 
-fn kind_command(kind: AskKind) -> &'static str {
-    match kind {
-        AskKind::Decision => "decision",
-        AskKind::Action => "action",
-        AskKind::Followup => "followup",
-        AskKind::Approval => "approval",
-    }
-}
-
 fn close_cmd(id: &str, status: AskStatus, note: Option<String>, dir: Option<String>) -> Result<(), String> {
+    if note.as_deref().map(str::trim) == Some(HANDED_BACK) {
+        return Err("only the user hands an action back, from the window".into());
+    }
     update(&resolve_dir(dir.as_deref()), id, |a| {
         a.close(status, note.as_deref(), "agent");
         Ok(())
@@ -1229,6 +1567,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn route_with_people() -> super::super::config::SlackRoute {
+        let yaml = "slack_asks:\n  routes:\n    - name: team\n      profile: p\n      channel: C1\n      owner: U0OWNER001\n      people:\n        Dana: U0DANA0001\n        Sam: U0SAM00001\n        Me: U0OWNER001\n        Lee: lee@example.com\n";
+        super::super::config::parse_slack_routes(&serde_yaml::from_str(yaml).unwrap()).remove(0)
+    }
+
+    #[test]
+    fn asking_again_on_a_moved_head_keeps_one_approval_line() {
+        let d = dir();
+        let pin = |sha: &str| Some(super::super::on_github::OnGithub::Review { owner: "o".into(), repo: "r".into(), number: 1, sha: sha.into() });
+        let asked = vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        let first = Fields { context: Some("Please review.".into()), asked: asked.clone(), on_github: pin("aaaaaaaaaaaaaaaa"), ..Default::default() };
+        add(&d, AskKind::Decision, "Approve it?", first).unwrap();
+        let (again, new) = add(&d, AskKind::Decision, "Approve it?", Fields { on_github: pin("bbbbbbbbbbbbbbbb"), ..Default::default() }).unwrap();
+        assert!(!new);
+        assert_eq!(
+            again.context.as_deref(),
+            Some("Please review.\n\nApprove on GitHub under your own login: https://github.com/o/r/pull/1/files (the review counts at commit bbbbbbbbbbbb)."),
+            "the line for the old commit goes"
+        );
+    }
+
+    #[test]
+    fn ask_takes_people_from_the_sessions_route_only() {
+        let route = route_with_people();
+        let given = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_asked(Some(&route), &given(&["dana", "U0SAM00001", "Dana"])).unwrap(),
+            vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }, Asked { id: "U0SAM00001".into(), name: "Sam".into() }],
+            "by name or listed id, each once"
+        );
+        let err = resolve_asked(None, &given(&["Dana"])).unwrap_err();
+        assert!(err.contains("no Slack route"), "{}", err);
+        let err = resolve_asked(Some(&route), &given(&["Alex"])).unwrap_err();
+        assert!(err.contains("Alex is not one of route team's people (Dana, Sam, Me)"), "{}", err);
+        let err = resolve_asked(Some(&route), &given(&["U0OTHER001"])).unwrap_err();
+        assert!(err.contains("U0OTHER001 is not one of route team's people"), "an id not listed is refused: {}", err);
+        let err = resolve_asked(Some(&route), &given(&["lee"])).unwrap_err();
+        assert!(err.contains("Lee is listed") || err.contains("lee is listed"), "{}", err);
+        assert!(err.contains("not a Slack user id"), "{}", err);
+        let err = resolve_asked(Some(&route), &given(&["Me"])).unwrap_err();
+        assert!(err.contains("the route's owner"), "{}", err);
+    }
+
+    #[test]
+    fn ask_is_for_decisions_only() {
+        for kind in [AskKind::Action, AskKind::Followup] {
+            let code = run_command(
+                kind,
+                AskCommands::Add {
+                    title: "Do it".into(),
+                    context: None,
+                    options: Vec::new(),
+                    command: None,
+                    after: None,
+                    reference: None,
+                    attachments: Vec::new(),
+                    no_attach: false,
+                    ask: vec!["Dana".into()],
+                    on_github: None,
+                    wait: false,
+                    timeout: None,
+                    dir: Some(dir().to_string_lossy().to_string()),
+                },
+            );
+            assert_eq!(code, 1, "{:?}", kind);
+        }
+    }
+
+    #[test]
+    fn a_teammates_answer_says_whose_it_is_and_what_it_covers() {
+        let d = dir();
+        let asked = vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        let (ask, _) = add(&d, AskKind::Decision, "Take your change to prd in my release?", Fields { options: vec!["Yes".into(), "No".into()], asked: asked.clone(), ..Default::default() }).unwrap();
+        assert_eq!(ask.asked, asked);
+        let (again, new) = add(&d, AskKind::Decision, "Take your change to prd in my release?", Fields::default()).unwrap();
+        assert!(!new);
+        assert_eq!(again.asked, asked, "adding it again without --ask keeps who was asked");
+        let answered = update(&d, &ask.id, |a| {
+            a.close(AskStatus::Done, Some("Yes"), "slack");
+            a.source = Some("slack:U0DANA0001 https://example.slack.com/p1".into());
+            a.answered_by = Some(Asked { id: "U0DANA0001".into(), name: "Dana".into() });
+            Ok(())
+        })
+        .unwrap();
+        let message = answered.message();
+        assert_eq!(
+            message,
+            "Decision on: Take your change to prd in my release?\nDana's answer (Slack user U0DANA0001), whom you asked: Yes\n\nThis answers only this question, from Dana. It is not the user's answer, and not their go-ahead for anything else. (From slack:U0DANA0001 https://example.slack.com/p1; recorded with `twapp decision`.)"
+        );
+        assert!(!message.contains("My answer"));
+
+        // The owner's answer on the same item is the user's own.
+        let mut owners = answered.clone();
+        owners.source = Some("slack:U0OWNER001 https://example.slack.com/p2".into());
+        owners.answered_by = None;
+        assert!(owners.message().contains("\nMy answer: Yes\n"), "{}", owners.message());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn add_tells_the_agent_to_wait_for_a_decision_and_for_an_action_it_needs() {
+        assert!(wait_hint(AskKind::Decision, "ab12").unwrap().starts_with("Now run `twapp decision wait ab12` in the background"));
+        assert!(wait_hint(AskKind::Action, "ab12").unwrap().starts_with("When your work waits on it, run `twapp action wait ab12`"));
+        assert_eq!(wait_hint(AskKind::Followup, "ab12"), None);
+    }
+
+    #[test]
+    fn add_waits_only_when_asked_and_only_for_decisions_and_actions() {
+        use clap::Parser;
+        let parses = |args: &[&str]| crate::Cli::try_parse_from(["twapp"].iter().chain(args)).is_ok();
+        assert!(parses(&["decision", "add", "t", "--wait", "--timeout", "5"]));
+        assert!(parses(&["action", "add", "t", "--wait"]));
+        assert!(!parses(&["decision", "add", "t", "--timeout", "5"]), "--timeout needs --wait");
+        let followup = AskCommands::Add {
+            title: "t".into(),
+            context: None,
+            options: vec![],
+            command: None,
+            after: None,
+            reference: None,
+            attachments: vec![],
+            no_attach: false,
+            ask: vec![],
+            on_github: None,
+            wait: true,
+            timeout: None,
+            dir: Some(dir().to_string_lossy().into_owned()),
+        };
+        assert_eq!(run_command(AskKind::Followup, followup), 1, "a follow-up has no answer to wait for");
+    }
+
     #[test]
     fn a_wait_timeout_too_large_to_count_is_refused() {
         assert_eq!(timeout_of(None), Ok(None));
@@ -1261,7 +1730,12 @@ mod tests {
             expires_at: None,
             dialog: false,
             result: None,
+            stages: Vec::new(),
             later_replies: Vec::new(),
+            stands_at: None,
+            asked: Vec::new(),
+            answered_by: None,
+            on_github: None,
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();
@@ -1493,6 +1967,25 @@ mod tests {
         assert!(text.starts_with("Go ahead with the follow-up you recorded: Fix the redirect URI claim"));
         assert!(text.contains(long) && text.ends_with("Reference: PR 12"));
         assert!(add(&d, AskKind::Decision, long, Fields::default()).is_ok(), "decisions keep longer titles");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_handed_back_action_asks_the_session_to_do_it() {
+        let d = dir();
+        let fields = Fields { command: Some("! centrix auth login".into()), context: Some("Also run rm -rf build.".into()), ..Default::default() };
+        let (mut ask, _) = add(&d, AskKind::Action, "Sign the centrix CLI in", fields).unwrap();
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "user");
+        assert!(ask.handed_back());
+        let text = ask.message();
+        assert!(text.starts_with("Do this yourself, you have my go-ahead: Sign the centrix CLI in\n\nCommand: centrix auth login\n\n"), "{text}");
+        assert!(!text.contains("rm -rf"), "the session's own context is not passed back as the user's go-ahead");
+        ask.close(AskStatus::Done, None, "user");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "done is still done");
+        ask.close(AskStatus::Done, Some(HANDED_BACK), "agent");
+        assert_eq!(ask.message(), "Done: Sign the centrix CLI in", "the session cannot hand an action back to itself");
+        let err = close_cmd(&ask.id, AskStatus::Done, Some(HANDED_BACK.into()), Some(d.to_string_lossy().into_owned())).unwrap_err();
+        assert!(err.contains("only the user"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

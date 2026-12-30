@@ -57,9 +57,10 @@ pub fn truncate_str(text: &str, max: usize) -> String {
 
 
 /// Run a blocking ticket fetch off the async runtime.
-pub async fn fetch_blocking<F>(fetch: F) -> Result<crate::cli::ticket::TicketInfo, String>
+pub async fn fetch_blocking<T, F>(fetch: F) -> Result<T, String>
 where
-    F: FnOnce() -> Result<crate::cli::ticket::TicketInfo, String> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(fetch)
         .await
@@ -74,6 +75,14 @@ fn write_ticket_file(
     std::fs::write(path, serde_json::to_string_pretty(&value).unwrap())
         .map_err(|e| format!("Failed to write ticket file: {}", e))?;
     Ok(value)
+}
+
+/// The ticket a link names, for the window's preview; null when the window
+/// cannot show it and the link goes to the browser.
+#[tauri::command]
+pub async fn preview_ticket(url: String) -> Result<Option<serde_json::Value>, String> {
+    let ticket = fetch_blocking(move || crate::cli::ticket::fetch_preview(&url)).await?;
+    ticket.map(|t| serde_json::to_value(&t).map_err(|e| e.to_string())).transpose()
 }
 
 #[tauri::command]

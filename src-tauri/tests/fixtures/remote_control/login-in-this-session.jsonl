@@ -1,0 +1,6 @@
+{"type": "system", "subtype": "local_command", "content": "<command-name>/remote-control</command-name>\n            <command-message>remote-control</command-message>\n            <command-args></command-args>", "isMeta": false, "timestamp": "2026-12-01T10:01:00.000Z", "level": "info"}
+{"type": "system", "subtype": "bridge_status", "content": "/remote-control is active · Continue here, on your phone, or at https://example.invalid/session", "isMeta": false, "timestamp": "2026-12-01T10:01:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "Carry on."}, "timestamp": "2026-12-01T10:02:00.000Z"}
+{"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}, "timestamp": "2026-12-01T10:03:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "<command-name>/login</command-name>\n            <command-message>login</command-message>\n            <command-args></command-args>"}, "timestamp": "2026-12-01T10:05:00.000Z"}
+{"type": "user", "message": {"role": "user", "content": "<local-command-stdout>Login successful. Remote Control disconnected.</local-command-stdout>"}, "timestamp": "2026-12-01T10:05:00.000Z"}

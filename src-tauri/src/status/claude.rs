@@ -31,6 +31,8 @@ pub struct ClaudeStatusFile {
     /// When the process started, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub started_at: Option<u64>,
+    #[serde(default, rename = "bridgeSessionId")]
+    pub remote_control: super::remote_control::Link,
 }
 
 pub fn read_status_files(dir: &Path) -> Vec<ClaudeStatusFile> {
@@ -84,6 +86,8 @@ pub struct TranscriptTail {
     pub error: Option<String>,
     pub pr_url: Option<String>,
     pub interrupted: bool,
+    /// When the user last wrote through Remote Control.
+    pub remote_prompt_at: Option<chrono::DateTime<chrono::Utc>>,
     /// File size when read.
     pub len: u64,
 }
@@ -169,6 +173,12 @@ fn parse_tail(lines: &[String]) -> TranscriptTail {
                 if v.get("isMeta").and_then(Value::as_bool) == Some(true) {
                     continue;
                 }
+                if by_remote_control(&v) {
+                    tail.remote_prompt_at = str_field(&v, "timestamp")
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                        .map(|t| t.with_timezone(&chrono::Utc))
+                        .or(tail.remote_prompt_at);
+                }
                 let content = v.get("message").and_then(|m| m.get("content"));
                 match content {
                     Some(Value::String(text)) => user_text(text, &mut tail, &mut last),
@@ -211,6 +221,14 @@ fn parse_tail(lines: &[String]) -> TranscriptTail {
         tail.error = None;
     }
     tail
+}
+
+/// Whether the user wrote this message in the Claude app rather than in the
+/// terminal. Claude Code has no field that says so, but marks what the bridge
+/// queued as not to be read for slash commands, which it does for nothing the
+/// user types. A message it takes up in the middle of a turn has no mark.
+fn by_remote_control(entry: &Value) -> bool {
+    entry["origin"]["kind"] == "human" && entry["queueSkipSlashCommands"] == true
 }
 
 fn user_text(text: &str, tail: &mut TranscriptTail, last: &mut Option<Last>) {
@@ -321,6 +339,14 @@ mod tests {
     #[test]
     fn slug_replaces_non_alphanumerics() {
         assert_eq!(project_slug("/Users/me/Dev/my_app.v2"), "-Users-me-Dev-my-app-v2");
+    }
+
+    #[test]
+    fn the_last_remote_control_message_is_told_from_typed_ones() {
+        let tail = read_transcript_tail(&fixture("claude-remote-prompt.jsonl")).unwrap();
+        assert_eq!(tail.remote_prompt_at, Some("2026-12-28T10:05:00Z".parse().unwrap()));
+        let typed = read_transcript_tail(&fixture("claude-turn-complete.jsonl")).unwrap();
+        assert_eq!(typed.remote_prompt_at, None);
     }
 
     #[test]

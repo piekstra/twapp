@@ -328,6 +328,84 @@ pub fn get_max_load() -> u64 {
     number_setting("restart", "max_load", 2 * cpus, 10_000)
 }
 
+/// When a Slack route's asks are posted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackWhen {
+    /// As soon as they are raised.
+    #[default]
+    Always,
+    /// Once the user is away from the Mac; until then only the window shows them.
+    Away,
+}
+
+const AWAY_AFTER_MINUTES: u64 = 5;
+
+/// When a route reminds the user, in the item's own thread, of a decision or
+/// approval request still open: `remind:` under `slack_asks` or a route
+/// (`remind: false` turns it off). On by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SlackRemind {
+    /// Minutes after the post before the first reminder (`after`, in hours).
+    pub after_minutes: u64,
+    /// Minutes between reminders (`every`, in hours).
+    pub every_minutes: u64,
+    /// How many reminders at most (`times`).
+    pub times: u32,
+    /// Local times between which none is posted (`quiet: 22:00-08:00`, or
+    /// `quiet: false`).
+    pub quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)>,
+}
+
+impl Default for SlackRemind {
+    fn default() -> Self {
+        Self {
+            after_minutes: 3 * 60,
+            every_minutes: 24 * 60,
+            times: 3,
+            quiet: Some((chrono::NaiveTime::from_hms_opt(22, 0, 0).expect("22:00 is a time"), chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is a time"))),
+        }
+    }
+}
+
+impl SlackRemind {
+    /// Whether `at`, a local time, falls in the quiet hours.
+    pub fn quiet_at(&self, at: chrono::NaiveTime) -> bool {
+        match self.quiet {
+            None => false,
+            Some((from, to)) if from <= to => from <= at && at < to,
+            Some((from, to)) => at >= from || at < to,
+        }
+    }
+}
+
+/// `remind:` of a route, each setting taken from the route, else the
+/// section, else the default; a value that does not parse keeps the default.
+fn parse_remind(route: Option<&serde_yaml::Value>, section: Option<&serde_yaml::Value>) -> Option<SlackRemind> {
+    let off = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_bool()) == Some(false);
+    if off(route) || (route.is_none() && off(section)) {
+        return None;
+    }
+    let get = |key: &str| route.and_then(|r| r.get(key)).or_else(|| section.and_then(|s| s.get(key)));
+    let hours = |key: &str| get(key).and_then(|v| v.as_f64()).filter(|h| (1.0 / 60.0..=24.0 * 30.0).contains(h)).map(|h| (h * 60.0).round() as u64);
+    let default = SlackRemind::default();
+    let quiet = match get("quiet") {
+        None => default.quiet,
+        Some(v) if v.as_bool() == Some(false) => None,
+        Some(v) => v
+            .as_str()
+            .and_then(|q| q.split_once('-'))
+            .and_then(|(a, b)| Some((chrono::NaiveTime::parse_from_str(a.trim(), "%H:%M").ok()?, chrono::NaiveTime::parse_from_str(b.trim(), "%H:%M").ok()?)))
+            .or(default.quiet),
+    };
+    Some(SlackRemind {
+        after_minutes: hours("after").unwrap_or(default.after_minutes),
+        every_minutes: hours("every").unwrap_or(default.every_minutes),
+        times: get("times").and_then(|v| v.as_u64()).filter(|t| (1..=20).contains(t)).map(|t| t as u32).unwrap_or(default.times),
+        quiet,
+    })
+}
+
 /// One route of `slack_asks.routes` in `config.yaml`: the Slack workspace
 /// and channel the decisions and actions of the sessions it matches go to,
 /// and the one person whose replies there answer them.
@@ -351,15 +429,50 @@ pub struct SlackRoute {
     /// Whether Claude Code's permission dialogs in its sessions can be
     /// answered there too; off unless the route or the section turns it on.
     pub permission_dialogs: bool,
+    /// When its asks are posted.
+    pub when: SlackWhen,
+    /// Minutes without keyboard or mouse after which the user is away.
+    pub away_after: u64,
     /// Patterns for the session's effort, repositories (`owner/repo`, or
     /// `repo` for the name alone), directory and name; `*` matches anything.
     pub efforts: Vec<String>,
     pub repos: Vec<String>,
     pub directories: Vec<String>,
     pub names: Vec<String>,
+    /// People in the workspace a decision may ask (`--ask`), besides the
+    /// owner, in the order `people:` lists them.
+    pub people: Vec<SlackPerson>,
+    /// Names under `people:` whose value is not a Slack user id, left out of
+    /// `people`, so `--ask` can say why it refuses them.
+    pub invalid_people: Vec<String>,
+    /// When it reminds the user of an item still open; none when off.
+    pub remind: Option<SlackRemind>,
+}
+
+/// One of a route's `people:`: a name sessions ask by, and the Slack user id
+/// whose replies and clicks answer what asks them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SlackPerson {
+    pub name: String,
+    pub id: String,
+    /// Their GitHub login, which maps the people GitHub names (CODEOWNERS,
+    /// an environment's reviewers) to whom a decision may ask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 impl SlackRoute {
+    /// One of its people, by name in any case or by the user id listed.
+    pub fn person(&self, given: &str) -> Option<&SlackPerson> {
+        let given = given.trim();
+        self.people.iter().find(|p| p.name.eq_ignore_ascii_case(given)).or_else(|| self.people.iter().find(|p| p.id == given))
+    }
+
+    /// One of its people, by GitHub login in any case.
+    pub fn by_github(&self, login: &str) -> Option<&SlackPerson> {
+        self.people.iter().find(|p| p.github.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(login.trim())))
+    }
+
     /// "Workspace #channel".
     pub fn label(&self) -> String {
         format!("{} #{}", self.workspace, self.channel_name.as_deref().unwrap_or(&self.channel))
@@ -369,6 +482,20 @@ impl SlackRoute {
     pub fn settings(&self) -> String {
         format!("{} {} {}", self.profile, self.channel, self.owner)
     }
+}
+
+/// A Slack user id: `U` or `W`, then capitals and digits.
+fn is_slack_user(text: &str) -> bool {
+    text.len() >= 3 && (text.starts_with('U') || text.starts_with('W')) && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A GitHub login: letters, digits and single hyphens inside, at most 39.
+pub fn is_github_login(text: &str) -> bool {
+    (1..=39).contains(&text.len())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !text.starts_with('-')
+        && !text.ends_with('-')
+        && !text.contains("--")
 }
 
 /// The routes of `slack_asks:` in `config.yaml`, in order. None when the
@@ -383,7 +510,7 @@ pub fn get_slack_routes() -> Vec<SlackRoute> {
 /// Routes missing a name, profile, channel or owner, turned off with
 /// `enabled: false`, or named twice are left out; so is every default after
 /// the first.
-fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
+pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
     let Some(section) = yaml.get("slack_asks") else {
         return Vec::new();
     };
@@ -423,6 +550,23 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             continue;
         }
         let default = entry.get("default").and_then(|v| v.as_bool()) == Some(true) && !routes.iter().any(|r| r.default);
+        // Each `people:` name with its Slack id and GitHub login: the value
+        // is the id, or a mapping of `slack:` and `github:`.
+        let text = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_str()).map(|t| t.trim().to_string());
+        let listed: Vec<(String, Option<String>, Option<String>)> = entry
+            .get("people")
+            .and_then(|v| v.as_mapping())
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let name = name.as_str()?.trim().to_string();
+                Some(match value.as_mapping() {
+                    Some(m) => (name, text(m.get("slack")), text(m.get("github")).filter(|g| is_github_login(g))),
+                    None => (name, text(Some(value)), None),
+                })
+            })
+            .filter(|(name, _, _)| !name.is_empty())
+            .collect();
         routes.push(SlackRoute {
             workspace: field("workspace").unwrap_or_else(|| name.clone()),
             name,
@@ -432,10 +576,29 @@ fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             owner,
             default,
             permission_dialogs: entry.get("permission_dialogs").or(section.get("permission_dialogs")).and_then(|v| v.as_bool()) == Some(true),
+            // Anything but `away` posts at once: an ask nobody sees is worse
+            // than one seen twice.
+            when: match entry.get("when").or(section.get("when")).and_then(|v| v.as_str()).map(str::trim) {
+                Some("away") => SlackWhen::Away,
+                _ => SlackWhen::Always,
+            },
+            away_after: entry
+                .get("away_after")
+                .or(section.get("away_after"))
+                .and_then(|v| v.as_u64())
+                .filter(|m| (1..=24 * 60).contains(m))
+                .unwrap_or(AWAY_AFTER_MINUTES),
             efforts: patterns("efforts"),
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
             names: patterns("names"),
+            people: listed
+                .iter()
+                .filter(|(_, id, _)| id.as_deref().is_some_and(is_slack_user))
+                .map(|(name, id, github)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default(), github: github.clone() })
+                .collect(),
+            invalid_people: listed.iter().filter(|(_, id, _)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _, _)| name.clone()).collect(),
+            remind: parse_remind(entry.get("remind"), section.get("remind")),
         });
     }
     routes
@@ -902,6 +1065,76 @@ mod slack_routes_tests {
         assert!(of("  permission_dialogs: true\n", ""));
         assert!(!of("  permission_dialogs: true\n", "      permission_dialogs: false\n"));
         assert!(of("", "      permission_dialogs: true\n"));
+    }
+
+    #[test]
+    fn asks_are_posted_at_once_unless_the_section_or_the_route_says_away() {
+        use super::SlackWhen::{Always, Away};
+        let of = |section: &str, route: &str| {
+            let route = parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0);
+            (route.when, route.away_after)
+        };
+        assert_eq!(of("", ""), (Always, 5));
+        assert_eq!(of("  when: away\n", ""), (Away, 5));
+        assert_eq!(of("  when: away\n  away_after: 10\n", ""), (Away, 10));
+        assert_eq!(of("  when: away\n", "      when: always\n"), (Always, 5));
+        assert_eq!(of("", "      when: away\n      away_after: 2\n"), (Away, 2));
+        for wrong in ["  when: sometimes\n", "  when: true\n"] {
+            assert_eq!(of(wrong, "").0, Always, "{}", wrong);
+        }
+        assert_eq!(of("  away_after: 0\n", "").1, 5);
+        assert_eq!(of("  away_after: soon\n", "").1, 5);
+    }
+
+    #[test]
+    fn a_route_reminds_after_three_hours_daily_three_times_outside_the_night_unless_told_otherwise() {
+        let of = |section: &str, route: &str| parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0).remind;
+        let t = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        let default = of("", "").unwrap();
+        assert_eq!((default.after_minutes, default.every_minutes, default.times, default.quiet), (180, 1440, 3, Some((t(22, 0), t(8, 0)))));
+        assert!(default.quiet_at(t(23, 30)) && default.quiet_at(t(7, 59)) && !default.quiet_at(t(8, 0)) && !default.quiet_at(t(21, 59)));
+        assert_eq!(of("  remind: false\n", ""), None);
+        assert_eq!(of("", "      remind: false\n"), None);
+        assert!(of("  remind: false\n", "      remind:\n        after: 1\n").is_some(), "a route's own settings turn it on");
+        let set = of("  remind:\n    after: 0.5\n    times: 5\n", "      remind:\n        every: 6\n        quiet: 13:00-14:00\n").unwrap();
+        assert_eq!((set.after_minutes, set.every_minutes, set.times, set.quiet), (30, 360, 5, Some((t(13, 0), t(14, 0)))));
+        assert!(set.quiet_at(t(13, 30)) && !set.quiet_at(t(14, 0)));
+        assert_eq!(of("", "      remind:\n        quiet: false\n").unwrap().quiet, None);
+        let wrong = of("", "      remind:\n        after: soon\n        times: 0\n        quiet: late\n").unwrap();
+        assert_eq!(wrong, default, "what does not parse keeps the default");
+    }
+
+    #[test]
+    fn a_route_lists_the_people_an_item_may_ask_by_name() {
+        let route = parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      people:\n        Dana: U0DANA0001\n        Sam Lee: ' W0SAM00001 '\n        nobody: someone\n        empty: ''\n").remove(0);
+        assert_eq!(
+            route.people,
+            vec![super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: None }, super::SlackPerson { name: "Sam Lee".into(), id: "W0SAM00001".into(), github: None }],
+            "an entry whose value is not a Slack user id is left out"
+        );
+        assert_eq!(route.person("dana").map(|p| p.id.as_str()), Some("U0DANA0001"), "a name in any case");
+        assert_eq!(route.person("W0SAM00001").map(|p| p.name.as_str()), Some("Sam Lee"), "or the id listed");
+        assert_eq!(route.person("U0OTHER001"), None, "an id not listed is nobody");
+        assert_eq!(route.person("nobody"), None);
+        assert_eq!(route.invalid_people, vec!["nobody", "empty"], "kept by name, so --ask can say why");
+        assert!(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n")[0].people.is_empty());
+    }
+
+    #[test]
+    fn a_person_may_name_their_github_login() {
+        let route = parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      people:\n        Dana: { slack: U0DANA0001, github: ' Dana-GH ' }\n        Sam: U0SAM00001\n        Lee: { github: lee }\n        Kim: { slack: U0KIM00001, github: 'not a login' }\n").remove(0);
+        assert_eq!(
+            route.people,
+            vec![
+                super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: Some("Dana-GH".into()) },
+                super::SlackPerson { name: "Sam".into(), id: "U0SAM00001".into(), github: None },
+                super::SlackPerson { name: "Kim".into(), id: "U0KIM00001".into(), github: None },
+            ],
+            "the short form stays valid, and a login GitHub could not hold is dropped"
+        );
+        assert_eq!(route.invalid_people, vec!["Lee"], "without a Slack id nobody can be asked");
+        assert_eq!(route.by_github("dana-gh").map(|p| p.name.as_str()), Some("Dana"), "GitHub logins ignore case");
+        assert_eq!(route.by_github("sam"), None);
     }
 
     #[test]

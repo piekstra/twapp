@@ -31,7 +31,12 @@ fn decision(options: &[&str]) -> Ask {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
+        stands_at: None,
+        asked: Vec::new(),
+        answered_by: None,
+        on_github: None,
     }
 }
 
@@ -109,6 +114,35 @@ fn shown(card: &Card) -> String {
 
 fn from(session: &str) -> Origin<'_> {
     Origin { session, effort: Some("Clock & more") }
+}
+
+#[test]
+fn a_card_links_the_addresses_it_carries() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.title = "Deploy api 10.1.869 (https://github.com/acme/ingester/pull/967)".into();
+    ask.context = Some("Diff: https://github.com/acme/api/compare/10.1.860...10.1.869.".into());
+    ask.command = Some("mdep release api --evidence https://github.com/acme/ingester/pull/967 --ticket https://acme.atlassian.net/browse/WEB-9441".into());
+    ask.reference = Some("https://github.com/acme/api/pull/12".into());
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains("Diff: <https://github.com/acme/api/compare/10.1.860...10.1.869|acme/api 10.1.860…10.1.869>."), "{}", text);
+    assert!(text.contains("*Ref*\n<https://github.com/acme/api/pull/12|acme/api#12>"), "{}", text);
+    assert!(
+        text.contains(":link: <https://github.com/acme/ingester/pull/967|acme/ingester#967>  ·  <https://acme.atlassian.net/browse/WEB-9441|WEB-9441 (acme)>\n"),
+        "the title's and the command's, each once: {}",
+        text
+    );
+    assert_eq!(text.matches("ingester/pull/967|").count(), 1);
+}
+
+#[test]
+fn an_address_the_context_cut_off_is_still_linked_under_the_item() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.command = Some("deploy --evidence https://github.com/acme/api/pull/7".into());
+    ask.context = Some(format!("{} https://github.com/acme/api/pull/7", "word ".repeat(500)));
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|acme/api#7>"), "{}", text);
 }
 
 #[test]
@@ -513,7 +547,10 @@ impl Slack for &FakeSlack {
     fn post_reply(&self, to: &Target, ts: &str, card: &Card) -> Result<Posted, CallError> {
         self.call(format!("thread {} {}", to.channel, ts))?;
         self.threads.borrow_mut().push((ts.to_string(), card.clone()));
-        Ok(Posted { ts: "1790000001.000001".into(), permalink: Some("https://example.slack.com/whole".into()) })
+        // After the replies the tests write before it.
+        let reply = format!("1790000250.{:06}", self.threads.borrow().len());
+        self.cards.borrow_mut().insert(reply.clone(), card.clone());
+        Ok(Posted { ts: reply, permalink: Some("https://example.slack.com/whole".into()) })
     }
     fn update(&self, to: &Target, ts: &str, card: &Card) -> Result<(), CallError> {
         self.call(format!("update {} {}", to.channel, ts))?;
@@ -574,6 +611,7 @@ struct FakeHost {
     ended: Cell<bool>,
     sent: RefCell<Vec<(String, String)>>,
     shown: RefCell<HashMap<String, RouteShown>>,
+    signals: RefCell<Signals>,
 }
 
 impl Host for FakeHost {
@@ -602,6 +640,9 @@ impl Host for FakeHost {
     fn show_routes(&self, routes: HashMap<String, RouteShown>) {
         *self.shown.borrow_mut() = routes;
     }
+    fn signals(&self) -> Signals {
+        self.signals.borrow().clone()
+    }
 }
 
 struct World {
@@ -623,6 +664,7 @@ impl World {
             ended: Cell::new(false),
             sent: RefCell::default(),
             shown: RefCell::default(),
+            signals: RefCell::default(),
         };
         Self { dir, session, host }
     }
@@ -679,10 +721,15 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         owner: owner.into(),
         default: false,
         permission_dialogs: false,
+        when: SlackWhen::Always,
+        away_after: 5,
         efforts: vec!["Clock*".into()],
         repos: vec![],
         directories: vec![],
         names: vec![],
+        people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: None }],
+        invalid_people: vec![],
+        remind: None,
     }
 }
 
@@ -1514,11 +1561,29 @@ fn a_reply_link_is_made_from_its_threads() {
         picture_failures: 0,
             taken: false,
             whole: None,
+            whole_context: None,
+            thread: None,
             late: Vec::new(),
             gone: false,
+        asked: Vec::new(),
+        reminders: 0,
+        reminded_at: None,
+        reminded: Vec::new(),
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
+        Some("https://example.slack.com/archives/C0TEST0001/p1790000005000200?thread_ts=1790000000.000100&cid=C0TEST0001")
+    );
+    // A card posted in another's thread: its own link carries a query, and
+    // its replies are in the root's thread.
+    let threaded = Post {
+        ts: "1790000003.000300".into(),
+        thread: Some("1790000000.000100".into()),
+        permalink: Some("https://example.slack.com/archives/C0TEST0001/p1790000003000300?thread_ts=1790000000.000100&cid=C0TEST0001".into()),
+        ..post.clone()
+    };
+    assert_eq!(
+        reply_link(&threaded, "1790000005.000200").as_deref(),
         Some("https://example.slack.com/archives/C0TEST0001/p1790000005000200?thread_ts=1790000000.000100&cid=C0TEST0001")
     );
     post.permalink = None;
@@ -1728,7 +1793,12 @@ fn slck_round_trip() {
         expires_at: None,
         dialog: false,
         result: None,
+        stages: Vec::new(),
         later_replies: Vec::new(),
+        stands_at: None,
+        asked: Vec::new(),
+        answered_by: None,
+        on_github: None,
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
@@ -1756,7 +1826,7 @@ fn slck_round_trip() {
 impl World {
     /// An approval request held by this process.
     fn approval(&self, command: &str) -> Ask {
-        asks::add_approval(Path::new(&self.session), |id| Ask {
+        asks::add_approval(Path::new(&self.session), |id| Ok(Ask {
             id,
             kind: AskKind::Approval,
             title: "Push the tag".into(),
@@ -1767,7 +1837,7 @@ impl World {
             created_at: chrono::Utc::now().to_rfc3339(),
             expires_at: Some((chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()),
             ..decision(&[])
-        })
+        }))
         .unwrap()
     }
     fn change(&self, id: &str, change: impl FnOnce(&mut Ask)) {
@@ -1824,9 +1894,26 @@ fn only_the_owners_click_on_the_card_of_this_command_approves_it() {
     assert!(actions(&slack.cards.borrow()[&post.ts]).is_empty());
     assert!(engine.urgent);
 
+    // What its programs report shows on the same card as it changes.
+    let stage = |state: &str, text: &str, url: Option<&str>| asks::Stage { state: state.into(), text: text.into(), url: url.map(str::to_string) };
+    world.change(&ask.id, |a| {
+        a.stages = vec![
+            stage("working", "Release api <2.4.1>", Some("https://ci.example.com/runs/7")),
+            stage("done", "Upload", Some("https://files.example.com/a?token=abcdef123456")),
+            stage("blocked", "prd gate", Some("http://ci.example.com/gate")),
+        ]
+    });
+    engine.tick(&world.host, chrono::Utc::now());
+    let shown = slack.text(&post.ts);
+    // A stage that looks like it holds a secret is left out, and only an https link is linked.
+    assert!(shown.contains(":large_blue_circle: <https://ci.example.com/runs/7|Release api &lt;2.4.1&gt;>\n:double_vertical_bar: prd gate\n"), "{}", shown);
+    assert!(!shown.contains("token="), "{}", shown);
+    assert_eq!(world.state().posts.len(), 1, "edited, not posted again");
+
     world.change(&ask.id, |a| a.result = Some("It ran and succeeded".into()));
     engine.tick(&world.host, chrono::Utc::now());
-    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("*Approved.* It ran and succeeded.\n:large_blue_circle:"), "{}", slack.text(&post.ts));
+    assert!(slack.text(&post.ts).contains("prd gate\nApproved by <@U0OWNER001> in Slack"), "{}", slack.text(&post.ts));
     assert!(!engine.urgent && world.state().posts[0].finished());
 }
 
@@ -1894,6 +1981,66 @@ fn a_route_a_call_hung_starts_again_once_its_profile_works_elsewhere() {
     let mut other = world.state();
     engine.routes[1].profile = "other".into();
     assert!(!engine.restart_hung(&mut other, &works("home"), later + chrono::Duration::minutes(9)), "another profile proves nothing");
+}
+
+#[test]
+fn a_long_context_shows_its_first_paragraph_and_the_whole_in_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let context = format!(
+        "This is the second and last PR for the release work. It adds the service to the list.\n\nWhat you get: {}\n\nUndoing this takes a revert PR, see https://github.com/acme/api/pull/9.",
+        "approving it from the CLI. ".repeat(20)
+    );
+    let fields = asks::Fields { context: Some(context.clone()), ..Default::default() };
+    let ask = asks::add(Path::new(&world.session), AskKind::Decision, "Merge it?", fields).unwrap().0;
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    let shown = slack.text(&ts);
+    assert!(shown.contains("It adds the service to the list.\n_<https://example.slack.com/whole|More in this thread>_"), "{}", shown);
+    assert!(!shown.contains("What you get"), "{}", shown);
+    let (under, whole) = slack.threads.borrow()[0].clone();
+    let thread = whole.blocks.iter().filter_map(|b| b["text"]["text"].as_str()).collect::<Vec<_>>().join("\n");
+    assert_eq!(under, ts);
+    assert!(thread.contains("What you get") && thread.contains("<https://github.com/acme/api/pull/9|acme/api#9>"), "{}", thread);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(slack.threads.borrow().len(), 1, "posted once");
+
+    // A short context stays whole on the card.
+    let short = asks::Fields { context: Some("One line.\n\nAnd another.".into()), ..Default::default() };
+    asks::add(Path::new(&world.session), AskKind::Decision, "Ship it?", short).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts2 = world.state().posts[1].ts.clone();
+    assert!(slack.text(&ts2).contains("One line.\n\nAnd another."), "{}", slack.text(&ts2));
+    assert_eq!(slack.threads.borrow().len(), 1);
+    let _ = ask;
+}
+
+#[test]
+fn the_whole_of_a_long_context_keeps_every_word_and_nothing_slack_must_not_show() {
+    let paragraph = (0..400).map(|i| format!("w{}", i)).collect::<Vec<_>>().join(" ");
+    let context = format!("First.\n\n\n\n{}\n\nLast.", paragraph);
+    let ask = Ask { context: Some(context.clone()), ..decision(&[]) };
+    let reply = context_reply(&ask).unwrap();
+    let text = reply.blocks.iter().map(|b| b["text"]["text"].as_str().unwrap().to_string()).collect::<Vec<_>>().join("\n\n");
+    assert!(reply.blocks.iter().all(|b| { let t = b["text"]["text"].as_str().unwrap(); !t.trim().is_empty() && t.chars().count() <= SECTION_CHARS }));
+    let words = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(words(&text), words(&context), "every word, in order");
+
+    // An approval Slack must not show the words of gets no thread reply.
+    let secret = Ask { kind: AskKind::Approval, command: Some("make release".into()), context: Some(format!("{}\n\ntoken=abcdef1234567890", paragraph)), ..decision(&[]) };
+    assert!(context_reply(&for_slack(&secret).0).is_none());
+}
+
+#[test]
+fn sections_cut_long_lines_at_a_space_and_keep_paragraphs_together_while_they_fit() {
+    assert_eq!(sections("one\n\n\n\ntwo", 20), vec!["one\n\ntwo"]);
+    assert_eq!(sections("aaaa bbbb cccc", 10), vec!["aaaa bbbb", "cccc"]);
+    assert_eq!(sections("see https://example.com/a/very/long/path ok", 20), vec!["see", "https://example.com/", "a/very/long/path ok"]);
+    assert_eq!(sections("line one\nline two", 12), vec!["line one", "line two"]);
+    assert_eq!(sections("ab\ncd", 5), vec!["ab\ncd"], "a line and its break fit exactly");
+    assert!(sections("", 10).is_empty());
 }
 
 #[test]
@@ -2308,7 +2455,7 @@ fn a_reply_after_a_button_answer_reaches_the_session_as_a_note() {
     );
     assert_eq!(told(&slack), vec!["Picked up this reply for clock work. The decision stays as answered."]);
     let after = world.ask(&ask.id);
-    assert_eq!(after.later_replies, vec![LaterReply { ts: "1790000120.000001".into(), text: "yes, once A & B are in".into(), link: link_of("1790000120.000001") }]);
+    assert_eq!(after.later_replies, vec![LaterReply { ts: "1790000120.000001".into(), text: "yes, once A & B are in".into(), link: link_of("1790000120.000001"), user: None }]);
     assert_eq!(Ask { later_replies: Vec::new(), ..after }, before, "the item stays as answered");
     assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
 
@@ -2476,7 +2623,7 @@ fn every_line_twapp_writes_about_later_replies_is_known_as_its_own() {
     let world = World::new();
     let slack = FakeSlack::default();
     let (_, _, post) = world.answered_by_button(&slack);
-    let late = |text: &str| Late { reply: LaterReply { ts: "1.1".into(), text: text.into(), link: String::new() }, kept: false, told: false, told_kept: false, sent: false };
+    let late = |text: &str| Late { reply: LaterReply { ts: "1.1".into(), text: text.into(), link: String::new(), user: None }, kept: false, told: false, told_kept: false, sent: false };
     let (words, file) = (late("words"), late(""));
     for replies in [vec![&words], vec![&file], vec![&words, &file]] {
         for kind in [AskKind::Decision, AskKind::Approval] {
@@ -2574,7 +2721,8 @@ fn answered_threads_are_read_slower_for_two_days_and_after_the_open_ones() {
         world.add(AskKind::Decision, &format!("Open {}?", n), &[]);
     }
     engine.tick(&world.host, chrono::Utc::now());
-    let open: Vec<String> = world.state().posts.iter().filter(|p| !p.closed).map(|p| p.ts.clone()).collect();
+    // Asked soon after the answered ones, they are in their thread.
+    let open: Vec<String> = world.state().posts.iter().filter(|p| !p.closed).map(|p| p.root().to_string()).collect();
     slack.calls.borrow_mut().clear();
     world.read_all(&mut engine);
     let read: Vec<String> = slack.calls.borrow().iter().filter_map(|c| c.strip_prefix("replies C0TEST0001 ").map(str::to_string)).collect();
@@ -2593,4 +2741,775 @@ fn an_answered_card_deleted_in_slack_does_not_fail_its_route() {
     slack.calls.borrow_mut().clear();
     world.read_all(&mut engine);
     assert!(slack.calls.borrow().is_empty(), "not read again");
+}
+
+/// A route that posts only while the user is away, and what its session shows.
+fn away_route() -> SlackRoute {
+    SlackRoute { when: SlackWhen::Away, ..route("studio", "C0TEST0001", OWNER) }
+}
+
+fn at_the_mac(idle: u64) -> Signals {
+    Signals { idle: Some(Duration::from_secs(idle)), ..Default::default() }
+}
+
+fn posts(slack: &FakeSlack) -> usize {
+    slack.calls.borrow().iter().filter(|c| c.starts_with("post")).count()
+}
+
+#[test]
+fn an_ask_raised_at_the_mac_goes_to_slack_only_once_the_user_leaves() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    let start = chrono::Utc::now();
+    engine.tick(&world.host, earlier());
+    let shown = || world.host.shown.borrow()[&world.session].clone();
+
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, start);
+    assert_eq!(posts(&slack), 0);
+    assert_eq!((shown().held, shown().posted.len()), (vec![ask.id.clone()], 0), "the window says it was asked only there");
+
+    // The keyboard rests, but not for long enough.
+    *world.host.signals.borrow_mut() = at_the_mac(290);
+    engine.tick(&world.host, start + chrono::Duration::seconds(290));
+    assert_eq!(posts(&slack), 0);
+
+    *world.host.signals.borrow_mut() = at_the_mac(301);
+    engine.tick(&world.host, start + chrono::Duration::seconds(301));
+    assert_eq!(posts(&slack), 1);
+    assert_eq!((shown().held.len(), shown().posted.contains_key(&ask.id)), (0, true));
+
+    // Back at the Mac: the window shows it as it did, and an answer given
+    // there closes its card.
+    *world.host.signals.borrow_mut() = at_the_mac(1);
+    let second = world.add(AskKind::Decision, "Which color?", &[]);
+    engine.tick(&world.host, start + chrono::Duration::seconds(400));
+    assert_eq!(posts(&slack), 1, "a new ask stays in the window again");
+    assert_eq!((shown().held, shown().posted.contains_key(&ask.id)), (vec![second.id], true));
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Large"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, start + chrono::Duration::seconds(420));
+    let state = world.state();
+    assert!(state.posts[0].closed);
+    assert!(slack.text(&state.posts[0].ts).contains(":white_check_mark: *2.* Large"));
+    assert!(shown().posted.is_empty());
+    let log = world.log();
+    assert_eq!(log.matches("so asks stay in the window").count(), 2, "{}", log);
+    assert!(log.contains("you are away (the keyboard and mouse are idle)"), "{}", log);
+}
+
+#[test]
+fn an_ask_answered_at_the_mac_never_reaches_slack() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 0);
+}
+
+#[test]
+fn away_by_any_sign_or_none_at_all_posts_at_once() {
+    let now = chrono::Utc::now();
+    for signals in [
+        Signals { locked: true, ..at_the_mac(1) },
+        Signals { display_asleep: true, ..at_the_mac(1) },
+        Signals { remote_prompt: Some(now - chrono::Duration::seconds(10)), ..at_the_mac(40) },
+        Signals::default(),
+    ] {
+        let world = World::new();
+        let slack = FakeSlack::default();
+        let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+        engine.tick(&world.host, earlier());
+        world.add(AskKind::Decision, "Which font?", &[]);
+        *world.host.signals.borrow_mut() = signals.clone();
+        engine.tick(&world.host, now);
+        assert_eq!(posts(&slack), 1, "{:?}", signals);
+    }
+}
+
+#[test]
+fn a_route_that_always_posts_does_not_ask_where_the_user_is() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    *world.host.signals.borrow_mut() = at_the_mac(1);
+    engine.tick(&world.host, earlier());
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 1);
+    assert!(!world.log().contains("at the Mac"));
+}
+
+#[test]
+fn an_ask_held_for_over_a_week_is_still_posted_when_the_user_leaves() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let later = chrono::Utc::now() + chrono::Duration::days(8);
+    engine.tick(&world.host, later);
+    assert_eq!(posts(&slack), 0);
+    *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
+    engine.tick(&world.host, later);
+    assert_eq!(world.state().posts.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), vec![ask.id]);
+}
+
+// --- Decisions asked of a teammate ---------------------------------------------
+
+const DANA: &str = "U0DANA0001";
+
+impl World {
+    /// A decision asked of Dana, as `twapp decision add --ask Dana` records it.
+    fn add_asked(&self, title: &str, options: &[&str]) -> Ask {
+        let fields = asks::Fields {
+            options: options.iter().map(|o| o.to_string()).collect(),
+            asked: vec![asks::Asked { id: DANA.into(), name: "Dana".into() }],
+            ..Default::default()
+        };
+        asks::add(Path::new(&self.session), AskKind::Decision, title, fields).unwrap().0
+    }
+}
+
+#[test]
+fn an_asked_decision_posts_at_once_and_mentions_the_people_asked() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    engine.tick(&world.host, earlier());
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    let mine = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    let asked = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 1, "the user's own decision waits for them to leave; the teammate's does not");
+    assert_eq!(world.host.shown.borrow()[&world.session].held, vec![mine.id]);
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.ask.as_str(), post.asked.clone()), (asked.id.as_str(), vec![DANA.to_string()]));
+    let card = slack.cards.borrow()[&post.ts].clone();
+    let text = shown(&card);
+    assert!(text.ends_with(&format!("<@{}> you are asked this. Reply in this thread to answer, with a number to pick that option; your reply answers it, for this question only.", DANA)), "{}", text);
+    assert!(!text.contains(OWNER) && !card.text.contains(OWNER), "the owner is not mentioned: {}", card.text);
+    assert!(card.text.contains(&format!("<@{}>", DANA)));
+
+    // With buttons, the click is theirs too.
+    let mut ask = world.ask(&asked.id);
+    ask.asked = vec![asks::Asked { id: DANA.into(), name: "Dana".into() }, asks::Asked { id: "U0SAM00001".into(), name: "Sam".into() }];
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.ends_with("<@U0DANA0001> <@U0SAM00001> you are asked this. Pick an option, or reply in this thread (a number picks that option); your click or reply answers it, for this question only."), "{}", text);
+}
+
+#[test]
+fn an_asked_persons_reply_answers_and_reaches_the_session_as_theirs() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![said("1790000100.000001", "U0OTHER001", "1"), said("1790000200.000001", DANA, "2")];
+    world.host.waits.set(true);
+    world.read_all(&mut engine);
+    engine.tick(&world.host, chrono::Utc::now());
+
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("Revert"), "the person asked answers; anyone else is passed over");
+    let link = "https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001";
+    assert_eq!(answered.source, Some(format!("slack:{} {}", DANA, link)));
+    assert!(slack.text(&ts).contains(&format!("Answered by <@{}> in Slack", DANA)), "{}", slack.text(&ts));
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "Decision on: Keep your hand edit?\nDana's answer (Slack user {}), whom you asked: Revert\n\nThis answers only this question, from Dana. It is not the user's answer, and not their go-ahead for anything else. (From slack:{} {}; recorded with `twapp decision`.)",
+            DANA, DANA, link
+        )]
+    );
+    assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
+}
+
+#[test]
+fn an_asked_persons_click_answers_and_the_owner_can_still_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    let second = world.add_asked("Ship with your flag on?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let posts = world.state().posts;
+    *slack.clicks.borrow_mut() = Some(vec![
+        world.press(&posts[0], "1790000100.000001", "U0OTHER001", "twapp_pick_1", &option_key("Keep")),
+        world.press(&posts[0], "1790000200.000001", DANA, "twapp_pick_2", &option_key("Revert")),
+        world.press(&posts[1], "1790000300.000001", OWNER, "twapp_pick_1", &option_key("Yes")),
+    ]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let (first, second) = (world.ask(&first.id), world.ask(&second.id));
+    assert_eq!((first.answer.as_deref(), second.answer.as_deref()), (Some("Revert"), Some("Yes")));
+    assert!(first.source.as_deref().unwrap().starts_with(&format!("slack:{} ", DANA)));
+    assert!(second.source.as_deref().unwrap().starts_with(&format!("slack:{} ", OWNER)));
+    assert!(first.message().contains("Dana's answer"));
+    assert!(second.message().contains("\nMy answer: Yes\n"), "the owner's answer is the user's own: {}", second.message());
+    assert!(world.log().contains("ignored a click on twapp_pick_1 by U0OTHER001"), "{}", world.log());
+}
+
+#[test]
+fn a_later_reply_from_the_person_asked_reaches_the_session_as_their_note() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", DANA, "twapp_pick_1", &option_key("Keep"))]);
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    world.host.sent.borrow_mut().clear();
+
+    *slack.replies.borrow_mut() = vec![said("1790000110.000001", "U0OTHER001", "revert it"), said("1790000120.000001", DANA, "keep it until Friday")];
+    world.read_all(&mut engine);
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "A later reply in Slack on the decision: Keep your hand edit?\nRecorded answer: Keep\n\nReply from Dana (Slack user {}), whom you asked: keep it until Friday\n(From slack:{} {})\n\nThis is a note on that item, which stays as answered: nothing is reopened, changed or approved. A reply from someone you asked is theirs, not the user's, and covers only this question.",
+            DANA,
+            DANA,
+            link_of("1790000120.000001")
+        )]
+    );
+    let kept = world.ask(&ask.id).later_replies;
+    assert_eq!((kept.len(), kept[0].user.as_deref()), (1, Some(DANA)));
+    assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
+}
+
+#[test]
+fn a_person_the_route_does_not_list_is_neither_mentioned_nor_heard() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    // The asks file is the session's to write: it names Sam, whom the route
+    // does not list, beside Dana.
+    let fields = asks::Fields {
+        options: vec!["Keep".into(), "Revert".into()],
+        asked: vec![asks::Asked { id: "U0SAM00001".into(), name: "Sam".into() }, asks::Asked { id: DANA.into(), name: "Dana".into() }],
+        ..Default::default()
+    };
+    let ask = asks::add(Path::new(&world.session), AskKind::Decision, "Keep your hand edit?", fields).unwrap().0;
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert_eq!(post.asked, vec![DANA.to_string()]);
+    let text = slack.text(&post.ts);
+    assert!(text.contains(&format!("<@{}> you are asked this.", DANA)) && !text.contains("U0SAM00001"), "{}", text);
+    assert!(world.log().contains("names U0SAM00001, not among route studio's people; not asked"), "{}", world.log());
+
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", "U0SAM00001", "twapp_pick_1", &option_key("Keep"))]);
+    *slack.replies.borrow_mut() = vec![said("1790000110.000001", "U0SAM00001", "1")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "neither Sam's click nor reply answers it");
+
+    // Dana leaves the route's people: from then on hers does not count either.
+    let mut engine = Engine::new(vec![SlackRoute { people: vec![], ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    *slack.replies.borrow_mut() = vec![said("1790000120.000001", DANA, "2")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open());
+    assert!(world.state().posts[0].asked.is_empty());
+}
+
+#[test]
+fn a_teammate_named_on_an_approval_by_hand_cannot_approve_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    // `--ask` refuses approvals, but the asks file is the session's to write.
+    let ask = world.approval("git push origin v1.2.0");
+    world.change(&ask.id, |a| a.asked = vec![asks::Asked { id: DANA.into(), name: "Dana".into() }]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    assert!(post.asked.is_empty(), "only a decision asks anyone");
+    assert!(!slack.text(&post.ts).contains(DANA), "{}", slack.text(&post.ts));
+
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", DANA, "twapp_approve", &approvals::key(&ask))]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "only the owner approves a command");
+}
+
+#[test]
+fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
+    let stage = |state: &str, i: usize| asks::Stage { state: state.into(), text: format!("step {} {}", i, "x".repeat(100)), url: None };
+    let mut many: Vec<asks::Stage> = (0..40).map(|i| stage("done", i)).collect();
+    many.push(stage("working", 40));
+    let shown = stages(&many).unwrap();
+    assert!(shown.starts_with(":white_check_mark: 40 done\n:large_blue_circle: step 40"), "{}", shown);
+    let crowded: Vec<asks::Stage> = (0..60).map(|i| stage("working", i)).collect();
+    let shown = stages(&crowded).unwrap();
+    assert!(shown.chars().count() <= SECTION_CHARS && shown.ends_with(" more"), "{}", shown);
+}
+
+#[test]
+fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_replies_after_it() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let parent = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "tell me more about the change?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(!world.ask(&first.id).is_open());
+    assert!(world.state().posts[0].closed);
+
+    // Asked again: in the first card's thread, not the channel.
+    let again = world.add(AskKind::Decision, "Merge it, now that you know more?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let threaded = world.state().posts.iter().find(|p| p.ask == again.id).cloned().unwrap();
+    assert_eq!(threaded.thread.as_deref(), Some(parent.as_str()));
+    assert!(slack.threads.borrow().iter().any(|(under, card)| *under == parent && card.text.contains("Merge it, now that you know more?")));
+
+    // A reply after it answers it, and is no later note on the first.
+    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "1"));
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&again.id).answer.as_deref(), Some("Yes"));
+    assert!(world.ask(&first.id).later_replies.is_empty(), "{:?}", world.ask(&first.id).later_replies);
+
+    // Long after the last answer, or before it, a new item goes to the channel.
+    let state = world.state();
+    let closed = chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap();
+    let at = |minutes: i64| (closed + chrono::Duration::minutes(minutes)).to_rfc3339();
+    let session = state.posts[0].session.clone();
+    let route = engine.routes.iter().find(|r| r.name == state.posts[0].route).unwrap().clone();
+    let moved = SlackRoute { channel: "C0OTHER001".into(), ..route.clone() };
+    assert_eq!(follows(&state, &session, &moved, &(chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap() + chrono::Duration::minutes(30)).to_rfc3339()), None, "a route moved to another channel");
+    assert_eq!(follows(&state, &session, &route, &at(30)).as_deref(), Some(parent.as_str()));
+    assert_eq!(follows(&state, &session, &route, &at(FOLLOW_UP_MINUTES + 120)), None);
+    assert_eq!(follows(&state, &session, &route, &at(-30)), None);
+    assert_eq!(follows(&state, "/elsewhere", &route, &at(30)), None, "another session's item");
+
+    // While a card in the thread waits for an answer, a new item goes to the channel.
+    let waiting = world.add(AskKind::Decision, "And release it?", &["Yes", "No"]);
+    let third = world.add(AskKind::Decision, "And tag it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    let of = |id: &str| state.posts.iter().find(|p| p.ask == id).cloned().unwrap();
+    assert_eq!(of(&waiting.id).thread.as_deref(), Some(parent.as_str()));
+    assert_eq!(of(&third.id).thread, None, "{:?}", of(&third.id));
+}
+
+#[test]
+fn a_follow_up_whose_card_was_deleted_goes_to_the_channel() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "2")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(!world.ask(&first.id).is_open());
+
+    *slack.fail_on.borrow_mut() = Some("thread ".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: thread_not_found".into()));
+    let again = world.add(AskKind::Decision, "Merge it now?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    let posted = state.posts.iter().find(|p| p.ask == again.id).expect("posted");
+    assert_eq!(posted.thread, None);
+    assert!(state.posts.iter().find(|p| p.ask == first.id).unwrap().gone);
+    assert!(state.routes.values().all(|r| r.error.is_none()), "the route carries on");
+}
+
+fn reminding_route() -> SlackRoute {
+    SlackRoute { remind: Some(crate::cli::config::SlackRemind::default()), ..route("studio", "C0TEST0001", OWNER) }
+}
+
+fn noon(_: chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime {
+    chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()
+}
+
+fn night(_: chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime {
+    chrono::NaiveTime::from_hms_opt(23, 30, 0).unwrap()
+}
+
+/// The reminders posted in threads so far.
+fn reminders(slack: &FakeSlack) -> Vec<String> {
+    slack.calls.borrow().iter().filter(|c| c.starts_with("reply ") && c.contains("Still waiting on")).cloned().collect()
+}
+
+#[test]
+fn an_open_decision_is_reminded_of_after_three_hours_then_daily_three_times_never_at_night() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![reminding_route()], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    let ask = world.add(AskKind::Decision, "Which <font>?", &["Small", "Large"]);
+    engine.tick(&world.host, start);
+    let ts = world.state().posts[0].ts.clone();
+    let hours = |h: i64, m: i64| start + chrono::Duration::hours(h) + chrono::Duration::minutes(m);
+
+    engine.tick(&world.host, hours(2, 59));
+    assert!(reminders(&slack).is_empty(), "not before three hours");
+    engine.tick(&world.host, hours(3, 0));
+    assert_eq!(reminders(&slack), vec![format!("reply C0TEST0001 {} <@{}> Still waiting on this one: Which &lt;font&gt;?", ts, OWNER)]);
+    engine.tick(&world.host, hours(3, 1));
+    engine.tick(&world.host, hours(26, 59));
+    assert_eq!(reminders(&slack).len(), 1, "at most once a day");
+
+    engine.local_time = night;
+    engine.tick(&world.host, hours(27, 0));
+    assert_eq!(reminders(&slack).len(), 1, "none in the quiet hours");
+    engine.local_time = noon;
+    engine.tick(&world.host, hours(32, 0));
+    assert_eq!(reminders(&slack).len(), 2, "the one held for the night goes in the morning");
+    engine.tick(&world.host, hours(56, 0));
+    engine.tick(&world.host, hours(90, 0));
+    assert_eq!(reminders(&slack).len(), 3);
+    assert_eq!(world.state().posts[0].reminders, 3);
+    assert!(world.log().contains(&format!("reminded the owner of decision {} from {} in its thread (reminder 3 of 3)", ask.id, world.session)), "{}", world.log());
+    assert!(!slack.calls.borrow().iter().any(|c| c.starts_with("reply") && c.contains("Recorded")), "a reminder is not taken for an answer");
+}
+
+#[test]
+fn a_reminder_stops_once_the_item_is_answered_and_waits_while_the_user_is_at_the_mac() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![SlackRoute { when: SlackWhen::Away, ..reminding_route() }], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let other = world.add(AskKind::Decision, "Which colour?", &[]);
+    engine.tick(&world.host, start);
+    assert_eq!(world.state().posts.len(), 2);
+
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    engine.tick(&world.host, start + chrono::Duration::hours(4));
+    assert!(reminders(&slack).is_empty(), "the window shows it while the user is there");
+
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    *world.host.signals.borrow_mut() = Signals::default();
+    engine.tick(&world.host, start + chrono::Duration::hours(5));
+    let sent = reminders(&slack);
+    assert_eq!(sent.len(), 1, "{:?}", sent);
+    assert!(sent[0].ends_with("Which colour?"), "only the open one: {:?}", sent);
+    assert_eq!(world.state().posts.iter().map(|p| (p.ask.clone(), p.reminders)).collect::<Vec<_>>(), vec![(ask.id.clone(), 0), (other.id.clone(), 1)]);
+}
+
+#[test]
+fn a_bump_reminds_at_once_mentions_whom_it_asks_and_counts_toward_no_limit() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![SlackRoute { remind: None, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    engine.local_time = night;
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    let state_path = world.dir.join("state/state.json");
+    assert!(request_bump_at(&state_path, &world.session, &ask.id).unwrap_err().contains("is not in Slack"));
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.asked = vec![asks::Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+
+    assert_eq!(request_bump_at(&state_path, &world.session, &ask.id).unwrap(), Some(format!("https://example.slack.com/p{}", ts.replace('.', ""))));
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(reminders(&slack), vec![format!("reply C0TEST0001 {} <@{}> <@U0DANA0001> Still waiting on this one: Which font?", ts, OWNER)], "once, at night too, with the route's reminders off");
+    let post = &world.state().posts[0];
+    assert_eq!((post.reminders, post.reminded_at.is_some()), (0, true));
+
+    asks::update(Path::new(&world.session), &ask.id, |a| {
+        a.close(AskStatus::Done, Some("Small"), "user");
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(request_bump_at(&state_path, &world.session, &ask.id).unwrap_err().contains("closed"));
+}
+
+#[test]
+fn twapps_reminders_are_its_own_and_not_answers() {
+    let mut post = Post { from: Some(PostedFrom { session: "clock work".into(), effort: None }), ..world_post() };
+    post.reminded = vec!["<@U0OWNER001> Still waiting on this one: Which &lt;font&gt;?".into()];
+    assert!(twapps_own(&post, "<@U0OWNER001> Still waiting on this one: Which &lt;font&gt;?"));
+    assert!(twapps_own(&post, " <@U0OWNER001> Still waiting on this one: Which <font>? "), "as Slack may give it back");
+    for theirs in ["<@U0OWNER001> Still waiting on this one: Which colour?", "Still waiting on this one: Which <font>?", "<@U0OWNER001> 2", "Large"] {
+        assert!(!twapps_own(&post, theirs), "only what twapp posted: {}", theirs);
+    }
+}
+
+#[test]
+fn a_reminder_that_failed_is_sent_again_and_one_that_may_have_gone_is_not() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![reminding_route()], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, start);
+    let at = |h: i64| start + chrono::Duration::hours(h);
+
+    *slack.fail_on.borrow_mut() = Some("reply".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.tick(&world.host, at(4));
+    assert_eq!(reminders(&slack).len(), 1, "tried");
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.reminders, post.reminded_at.clone(), post.reminded.len()), (0, None, 0), "put back");
+
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, at(5));
+    assert_eq!(reminders(&slack).len(), 2, "sent once the route's calls go again");
+    assert_eq!(world.state().posts[0].reminders, 1);
+
+    *slack.fail.borrow_mut() = Some(CallError::Unsure("slck messages send printed no ts".into()));
+    engine.tick(&world.host, at(30));
+    assert_eq!(world.state().posts[0].reminders, 2, "kept: it may be in the thread");
+    assert!(world.log().contains("may be in its thread (reminder 2 of 3)"), "{}", world.log());
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, at(31));
+    assert_eq!(reminders(&slack).len(), 3, "not sent again");
+}
+
+#[test]
+fn a_bump_request_stays_until_its_reminder_is_posted() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![route("studio", "C0TEST0001", OWNER)], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state_path = world.dir.join("state/state.json");
+    let requests = || std::fs::read_dir(world.dir.join("state/bump")).map(|d| d.count()).unwrap_or(0);
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    assert_eq!(requests(), 2, "one file each, so none overwrites another");
+
+    *slack.fail_on.borrow_mut() = Some("reply".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(requests(), 2, "kept after a failure");
+    // A window started again finds them.
+    let mut engine = Engine::new(vec![route("studio", "C0TEST0001", OWNER)], &slack, state_path.clone());
+    *slack.fail.borrow_mut() = None;
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(reminders(&slack).len(), 2, "the failed try, then one for both requests");
+    assert_eq!(requests(), 0);
+
+    std::fs::write(world.dir.join("state/bump/broken.json"), "{").unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(requests(), 0, "one that does not parse is dropped");
+    assert!(world.log().contains("ignored a bump request that does not parse"));
+}
+
+fn world_post() -> Post {
+    serde_json::from_value(serde_json::json!({
+        "session": "/s", "ask": "d1", "kind": "decision", "route": "studio", "profile": "studio", "channel": "C0TEST0001",
+        "owner": OWNER, "ts": "1790000000.000001", "posted_at": "2026-12-30T12:00:00Z", "shown": ""
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_reminder_is_due_only_past_its_times_and_under_its_count() {
+    let remind = crate::cli::config::SlackRemind::default();
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).unwrap().with_timezone(&chrono::Utc);
+    let t = |h| chrono::NaiveTime::from_hms_opt(h, 0, 0).unwrap();
+    let mut post = world_post();
+    assert!(!remind_due(&post, &remind, at("2026-12-30T14:59:00Z"), t(12)));
+    assert!(remind_due(&post, &remind, at("2026-12-30T15:00:00Z"), t(12)));
+    assert!(!remind_due(&post, &remind, at("2026-12-30T15:00:00Z"), t(22)));
+    post.reminded_at = Some("2026-12-30T13:00:00Z".into());
+    assert!(!remind_due(&post, &remind, at("2026-12-31T12:59:00Z"), t(12)), "a bump an hour in puts the next a day after it");
+    assert!(remind_due(&post, &remind, at("2026-12-31T13:00:00Z"), t(12)));
+    assert!(!remind_due(&post, &remind, at("2027-01-06T12:00:00Z"), t(12)), "not of a post a week old");
+    post.reminders = 3;
+    assert!(!remind_due(&post, &remind, at("2027-01-05T13:00:00Z"), t(12)));
+}
+
+#[test]
+fn a_reply_that_opens_by_addressing_someone_is_no_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Accept a customer-installed kind?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Some Teammate thoughts on this ?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "a question to a teammate leaves the decision open");
+
+    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "1"));
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Yes"));
+}
+
+#[test]
+fn only_a_mention_that_opens_the_reply_addresses_someone() {
+    assert!(addresses_someone("@Some Teammate thoughts?"));
+    assert!(addresses_someone("  @Some Teammate thoughts?"));
+    assert!(addresses_someone("<@U0TEAM0001> thoughts?"));
+    assert!(!addresses_someone("1, as @Some Teammate says"));
+    assert!(!addresses_someone("no, ask me@example.com first"));
+}
+
+#[test]
+fn a_mention_first_reply_neither_denies_an_approval_nor_stops_a_teammates_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let approval = world.approval("make deploy");
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Some Teammate is uat ready for this?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(world.ask(&approval.id).is_open(), "the owner asking someone does not deny it");
+
+    let asked = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000300.000001", DANA, "@Owner 1")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&asked.id).answer.as_deref(), Some("@Owner 1"), "a teammate's reply is not checked for a mention: it answers");
+}
+
+// --- Decisions a teammate answers on GitHub ------------------------------------
+
+/// GitHub as `on_github::Reader` reads it: the reviews or approvals it
+/// lists, as of now, and how many times it was read.
+#[derive(Default)]
+struct FakeGithub {
+    listed: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::cli::on_github::Reader for FakeGithub {
+    fn pin(&self, _target: &crate::cli::on_github::Target) -> Result<crate::cli::on_github::OnGithub, String> {
+        unreachable!("pinned when the decision is added")
+    }
+    fn listed(&self, _on: &crate::cli::on_github::OnGithub) -> Result<serde_json::Value, String> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.listed.lock().unwrap().clone())
+    }
+}
+
+const PINNED: &str = "1111111111111111111111111111111111111111";
+
+impl World {
+    /// A decision asked of Dana to approve a pull request on GitHub.
+    fn add_on_github(&self, title: &str) -> Ask {
+        let fields = asks::Fields {
+            asked: vec![asks::Asked { id: DANA.into(), name: "Dana".into() }],
+            on_github: Some(crate::cli::on_github::OnGithub::Review { owner: "owner".into(), repo: "app".into(), number: 12, sha: PINNED.into() }),
+            ..Default::default()
+        };
+        asks::add(Path::new(&self.session), AskKind::Decision, title, fields).unwrap().0
+    }
+    /// The engine, with Dana's GitHub login listed and GitHub faked.
+    fn engine_on_github<'a>(&self, slack: &'a FakeSlack) -> (Engine<&'a FakeSlack>, std::sync::Arc<std::sync::Mutex<serde_json::Value>>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let mut engine = self.engine(slack);
+        engine.routes[0].people[0].github = Some("dana-gh".into());
+        let github = FakeGithub { listed: std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!([]))), ..Default::default() };
+        let (listed, reads) = (github.listed.clone(), github.reads.clone());
+        engine.github = Box::new(github);
+        (engine, listed, reads)
+    }
+}
+
+fn github_fixture(name: &str) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/github/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_approval_on_github_by_the_person_asked_answers_the_decision() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let (mut engine, listed, reads) = world.engine_on_github(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_on_github("Approve my change to the parser?");
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    assert!(slack.text(&ts).contains("Approve on GitHub under your own login: <https://github.com/owner/app/pull/12/files|owner/app#12>"), "the card says where: {}", slack.text(&ts));
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "nothing approved yet");
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(before >= 1, "GitHub is read with the thread");
+
+    *listed.lock().unwrap() = github_fixture("pull-reviews.json");
+    world.host.waits.set(true);
+    world.read_all(&mut engine);
+    engine.tick(&world.host, chrono::Utc::now());
+    let answered = world.ask(&ask.id);
+    let link = "https://github.com/owner/app/pull/12#pullrequestreview-6531929902";
+    assert_eq!(answered.answer.as_deref(), Some("Approved on GitHub at 111111111111"));
+    assert_eq!(answered.closed_by.as_deref(), Some("github"));
+    assert_eq!(answered.source, Some(format!("github:dana-gh {}", link)));
+    assert_eq!(answered.answered_by.as_ref().map(|a| a.id.as_str()), Some(DANA));
+    assert!(slack.text(&ts).contains("Answered by <@U0DANA0001> on GitHub"), "{}", slack.text(&ts));
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "Decision on: Approve my change to the parser?\nDana's answer on GitHub (login dana-gh, Slack user {}), whom you asked: Approved on GitHub at 111111111111\n\nThis is Dana's own act on GitHub and answers only this question. It is not the user's answer, and not their go-ahead for anything else: a merge, release or deploy still needs the user. (From github:dana-gh {}; recorded with `twapp decision`.)",
+            DANA, link
+        )]
+    );
+}
+
+#[test]
+fn an_approval_by_someone_not_asked_or_not_listed_answers_nothing() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let (mut engine, listed, _) = world.engine_on_github(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_on_github("Approve my change to the parser?");
+    engine.tick(&world.host, chrono::Utc::now());
+    // Sam approved, but the decision asks only Dana.
+    *listed.lock().unwrap() = serde_json::json!([{"user": {"login": "sam-gh"}, "state": "APPROVED", "commit_id": PINNED, "body": "", "html_url": "u"}]);
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open());
+    // Dana approved, but the route no longer gives her GitHub login.
+    *listed.lock().unwrap() = github_fixture("pull-reviews.json");
+    engine.routes[0].people[0].github = None;
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "a login the user did not list is nobody's");
 }

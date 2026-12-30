@@ -8,6 +8,16 @@ export const copyText = (text: string): Promise<void> =>
 
 /** Asks the window to open a shell tab in a session with a command typed in. */
 export const RUN_IN_SHELL_EVENT = "twapp:run-in-shell";
+/** A command typed into the session's prompt as its harness's `!` command. */
+export const RUN_IN_SESSION_EVENT = "twapp:run-in-session";
+/** What `RUN_IN_SESSION_EVENT` carries: the command, and how to tell the
+ * button why it was refused and when it is done. */
+export interface RunInSessionDetail {
+  key: string;
+  command: string;
+  fail: (why: string) => void;
+  settled: () => void;
+}
 
 export type SessionState =
   | "starting"
@@ -172,6 +182,40 @@ export interface SlackRoute {
   error: string | null;
   /** Other routes the session matches too; the first in config.yaml wins. */
   also?: string[];
+  /** Open items posted there, by id, with a link to each card when there is one. */
+  posted?: Record<string, string | null>;
+  /** Open items kept out of Slack while the user is at the Mac (`when: away`). */
+  held?: string[];
+}
+
+/** The check of old asks with their sessions, one session at a time. */
+export interface AskCheckView {
+  running: boolean;
+  /** The user stopped it before every session was asked. */
+  stopped: boolean;
+  /** Sessions, and how many of them are through. */
+  total: number;
+  done: number;
+  /** The session being asked. */
+  current: string | null;
+  /** Why the next session is not woken yet. */
+  hold: string | null;
+  /** Asks closed since their session was asked, and asks it says still stand. */
+  closed: number;
+  kept: number;
+  failed: { key: string; name: string; error: string }[];
+}
+
+/** Where an item was asked besides this window; null while that is not known
+ * and for what is never asked elsewhere. */
+export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text: string; link?: string } | null {
+  if (ask.kind !== "decision" && ask.kind !== "approval") return null;
+  if (!slack?.route) return { text: "Asked only in this window" };
+  const label = slack.label ?? slack.route;
+  const link = slack.posted?.[ask.id];
+  if (link !== undefined) return { text: `${isAskedOfTeammate(ask) ? "In Slack" : "Also in Slack"}: ${label}`, link: link ?? undefined };
+  if (slack.held?.includes(ask.id)) return { text: `Asked only here for now; goes to Slack (${label}) when you are away` };
+  return null;
 }
 
 /** Messages a Codex session should have by now and does not. */
@@ -274,6 +318,8 @@ export interface SessionView {
   blockers?: Blocker[];
   /** Open decisions, actions and follow-ups the agent recorded for the user. */
   asks?: Ask[];
+  /** Permission dialogs that wait in the session and can be answered elsewhere too. */
+  dialogs?: Ask[];
   yaks?: YakLog;
   pulls?: Pull[];
   ticket_history?: TicketHistoryEntry[];
@@ -318,6 +364,23 @@ export interface Ask {
   status: "open" | "done" | "dropped";
   created_at: string;
   updated_at?: string | null;
+  /** When its session last said that it still stands. */
+  stands_at?: string | null;
+  /** For an approval: a permission dialog the session shows itself. */
+  dialog?: boolean;
+  /** For a decision: the teammates it asks in Slack (`--ask`), whose answer closes it. */
+  asked?: { id: string; name: string }[];
+}
+
+/** Whether a decision asks a teammate rather than the user. */
+export function isAskedOfTeammate(ask: Ask): boolean {
+  return ask.kind === "decision" && (ask.asked?.length ?? 0) > 0;
+}
+
+/** "Dana", "Sam and Dana", "Sam, Dana and Lee". */
+export function askedNames(ask: Ask): string {
+  const names = (ask.asked ?? []).map((p) => p.name);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 export interface Blocker {
@@ -412,6 +475,8 @@ export interface HubSnapshot {
   restart?: RestartReport | null;
   /** Free disk space and its thresholds, once the window has read them. */
   disk?: DiskState | null;
+  /** The check of old asks, until its result is closed. */
+  ask_check?: AskCheckView | null;
 }
 
 export interface DiskState {
@@ -527,12 +592,16 @@ export const hubApi = {
   dismissName: (key: string, name: string) => invoke("hub_dismiss_name", { key, name }),
   dismissTicket: (key: string, ticket: string) => invoke("hub_dismiss_ticket", { key, ticket }),
   /** Resolves true when the outcome was pasted into the session for the user to submit. */
-  askClose: (key: string, id: string, outcome: "answered" | "done" | "dropped" | "here", answer: string | null, send: boolean) =>
+  askClose: (key: string, id: string, outcome: "answered" | "done" | "dropped" | "here" | "yours", answer: string | null, send: boolean) =>
     invoke<boolean>("hub_ask_close", { key, id, outcome, answer, send }),
   /** Send a Codex session again what has not reached it. */
   owedSend: (key: string) => invoke("hub_owed_send", { key }),
   /** Send none of what a Codex session is owed: it was told another way. */
   owedDrop: (key: string) => invoke("hub_owed_drop", { key }),
+  /** Ask the sessions of these asks whether each still stands. */
+  checkAsks: (items: { key: string; id: string }[]) => invoke("hub_check_asks", { items }),
+  checkAsksStop: () => invoke("hub_check_asks_stop"),
+  checkAsksDismiss: () => invoke("hub_check_asks_dismiss"),
   askStartSession: (key: string, id: string) => invoke<string>("hub_ask_start_session", { key, id }),
   archive: (directory: string, note: string | null) => invoke("archive_session", { directory, note }),
   /** Restore a completed quick task's conversation and start it again, no longer marked done. */
@@ -571,6 +640,7 @@ export const hubApi = {
     invoke("hub_resize", { key, tab, rows, cols }),
   /** `input` is typed into the new tab's shell when it starts, without Enter. */
   newTab: (key: string, input: string | null = null) => invoke<string>("hub_new_tab", { key, input }),
+  runInSession: (key: string, command: string) => invoke<void>("hub_run_in_session", { key, command }),
   renameTab: (key: string, tab: string, title: string) =>
     invoke("hub_rename_tab", { key, tab, title }),
   closeTab: (key: string, tab: string) => invoke("hub_close_tab", { key, tab }),

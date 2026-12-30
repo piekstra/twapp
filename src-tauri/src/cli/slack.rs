@@ -31,6 +31,13 @@
 //! logged and left. A post whose route was removed or changed is no longer
 //! read.
 //!
+//! A decision may ask teammates from the route's `people:` (`decision add
+//! --ask`): it is posted at once even with `when: away`, its card mentions
+//! them instead of the owner, and their replies and clicks count as the
+//! owner's do, later replies included. The answer's source names who gave
+//! it, and `Ask::message` tells the session it is that teammate's answer to
+//! that question only.
+//!
 //! Every call goes through `slck --profile <profile>`, whose keychain entry
 //! holds the bot token. A call that does not return within `CALL_TIMEOUT`
 //! may be waiting on a keychain prompt nobody is there to answer, and a send
@@ -47,7 +54,8 @@
 //! (each route's start and last error, the posts, and sends not yet
 //! confirmed), `slack.log` (every post, answer and ignored reply), and
 //! `resume.json`, where `twapp slack resume` leaves its request for the
-//! window, which alone writes `state.json`.
+//! window, which alone writes `state.json`, and `bump/`, one file for each
+//! `twapp decision bump` until its reminder is posted.
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -57,9 +65,11 @@ use std::time::{Duration, Instant};
 
 use super::approvals;
 use super::asks::{self, Ask, AskKind, AskStatus, LaterReply};
-use super::config::SlackRoute;
+use super::config::{SlackRoute, SlackWhen};
+use super::presence::{Away, Signals};
 
 pub mod clicks;
+mod links;
 
 /// What an error says when `slck` itself could not be run.
 const NOT_STARTED: &str = "starting slck";
@@ -117,6 +127,9 @@ const KEEP_STUCK: chrono::Duration = chrono::Duration::days(7);
 /// How long a session's repositories are kept before they are read again.
 const REPOS_FOR: Duration = Duration::from_secs(10 * 60);
 const CONTEXT_CHARS: usize = 2000;
+/// A context longer than this shows its first paragraph on the card and the
+/// whole of it in the card's thread.
+const FOLD_CHARS: usize = 400;
 /// Reactions that mark an action done.
 const CHECK_MARKS: &[&str] = &["white_check_mark", "heavy_check_mark", "ballot_box_with_check"];
 
@@ -288,6 +301,14 @@ pub struct Post {
     /// Where the whole of a long command stands; its card shows the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<Whole>,
+    /// Where the whole of a long context stands; its card shows the first
+    /// paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_context: Option<Whole>,
+    /// The ts of the card whose thread it was posted in, as a follow-up of an
+    /// item from the same session answered shortly before (`follows`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
     /// The owner's replies after the answer, until each is kept on the item,
     /// acknowledged and sent to the session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -295,6 +316,97 @@ pub struct Post {
     /// Its message is gone from Slack, so its thread is not read again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// The Slack user ids of the teammates the decision asks, whose replies
+    /// and clicks answer it as the owner's do; kept as the item last said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
+    /// How many reminders the route's `remind:` posted in its thread.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reminders: u32,
+    /// When the last reminder, the route's or `decision bump`'s, was posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_at: Option<String>,
+    /// The text of each reminder posted in its thread, so twapp knows them
+    /// there as its own and not as an answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminded: Vec<String>,
+}
+
+impl Post {
+    /// The ts of the thread its replies are in: its own, or the card's it was
+    /// posted under.
+    fn root(&self) -> &str {
+        self.thread.as_deref().unwrap_or(&self.ts)
+    }
+}
+
+/// How long after a session's card closed (answered anywhere, or its approved
+/// command ended) a new item from it goes into that card's thread instead of
+/// the channel.
+const FOLLOW_UP_MINUTES: i64 = 60;
+
+/// How long before a card closed a new item may have been made and still
+/// follow it: the item's time and the close come from different clocks.
+const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
+
+/// The thread a new item from `session` on `route` goes in: that of the
+/// session's latest card there that closed at most `FOLLOW_UP_MINUTES` before
+/// the item was made, so a question asked again or the next step after an
+/// answer stays with what it follows.
+fn follows(state: &State, session: &str, route: &SlackRoute, created: &str) -> Option<String> {
+    let created = chrono::DateTime::parse_from_rfc3339(created).ok()?;
+    state
+        .posts
+        .iter()
+        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone)
+        .filter(|p| {
+            p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
+                let gap = created - c;
+                gap >= -chrono::Duration::minutes(FOLLOW_UP_SKEW_MINUTES) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
+            })
+        })
+        .max_by_key(|p| ts_key(&p.ts))
+        // Replies are split by position, so a thread takes a new card only
+        // while none in it waits for an answer.
+        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed))
+        .map(|p| p.root().to_string())
+}
+
+/// Whether Slack says the message a call names was deleted.
+fn is_gone(e: &CallError) -> bool {
+    matches!(e, CallError::Failed(m) if m.contains("thread_not_found") || m.contains("message_not_found"))
+}
+
+/// Whether a reply opens with a mention, which slck shows as `@Name` (or
+/// `<@U...>` when it cannot name the user): the
+/// owner asking someone in the thread, such as a teammate who knows the
+/// answer, rather than answering.
+fn addresses_someone(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with('@') || text.starts_with("<@")
+}
+
+/// Whether two cards are in one Slack thread.
+fn same_thread(a: &Post, b: &Post) -> bool {
+    a.channel == b.channel && a.root() == b.root()
+}
+
+/// Whether a reply at `ts` in `post`'s thread is `post`'s: newer than it and
+/// than what was read of it, and older than the next card in the thread
+/// (`until`).
+fn owns_reply(post: &Post, until: Option<&str>, ts: &str) -> bool {
+    newer(ts, &post.ts) && until.is_none_or(|u| newer(u, ts)) && post.seen.as_deref().is_none_or(|seen| newer(ts, seen))
+}
+
+/// The ts of the next card posted in the same thread as `post`: replies from
+/// then on are that card's.
+fn next_in_thread(state: &State, post: &Post) -> Option<String> {
+    state
+        .posts
+        .iter()
+        .filter(|p| same_thread(p, post) && newer(&p.ts, &post.ts))
+        .min_by_key(|p| ts_key(&p.ts))
+        .map(|p| p.ts.clone())
 }
 
 /// A later reply on its way to the session.
@@ -315,17 +427,19 @@ pub struct Late {
     pub sent: bool,
 }
 
-/// The whole of a command too long for its card.
+/// The whole of a command, or a context, too long for its card.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Whole {
     /// In the card's thread, with a link to it when slck printed one.
     InThread(Option<String>),
     /// Sent and not confirmed: recorded before the call, so a window that
-    /// quits during it, or a call that hangs, does not post it twice. The
-    /// card gets no buttons; `twapp slack resume` sends it again.
+    /// quits during it, or a call that hangs, does not post it twice;
+    /// `twapp slack resume` sends it again. For a command, the card gets no
+    /// buttons.
     Unsure,
-    /// Slack would not take it: the request is answered in the window.
+    /// Slack would not take it: it is read in the window, and for a command
+    /// the request is answered there.
     Refused,
 }
 
@@ -379,6 +493,40 @@ impl Post {
         Target { profile: self.profile.clone(), channel: self.channel.clone() }
     }
 
+    /// Whether a reply or click by `user` answers it: the owner's, or a
+    /// teammate's the decision asks.
+    fn may_answer(&self, user: &str) -> bool {
+        user == self.owner || (self.kind == AskKind::Decision && self.asked.iter().any(|a| a == user))
+    }
+}
+
+/// The item as the route may show it: only a decision asks anyone, and
+/// only people the route's `people:` lists, never its owner. The asks file
+/// is the session's to write, so whom it names is checked against the
+/// user's config every time.
+fn as_route_allows(ask: &Ask, route: &SlackRoute) -> Ask {
+    let mut ask = ask.clone();
+    if ask.kind != AskKind::Decision {
+        ask.asked.clear();
+    }
+    ask.asked.retain(|a| a.id != route.owner && route.people.iter().any(|p| p.id == a.id));
+    ask
+}
+
+/// Who answered, when not the owner: a teammate the post asks.
+fn teammate(ask: &Ask, owner: &str, user: &str) -> Option<asks::Asked> {
+    (user != owner).then(|| asks::Asked {
+        id: user.to_string(),
+        name: ask.asked.iter().find(|a| a.id == user).map_or_else(|| user.to_string(), |a| a.name.clone()),
+    })
+}
+
+impl Post {
+    /// Whom it asks, as `as_route_allows` lets the item say.
+    fn asked_ids(ask: &Ask) -> Vec<String> {
+        ask.asked.iter().map(|a| a.id.clone()).collect()
+    }
+
     /// The configured route it was posted on, while that route still has the
     /// same profile, channel and owner.
     fn route_in<'a>(&self, routes: &'a [SlackRoute]) -> Option<&'a SlackRoute> {
@@ -396,6 +544,98 @@ pub fn state_path() -> PathBuf {
 
 fn log_path_for(state: &Path) -> PathBuf {
     state.with_file_name("slack.log")
+}
+
+fn bumps_dir_for(state: &Path) -> PathBuf {
+    state.with_file_name("bump")
+}
+
+/// One `twapp decision bump`: the item to remind the user of now.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Bump {
+    pub session: String,
+    pub ask: String,
+}
+
+/// Ask the window to post a reminder in the thread of a session's item now.
+/// Refused unless the item is in Slack and still open there; returns its
+/// link.
+pub fn request_bump(session: &str, ask: &str) -> Result<Option<String>, String> {
+    request_bump_at(&state_path(), session, ask)
+}
+
+/// Each request is a file of its own, so two never overwrite each other,
+/// and it stays until the window has posted its reminder (or the item
+/// closed), so a window that quits first posts it once it is back.
+fn request_bump_at(state: &Path, session: &str, ask: &str) -> Result<Option<String>, String> {
+    let posts = read_state(state)?.posts;
+    let Some(post) = posts.iter().find(|p| p.session == session && p.ask == ask) else {
+        return Err(format!("{} is not in Slack: the window posts it to the session's route first (`twapp slack route` shows the route)", ask));
+    };
+    if post.closed {
+        return Err(format!("{} is closed in Slack already", ask));
+    }
+    let dir = bumps_dir_for(state);
+    if let Some(parent) = dir.parent() {
+        private_dir(parent).map_err(|e| format!("making {}: {}", parent.display(), e))?;
+    }
+    private_dir(&dir).map_err(|e| format!("making {}: {}", dir.display(), e))?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    let bump = Bump { session: session.to_string(), ask: ask.to_string() };
+    super::fsutil::write_atomic_private(&path, serde_json::to_string(&bump).unwrap_or_default()).map_err(|e| format!("saving {}: {}", path.display(), e))?;
+    Ok(post.permalink.clone())
+}
+
+/// The bump requests waiting, each item with its request files. A file that
+/// does not parse is logged and removed.
+fn pending_bumps(state: &Path) -> HashMap<(String, String), Vec<PathBuf>> {
+    let mut pending: HashMap<(String, String), Vec<PathBuf>> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(bumps_dir_for(state)) else { return pending };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")) {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        match serde_json::from_str::<Bump>(&text) {
+            Ok(bump) => pending.entry((bump.session, bump.ask)).or_default().push(path),
+            Err(e) => {
+                log_line(state, &format!("ignored a bump request that does not parse ({}): {}", e, crate::summary::truncate_chars(text.trim(), 200)));
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    pending
+}
+
+/// How old a post may be for the route to remind of it: one older is left to
+/// the window's older group (the card's "Check these"), so a route turned on
+/// over old items does not mention the user about each at once.
+pub const REMIND_WITHIN: chrono::Duration = chrono::Duration::days(7);
+
+/// How many reminder texts a post keeps to know them in its thread: more
+/// than a route posts (`times` is at most 20) and bumps besides.
+const REMINDERS_KEPT: usize = 30;
+
+/// Whether the route's own reminder of this open post is due: past `after`
+/// since the post and `every` since the last reminder, fewer than `times`
+/// so far, the post under `REMIND_WITHIN` old, and `local` outside the quiet
+/// hours.
+pub fn remind_due(post: &Post, remind: &crate::cli::config::SlackRemind, now: chrono::DateTime<chrono::Utc>, local: chrono::NaiveTime) -> bool {
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok().map(|d| d.with_timezone(&chrono::Utc));
+    let Some(posted) = at(&post.posted_at) else { return false };
+    let first = posted + chrono::Duration::minutes(remind.after_minutes as i64);
+    let next = match post.reminded_at.as_deref().and_then(at) {
+        Some(last) => first.max(last + chrono::Duration::minutes(remind.every_minutes as i64)),
+        None => first,
+    };
+    post.reminders < remind.times && now >= next && now - posted < REMIND_WITHIN && !remind.quiet_at(local)
+}
+
+/// The reminder posted in an item's thread: it mentions the owner, and the
+/// teammates a decision asks, so Slack notifies them.
+fn reminder(ask: &Ask, post: &Post) -> String {
+    let mut people = vec![post.owner.clone()];
+    people.extend(post.asked.iter().filter(|a| **a != post.owner).cloned());
+    let mentions: Vec<String> = people.iter().map(|p| format!("<@{}>", p)).collect();
+    let what = if ask.kind == AskKind::Approval { "Still waiting on your approval" } else { "Still waiting on this one" };
+    format!("{} {}: {}", mentions.join(" "), what, escape(&crate::summary::truncate_chars(ask.title.trim(), 300)))
 }
 
 fn resume_path_for(state: &Path) -> PathBuf {
@@ -491,14 +731,6 @@ pub fn permalinks(session: &str) -> HashMap<String, String> {
         .filter(|p| p.session == session)
         .filter_map(|p| Some((p.ask, p.permalink?)))
         .collect()
-}
-
-/// How long an answer is left to a session's running `wait` before the
-/// window sends it anyway.
-const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
-
-fn waited_out(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
-    ask.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= WAIT_FIRST)
 }
 
 /// A file as uploaded: its path, size and modification time, or None when
@@ -813,14 +1045,20 @@ fn unescape(text: &str) -> String {
 /// `text` escaped and cut to fit `limit` characters once escaped, without
 /// cutting an escape in half.
 fn mrkdwn(text: &str, limit: usize) -> String {
-    let mut keep = limit;
+    fit(text, limit, escape)
+}
+
+/// `text` cut so that `write` makes it at most `limit` characters, cutting
+/// the text rather than what `write` made of it (an escape, a link).
+fn fit(text: &str, limit: usize, write: impl Fn(&str) -> String) -> String {
+    let mut keep = text.chars().count().min(limit);
     loop {
-        let escaped = escape(&crate::summary::truncate_chars(text, keep));
-        let length = escaped.chars().count();
+        let written = write(&crate::summary::truncate_chars(text, keep));
+        let length = written.chars().count();
         if length <= limit || keep <= 4 {
-            return escaped;
+            return written;
         }
-        // Shrink in proportion to how far escaping grew it.
+        // Shrink in proportion to how far writing grew it.
         keep = (keep * limit / length).min(keep - 1);
     }
 }
@@ -983,6 +1221,69 @@ fn command_blocks(command: &str) -> Vec<serde_json::Value> {
     approvals::pieces(command).unwrap_or_default().iter().map(|p| preformatted(p)).collect()
 }
 
+/// A long context's first paragraph, which its card shows; `None` when the
+/// card shows it whole.
+fn folded(context: &str) -> Option<&str> {
+    let context = context.trim();
+    let first = context.split("\n\n").next().unwrap_or(context).trim_end();
+    (context.chars().count() > FOLD_CHARS && first.len() < context.len()).then_some(first)
+}
+
+/// The whole of a long context as a reply in its card's thread, in sections
+/// (`sections`); `None` when the card shows it whole. Give it the item as
+/// Slack may show it (`for_slack`), which has no context when Slack must not
+/// show its words.
+fn context_reply(ask: &Ask) -> Option<Card> {
+    let context = ask.context.as_deref().filter(|c| folded(c).is_some())?.trim();
+    let blocks = sections(context, SECTION_CHARS / 2).iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
+    Some(Card { text: "The whole of it".into(), blocks })
+}
+
+/// `text` in pieces of at most `room` characters: whole paragraphs together
+/// while they fit, a paragraph too long split at line breaks, and a line too
+/// long at its last space that fits (anywhere only in a word longer than
+/// `room`). Empty paragraphs are dropped.
+fn sections(text: &str, room: usize) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let mut piece = String::new();
+        for line in paragraph.lines() {
+            let mut line = line;
+            while !line.is_empty() {
+                let sep = usize::from(!piece.is_empty());
+                let fits = room.saturating_sub(piece.chars().count() + sep);
+                if line.chars().count() <= fits {
+                    if sep == 1 {
+                        piece.push('\n');
+                    }
+                    piece.push_str(line);
+                    break;
+                }
+                if !piece.is_empty() {
+                    pieces.push(std::mem::take(&mut piece));
+                    continue;
+                }
+                let limit = line.char_indices().nth(room).map_or(line.len(), |(i, _)| i);
+                let cut = line[..limit].rfind(' ').filter(|&i| i > 0).unwrap_or(limit);
+                pieces.push(line[..cut].trim_end().to_string());
+                line = line[cut..].trim_start();
+            }
+        }
+        pieces.push(piece);
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    for piece in pieces.into_iter().filter(|p| !p.is_empty()) {
+        match chunks.last_mut() {
+            Some(last) if last.chars().count() + piece.chars().count() + 2 <= room => {
+                last.push_str("\n\n");
+                last.push_str(&piece);
+            }
+            _ => chunks.push(piece),
+        }
+    }
+    chunks
+}
+
 /// The whole of an approval's command as a reply in its card's thread, when
 /// the card shows only its start.
 fn whole_command(ask: &Ask) -> Option<Card> {
@@ -995,8 +1296,26 @@ fn whole_command(ask: &Ask) -> Option<Card> {
 /// command, and when and where it applies.
 fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json::Value> {
     let mut blocks = Vec::new();
+    // The context and notes as written, to tell which addresses they link.
+    let mut written: Vec<String> = Vec::new();
     if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
-        blocks.push(section(mrkdwn(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS)));
+        match folded(text) {
+            Some(first) => {
+                written.push(links::linked(first, SECTION_CHARS - 80));
+                let more = match post.and_then(|p| p.whole_context.as_ref()) {
+                    Some(Whole::InThread(Some(link))) if is_link(link) => format!("<{}|More in this thread>", link),
+                    Some(Whole::InThread(_)) => "More in this thread".to_string(),
+                    Some(Whole::Unsure) => "More may be in this thread (its send did not confirm), and is in the twapp window".to_string(),
+                    None if ask.is_open() => "More on its way to this thread".to_string(),
+                    _ => "More in the twapp window".to_string(),
+                };
+                blocks.push(section(format!("{}\n_{}_", written[0], more)));
+            }
+            None => {
+                written.push(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS));
+                blocks.push(section(written[0].clone()));
+            }
+        }
     }
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
     let count = ask.options.len().min(shown);
@@ -1041,15 +1360,29 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
     }
     let mut notes = Vec::new();
     if let Some(after) = &ask.after {
-        notes.push(format!("*After*\n{}", mrkdwn(after, FIELD_CHARS - 10)));
+        notes.push(format!("*After*\n{}", links::linked(after, FIELD_CHARS - 10)));
     }
     if let Some(reference) = &ask.reference {
-        notes.push(format!("*Ref*\n{}", mrkdwn(reference, FIELD_CHARS - 10)));
+        notes.push(format!("*Ref*\n{}", links::linked(reference, FIELD_CHARS - 10)));
     }
     blocks.extend(fields(&notes));
+    written.extend(notes);
+    blocks.extend(links_line(ask, &written.iter().map(String::as_str).collect::<Vec<_>>()));
     blocks.extend(pictures(ask, post));
     blocks.extend(files_line(ask, post));
     blocks
+}
+
+/// The addresses in the title and the command, which Slack shows as plain
+/// text (a header, a preformatted block), as links under the item. Those
+/// the card already links (in `shown`, its written context and notes) are
+/// left out; one the context mentions only past its cut is listed.
+fn links_line(ask: &Ask, shown: &[&str]) -> Option<serde_json::Value> {
+    let listed: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()], |u| !shown.iter().any(|t| links::links_to(t, u)))
+        .into_iter()
+        .map(links::link)
+        .collect();
+    (!listed.is_empty()).then(|| context(&[format!(":link: {}", listed.join("  ·  "))]))
 }
 
 /// The plain text: who asks what, cut short.
@@ -1123,6 +1456,21 @@ pub fn open_card(ask: &Ask, from: Origin, owner: &str, pressable: bool, post: Op
     let whole = post.and_then(|p| p.whole.as_ref());
     let unread = whole_command(ask).is_some() && !matches!(whole, Some(Whole::InThread(_)));
     let buttons = if pressable && !unread { buttons(ask) } else { Vec::new() };
+    if ask.kind == AskKind::Decision && !ask.asked.is_empty() {
+        let how = match (ask.options.is_empty(), buttons.is_empty()) {
+            (true, _) => "you are asked this. Reply in this thread to answer; your reply answers it, for this question only.",
+            (false, true) => "you are asked this. Reply in this thread to answer, with a number to pick that option; your reply answers it, for this question only.",
+            (false, false) => "you are asked this. Pick an option, or reply in this thread (a number picks that option); your click or reply answers it, for this question only.",
+        };
+        let mentions: Vec<String> = ask.asked.iter().map(|a| format!("<@{}>", a.id)).collect();
+        let mentions = mentions.join(" ");
+        let mut blocks = vec![header(&ask.title), byline(ask.kind, Some(&ask.created_at), from)];
+        blocks.extend(body(ask, None, post));
+        blocks.extend(buttons);
+        blocks.push(serde_json::json!({"type": "divider"}));
+        blocks.push(context(&[format!("{} {}", mentions, how)]));
+        return Card { text: format!("{}. {} {}", summary_line(ask.kind, &ask.title, from), mentions, how), blocks };
+    }
     let how = match (ask.kind, buttons.is_empty()) {
         (AskKind::Decision, _) if ask.options.is_empty() => "reply in this thread to answer. Your first reply is the answer.",
         (AskKind::Decision, true) => "reply in this thread to answer, with a number to pick that option. Your first reply is the answer.",
@@ -1209,6 +1557,14 @@ fn closed_by(ask: &Ask, owner: &str) -> String {
             }
         }
         Some("user") => format!("{} by <@{}> in twapp{}", verb, owner, at),
+        Some("github") => {
+            let link = ask.source.as_deref().and_then(|s| s.split_once(' ')).map(|(_, l)| l).filter(|l| is_link(l));
+            let who = ask.answered_by.as_ref().filter(|a| is_user(&a.id)).map(|a| format!(" by <@{}>", a.id)).unwrap_or_default();
+            match link {
+                Some(link) => format!("{}{} on GitHub{}  ·  <{}|on GitHub>", verb, who, at, link),
+                None => format!("{}{} on GitHub{}", verb, who, at),
+            }
+        }
         _ => format!("{} in the session{}", verb, at),
     }
 }
@@ -1254,9 +1610,53 @@ pub fn closed_card(ask: Option<&Ask>, kind: AskKind, title: Option<&str>, from: 
     blocks.extend(body(ask, chosen, post));
     blocks.push(serde_json::json!({"type": "divider"}));
     blocks.push(section(outcome.clone()));
+    if let Some(stages) = stages(&ask.stages) {
+        blocks.push(section(stages));
+    }
     blocks.push(context(&[closed_by(ask, owner)]));
     let plain = unescape(&outcome).replace('*', "");
     Card { text: format!("{}. {}", summary_line(ask.kind, &ask.title, from), escape(&crate::summary::truncate_chars(&plain, 300))), blocks }
+}
+
+/// An approved command's stages, a line each with a mark for its state and
+/// a link where its program gave one; a stage that may not show in Slack is
+/// left out. When they do not fit, the finished ones are counted on one line
+/// first, then what is left is cut with a count of the rest.
+fn stages(stages: &[asks::Stage]) -> Option<String> {
+    let shown: Vec<&asks::Stage> = stages.iter().filter(|s| approvals::stage_shows(s)).collect();
+    let line = |stage: &asks::Stage| {
+        let mark = match stage.state.as_str() {
+            "done" => ":white_check_mark:",
+            "working" => ":large_blue_circle:",
+            "blocked" => ":double_vertical_bar:",
+            "error" => ":x:",
+            _ => ":white_circle:",
+        };
+        let text = escape(&crate::summary::truncate_chars(&stage.text, 120));
+        match stage.url.as_deref().filter(|u| is_link(u)) {
+            Some(url) => format!("{} <{}|{}>", mark, url, text),
+            None => format!("{} {}", mark, text),
+        }
+    };
+    let mut lines: Vec<String> = shown.iter().map(|s| line(s)).collect();
+    let length = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+    if length(&lines) > SECTION_CHARS {
+        let done = shown.iter().filter(|s| s.state == "done").count();
+        lines = shown.iter().filter(|s| s.state != "done").map(|s| line(s)).collect();
+        if done > 0 {
+            lines.insert(0, format!(":white_check_mark: {} done", done));
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let more = format!("and {} more", lines.len() - i);
+        if length(&kept) + l.chars().count() + 1 + more.chars().count() > SECTION_CHARS {
+            kept.push(more);
+            break;
+        }
+        kept.push(l.clone());
+    }
+    (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
 /// A decision's answer from a reply: a number or an option's own words pick
@@ -1443,18 +1843,26 @@ pub struct RouteShown {
     /// Other routes the session matches too; the first in config.yaml wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The session's open items posted there, by id, with their cards' links.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub posted: BTreeMap<String, Option<String>>,
+    /// Its open items not posted while the user is at the Mac.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
 }
 
 impl RouteShown {
     pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>, also: Vec<String>) -> Self {
         match route {
-            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new() },
+            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new() },
             Some(route) => Self {
                 route: Some(route.name.clone()),
                 label: Some(route.label()),
                 state: state.map_or("ok", RouteState::condition).to_string(),
                 error: state.and_then(|s| s.error.as_ref()).map(|e| e.message.clone()),
                 also,
+                posted: BTreeMap::new(),
+                held: Vec::new(),
             },
         }
     }
@@ -1475,6 +1883,8 @@ pub trait Host {
     fn owes(&self, session: &str) -> bool;
     /// Paste the message into the session and submit it.
     fn send(&self, session: &str, text: &str);
+    /// Where the user is, as far as the window can tell.
+    fn signals(&self) -> Signals;
     /// Asks changed: show them again.
     fn changed(&self);
     /// Each session's route, as the panel and `twapp status` show it.
@@ -1508,10 +1918,22 @@ pub struct Engine<S: Slack> {
     late_due: BTreeSet<(String, String)>,
     /// Cards this pass may still post or edit for open decisions.
     cards_left: u32,
+    /// Why the user is away, for each route that posts only then; none while
+    /// they are at the Mac. As of the last pass.
+    away: HashMap<String, Option<Away>>,
+    /// Each session's open items this pass did not post for that.
+    held: HashMap<String, Vec<String>>,
     /// Whether this pass left work for the next, which should come soon.
     pub behind: bool,
     /// What the threads taking clicks did with the cards (`clicks`).
     pub shared: std::sync::Arc<clicks::Shared>,
+    /// Items `twapp decision bump` asked to remind of, with the request
+    /// files, as of this pass.
+    bumps: HashMap<(String, String), Vec<PathBuf>>,
+    /// The local time of day at an instant, for the quiet hours.
+    pub local_time: fn(chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime,
+    /// Reads GitHub for decisions answered by an approval there.
+    pub github: Box<dyn super::on_github::Reader + Send>,
 }
 
 /// What one pass did with each route's calls.
@@ -1523,7 +1945,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh) }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1539,6 +1961,7 @@ impl<S: Slack> Engine<S> {
         self.uploaded = false;
         self.cards_left = CARDS_PER_PASS;
         self.behind = false;
+        self.look_for_user(host, now);
         for name in take_resume(&self.state_path) {
             if let Some(entry) = state.routes.get_mut(&name) {
                 entry.error = None;
@@ -1548,11 +1971,13 @@ impl<S: Slack> Engine<S> {
             for post in state.posts.iter_mut().filter(|p| p.route == name) {
                 post.attaching.clear();
                 post.whole = post.whole.take().filter(|w| *w != Whole::Unsure);
+                post.whole_context = post.whole_context.take().filter(|w| *w != Whole::Unsure);
             }
             self.retry_at.remove(&name);
             log_line(&self.state_path, &format!("route {} resumed", name));
             changed = true;
         }
+        self.bumps = pending_bumps(&self.state_path);
         for route in &self.routes {
             let settings = route.settings();
             let entry = state.routes.entry(route.name.clone()).or_insert_with(|| {
@@ -1631,11 +2056,41 @@ impl<S: Slack> Engine<S> {
                 .into_iter()
                 .map(|(session, route)| {
                     let also = also.get(&session).cloned().unwrap_or_default();
-                    let shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
+                    let mut shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
+                    shown.posted = state.posts.iter().filter(|p| p.session == session && !p.closed).map(|p| (p.ask.clone(), p.permalink.clone())).collect();
+                    shown.held = self.held.remove(&session).unwrap_or_default();
                     (session, shown)
                 })
                 .collect(),
         );
+    }
+
+    /// Find out, for each route that posts only while the user is away,
+    /// whether they are.
+    fn look_for_user(&mut self, host: &dyn Host, now: chrono::DateTime<chrono::Utc>) {
+        self.held.clear();
+        let waiting: Vec<(String, Duration)> =
+            self.routes.iter().filter(|r| r.when == SlackWhen::Away).map(|r| (r.name.clone(), Duration::from_secs(r.away_after * 60))).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let signals = host.signals();
+        for (route, after) in waiting {
+            let away = signals.away(now, after);
+            let before = self.away.insert(route.clone(), away);
+            if before != Some(away) {
+                let what = match away {
+                    Some(away) => format!("you are away ({}), so asks are posted", away.why()),
+                    None => "you are at the Mac, so asks stay in the window".to_string(),
+                };
+                log_line(&self.state_path, &format!("route {}: {}", route, what));
+            }
+        }
+    }
+
+    /// Whether the route keeps its asks in the window: the user is there.
+    fn holds(&self, route: &SlackRoute) -> bool {
+        route.when == SlackWhen::Away && self.away.get(&route.name) == Some(&None)
     }
 
     /// Whether the route's calls wait: stopped, or after a failure.
@@ -1938,11 +2393,26 @@ impl<S: Slack> Engine<S> {
             .map(|d| d.with_timezone(&chrono::Utc))
             .unwrap_or(now);
         for ask in asks {
+            let allowed = as_route_allows(ask, route);
+            if allowed.asked.len() != ask.asked.len() {
+                let refused: Vec<&str> = ask.asked.iter().filter(|a| !allowed.asked.iter().any(|b| b.id == a.id)).map(|a| a.id.as_str()).collect();
+                if !state.posts.iter().any(|p| p.session == session && p.ask == ask.id) {
+                    let why = if ask.kind == AskKind::Decision { format!("not among route {}'s people", route.name) } else { "but only a decision asks anyone".to_string() };
+                    log_line(&self.state_path, &format!("{} {} from {} names {}, {}; not asked", ask.kind.noun(), ask.id, session, refused.join(", "), why));
+                }
+            }
+            let ask = &allowed;
             let new = ask.is_open()
                 && matches!(ask.kind, AskKind::Decision | AskKind::Approval)
                 && chrono::DateTime::parse_from_rfc3339(&ask.created_at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
                 && !state.posts.iter().any(|p| p.session == session && p.ask == ask.id)
                 && !state.sending.iter().any(|s| s.session == session && s.ask == ask.id);
+            // A decision asked of a teammate is for someone else than the
+            // user at the Mac, so it goes at once.
+            if new && self.holds(route) && ask.asked.is_empty() {
+                self.held.entry(session.to_string()).or_default().push(ask.id.clone());
+                continue;
+            }
             if !new || self.waits(state, &route.name, calls) || !self.may_send(ask.kind) {
                 continue;
             }
@@ -1958,13 +2428,34 @@ impl<S: Slack> Engine<S> {
             let card = open_card(ask, from, &route.owner, pressable, None);
             let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
             let sent = self.sendable(&card, &what);
-            let result = match self.slack.post(&Target::from(route), &sent) {
-                Err(e) if refuses_card(&e) => {
-                    log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
-                    self.slack.post(&Target::from(route), &sent.plain())
+            let root = follows(state, session, route, &ask.created_at);
+            let send = |root: Option<&str>| {
+                let send = |card: &Card| match root {
+                    Some(root) => self.slack.post_reply(&Target::from(route), root, card),
+                    None => self.slack.post(&Target::from(route), card),
+                };
+                match send(&sent) {
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
+                        send(&sent.plain())
+                    }
+                    other => other,
                 }
-                other => other,
             };
+            let mut result = send(root.as_deref());
+            // The card it follows was deleted: its thread ends, and the item
+            // goes to the channel.
+            let mut root = root;
+            if let (Some(gone), Err(e)) = (root.clone(), &result) {
+                if is_gone(e) {
+                    log_line(&self.state_path, &format!("the card whose thread {} would follow is gone from Slack; posting it in the channel", what));
+                    for p in state.posts.iter_mut().filter(|p| p.channel == route.channel && p.root() == gone) {
+                        p.gone = true;
+                    }
+                    root = None;
+                    result = send(None);
+                }
+            }
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
             if !unsure {
                 state.sending.retain(|s| !(s.session == session && s.ask == ask.id));
@@ -1972,7 +2463,8 @@ impl<S: Slack> Engine<S> {
             match result {
                 Ok(posted) => {
                     calls.ok.insert(route.name.clone());
-                    log_line(&self.state_path, &format!("posted {} {} from {} to route {} as {}", ask.kind.noun(), ask.id, session, route.name, posted.ts));
+                    let under = root.as_deref().map(|r| format!(" in the thread of {}", r)).unwrap_or_default();
+                    log_line(&self.state_path, &format!("posted {} {} from {} to route {} as {}{}", ask.kind.noun(), ask.id, session, route.name, posted.ts, under));
                     state.posts.push(Post {
                         session: session.to_string(),
                         ask: ask.id.clone(),
@@ -2005,8 +2497,14 @@ impl<S: Slack> Engine<S> {
                         picture_failures: 0,
                         taken: false,
                         whole: None,
+                        whole_context: None,
+                        thread: root.clone(),
                         late: Vec::new(),
                         gone: false,
+                        asked: Post::asked_ids(ask),
+                        reminders: 0,
+                        reminded_at: None,
+                        reminded: Vec::new(),
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -2060,6 +2558,18 @@ impl<S: Slack> Engine<S> {
             }
             self.save(state)?;
         }
+        // Whom the decision asks, as the item says now (re-adding it with
+        // --ask changes them) and the route allows.
+        if let (Some(route), Some(item)) = (route, ask.as_mut()) {
+            *item = as_route_allows(item, route);
+        }
+        if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed && route.is_some()) {
+            let asked = Post::asked_ids(open);
+            if state.posts[index].asked != asked {
+                state.posts[index].asked = asked;
+                self.save(state)?;
+            }
+        }
         if route.is_some() {
             let to = post.target();
             if let Some(open) = ask.clone().filter(|a| a.is_open() && !post.closed) {
@@ -2071,7 +2581,12 @@ impl<S: Slack> Engine<S> {
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
                 if self.due(&post, now) {
                     called = true;
-                    let answered = self.read_thread(state, index, dir, open, &to)?;
+                    let mut answered = self.read_thread(state, index, dir, open, &to)?;
+                    if answered.is_none() {
+                        if let Some(route) = route {
+                            answered = self.read_github(state, index, dir, open, route)?;
+                        }
+                    }
                     self.save(state)?;
                     if let Some(answered) = answered {
                         ask = Some(answered);
@@ -2080,29 +2595,14 @@ impl<S: Slack> Engine<S> {
                 }
             }
             // The whole of a long command first, so the same pass puts the
-            // buttons on its card.
+            // buttons on its card; then the whole of a long context.
             if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole.is_none()).and_then(whole_command) {
                 called = true;
-                state.posts[index].whole = Some(Whole::Unsure);
-                self.save(state)?;
-                let stands = match self.slack.post_reply(&to, &post.ts, &whole) {
-                    Ok(posted) => Some(Whole::InThread(posted.permalink)),
-                    Err(e) if refuses_card(&e) => {
-                        log_line(&self.state_path, &format!("Slack refused the whole command of {} {} from {}: {}; it is answered in the window", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Refused)
-                    }
-                    Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
-                        log_line(&self.state_path, &format!("the whole command of {} {} from {} may be in its thread: {}; not sent again", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Unsure)
-                    }
-                    Err(e) => {
-                        state.posts[index].whole = None;
-                        self.save(state)?;
-                        return Err(e);
-                    }
-                };
-                state.posts[index].whole = stands;
-                self.save(state)?;
+                self.send_whole(state, index, &to, &whole, "command", |p| &mut p.whole)?;
+            }
+            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole_context.is_none()).and_then(|a| context_reply(&for_slack(a).0)) {
+                called = true;
+                self.send_whole(state, index, &to, &whole, "context", |p| &mut p.whole_context)?;
             }
             // Files first, so the card the same pass shows says where they are.
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
@@ -2210,9 +2710,64 @@ impl<S: Slack> Engine<S> {
             }
             if state.posts[index].acknowledge {
                 called = true;
-                self.slack.reply(&to, &post.ts, &recorded_for(from.session))?;
+                self.slack.reply(&to, post.root(), &recorded_for(from.session))?;
                 state.posts[index].acknowledge = false;
                 self.save(state)?;
+            }
+            // A reminder of what is still open: asked for by `decision
+            // bump`, or due by the route's `remind:` while the route posts.
+            let still_open = ask.as_ref().filter(|a| a.is_open() && !state.posts[index].closed);
+            match (route, still_open) {
+                (Some(route), Some(open)) => {
+                    let bumped = self.bumps.contains_key(&post.key());
+                    let due = !self.holds(route) && route.remind.as_ref().is_some_and(|r| remind_due(&state.posts[index], r, now, (self.local_time)(now)));
+                    if bumped || due {
+                        called = true;
+                        let text = reminder(open, &state.posts[index]);
+                        let before = state.posts[index].clone();
+                        {
+                            let entry = &mut state.posts[index];
+                            if !bumped {
+                                entry.reminders += 1;
+                            }
+                            entry.reminded_at = Some(now.to_rfc3339());
+                            entry.reminded.push(text.clone());
+                            let over = entry.reminded.len().saturating_sub(REMINDERS_KEPT);
+                            entry.reminded.drain(..over);
+                        }
+                        self.save(state)?;
+                        let why = if bumped { "asked with `twapp decision bump`".to_string() } else { format!("reminder {} of {}", state.posts[index].reminders, route.remind.map(|r| r.times).unwrap_or_default()) };
+                        let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
+                        match self.slack.reply(&to, post.root(), &text) {
+                            Ok(()) => log_line(&self.state_path, &format!("reminded the owner of {} in its thread ({})", what, why)),
+                            // It may be in the thread: a reminder is posted at
+                            // most once, as the whole of a command is.
+                            Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                                log_line(&self.state_path, &format!("the reminder of {} may be in its thread ({}): {}; not sent again", what, why, e.message()))
+                            }
+                            Err(e) => {
+                                // Not posted: tried again once the route's
+                                // calls go again, the request kept.
+                                state.posts[index].reminders = before.reminders;
+                                state.posts[index].reminded_at = before.reminded_at;
+                                state.posts[index].reminded = before.reminded;
+                                if let Err(local) = self.save(state) {
+                                    log_line(&self.state_path, &format!("the reminder of {} failed and its count could not be put back: {}", what, local.message()));
+                                }
+                                return Err(e);
+                            }
+                        }
+                        for file in self.bumps.remove(&post.key()).unwrap_or_default() {
+                            let _ = std::fs::remove_file(file);
+                        }
+                    }
+                }
+                (_, None) => {
+                    for file in self.bumps.remove(&post.key()).unwrap_or_default() {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+                _ => {}
             }
             // Read in the pass that finds the answer too, and while an
             // approved command runs.
@@ -2246,10 +2801,10 @@ impl<S: Slack> Engine<S> {
                     // Tried again on the next pass.
                     Err(e) => log_line(&self.state_path, &format!("{} {} in {}: {}", post.kind.noun(), post.ask, post.session, e)),
                 }
-            } else if answer && current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
+            } else if answer && current.as_ref().is_some_and(|a| a.left_to_wait(now)) {
                 // A running wait reads the file every two seconds: it gets
                 // the first chance, so the session is not told twice. Past
-                // `WAIT_FIRST`, or once the wait has ended, the window sends
+                // `asks::WAIT_FIRST`, or once the wait has ended, the window sends
                 // it: told twice rather than not at all.
             } else if host.waits_for_input(&post.session) {
                 // Taken off the list first: an answer is better sent once
@@ -2259,7 +2814,7 @@ impl<S: Slack> Engine<S> {
                 // take a turn for each.
                 let before = state.posts.clone();
                 let current = asks::load(dir);
-                let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || (a.waited_on() && !waited_out(a, now))));
+                let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || a.left_to_wait(now)));
                 let mut messages = Vec::new();
                 let mut replies = false;
                 for p in state.posts.iter_mut().filter(|p| p.session == post.session) {
@@ -2291,30 +2846,60 @@ impl<S: Slack> Engine<S> {
         Ok(called)
     }
 
+    /// Posts the whole of something too long for a card in the card's
+    /// thread, at most once: `slot` is recorded as unsure before the call, so
+    /// a window that quits during it, or a call that hangs, does not post it
+    /// again (`twapp slack resume` does).
+    fn send_whole(&mut self, state: &mut State, index: usize, to: &Target, whole: &Card, what: &str, slot: fn(&mut Post) -> &mut Option<Whole>) -> Result<(), CallError> {
+        let post = state.posts[index].clone();
+        *slot(&mut state.posts[index]) = Some(Whole::Unsure);
+        self.save(state)?;
+        let stands = match self.slack.post_reply(to, post.root(), whole) {
+            Ok(posted) => Some(Whole::InThread(posted.permalink)),
+            Err(e) if refuses_card(&e) => {
+                log_line(&self.state_path, &format!("Slack refused the whole {} of {} {} from {}: {}; it is in the window", what, post.kind.noun(), post.ask, post.session, e.message()));
+                Some(Whole::Refused)
+            }
+            Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                log_line(&self.state_path, &format!("the whole {} of {} {} from {} may be in its thread: {}; not sent again", what, post.kind.noun(), post.ask, post.session, e.message()));
+                Some(Whole::Unsure)
+            }
+            Err(e) => {
+                *slot(&mut state.posts[index]) = None;
+                self.save(state)?;
+                return Err(e);
+            }
+        };
+        *slot(&mut state.posts[index]) = stands;
+        self.save(state)
+    }
+
     /// Read an answered item's thread and take each of the owner's replies
     /// not read yet, oldest first. A reply taken and the newest one seen are
     /// saved together, so none is taken twice, also across a restart.
     fn read_late(&mut self, state: &mut State, index: usize, ask: Option<&Ask>, to: &Target) -> Result<(), CallError> {
         let post = state.posts[index].clone();
         let what = format!("{} {} in {}", post.kind.noun(), post.ask, post.session);
-        let mut replies = match self.slack.replies(to, &post.ts, post.seen.as_deref()) {
+        let mut replies = match self.slack.replies(to, post.root(), post.seen.as_deref()) {
             Ok(replies) => replies,
             // The card was deleted: its own end, not the route's failure.
-            Err(CallError::Failed(e)) if e.contains("thread_not_found") || e.contains("message_not_found") => {
-                log_line(&self.state_path, &format!("the message of {} is gone from Slack; its thread is not read again", what));
+            Err(e) if is_gone(&e) => {
+                let whose = if post.thread.is_some() { "the card whose thread it is in" } else { "its message" };
+                log_line(&self.state_path, &format!("{} of {} is gone from Slack; its thread is not read again", whose, what));
                 state.posts[index].gone = true;
                 return self.save(state);
             }
             Err(e) => return Err(e),
         };
-        replies.retain(|r| newer(&r.ts, &post.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)));
+        let until = next_in_thread(state, &post);
+        replies.retain(|r| owns_reply(&post, until.as_deref(), &r.ts));
         if replies.is_empty() {
             return Ok(());
         }
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
             if !twapps_own(&post, &reply.text) {
-                if reply.user != post.owner {
+                if !post.may_answer(&reply.user) {
                     log_line(&self.state_path, &format!("ignored a reply from {} on {}", reply.user, what));
                 } else {
                     let link = match reply_link(&post, &reply.ts) {
@@ -2323,10 +2908,11 @@ impl<S: Slack> Engine<S> {
                     };
                     // The answer itself, when the window quit between
                     // recording it and noting the reply as seen.
-                    let answer = ask.and_then(|a| a.source.as_deref()).is_some_and(|s| s == source(&post.owner, &link));
+                    let answer = ask.and_then(|a| a.source.as_deref()).is_some_and(|s| s == source(&reply.user, &link));
                     if !answer {
                         log_line(&self.state_path, &format!("a later reply on {}: {}", what, link));
-                        let reply = LaterReply { ts: reply.ts.clone(), text: unescape(&reply.text).trim().to_string(), link };
+                        let user = (reply.user != post.owner).then(|| reply.user.clone());
+                        let reply = LaterReply { ts: reply.ts.clone(), text: unescape(&reply.text).trim().to_string(), link, user };
                         state.posts[index].late.push(Late { reply, kept: false, told: false, told_kept: false, sent: false });
                     }
                 }
@@ -2388,7 +2974,7 @@ impl<S: Slack> Engine<S> {
         let kept = !runs && new.iter().any(|l| !l.sent);
         let text = late_told(&new, from.session, post.kind, kept, dir.is_dir());
         let to = post.target();
-        self.slack.reply(&to, &post.ts, &text)?;
+        self.slack.reply(&to, post.root(), &text)?;
         let entry = &mut state.posts[index];
         for late in entry.late.iter_mut().filter(|l| due(l)) {
             late.told = true;
@@ -2427,7 +3013,7 @@ impl<S: Slack> Engine<S> {
         let mut passed = false;
         let mut outcome = Ok(None);
         for click in clicks {
-            let answer = if click.user == post.owner { clicked(ask, &click.action, &click.value) } else { None };
+            let answer = if post.may_answer(&click.user) { clicked(ask, &click.action, &click.value) } else { None };
             let Some(answer) = answer else {
                 log_line(&self.state_path, &format!("ignored a click on {} by {} on {} {} in {}", click.action, click.user, ask.kind.noun(), ask.id, post.session));
                 state.posts[index].clicks_seen = Some(click.at.clone());
@@ -2441,7 +3027,7 @@ impl<S: Slack> Engine<S> {
                     self.slack.permalink(to, &post.ts)
                 }
             };
-            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &link, false));
+            outcome = link.and_then(|link| self.record(state, index, dir, ask, if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done }, &answer, &click.user, &link, false));
             if outcome.is_ok() {
                 state.posts[index].clicks_seen = Some(click.at.clone());
                 passed = true;
@@ -2560,7 +3146,7 @@ impl<S: Slack> Engine<S> {
         self.save(state)?;
         let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
         let comment = format!("File for this {}: {}", ask.kind.noun(), names.join(", "));
-        let result = self.slack.attach(to, &post.ts, &files, &comment);
+        let result = self.slack.attach(to, post.root(), &files, &comment);
         let entry = &mut state.posts[index];
         match result {
             Ok(()) => {
@@ -2619,18 +3205,21 @@ impl<S: Slack> Engine<S> {
     /// it to be read again.
     fn read_thread(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, to: &Target) -> Result<Option<Ask>, CallError> {
         let post = state.posts[index].clone();
+        let until = next_in_thread(state, &post);
         let mut replies: Vec<Reply> = self
             .slack
-            .replies(to, &post.ts, post.seen.as_deref())?
+            .replies(to, post.root(), post.seen.as_deref())?
             .into_iter()
-            .filter(|r| newer(&r.ts, &post.ts) && !twapps_own(&post, &r.text) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| owns_reply(&post, until.as_deref(), &r.ts) && !twapps_own(&post, &r.text))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
-            let skip = if reply.user != post.owner {
+            let skip = if !post.may_answer(&reply.user) {
                 Some(format!("ignored a reply from {}", reply.user))
             } else if reply.text.trim().is_empty() {
                 Some("ignored a reply with no text".to_string())
+            } else if reply.user == post.owner && addresses_someone(&reply.text) {
+                Some("ignored a reply that opens by addressing someone (a question to them, not an answer)".to_string())
             } else if ask.kind == AskKind::Action && !says_done(&reply.text) {
                 Some("a reply that does not say done".to_string())
             } else {
@@ -2643,7 +3232,7 @@ impl<S: Slack> Engine<S> {
             }
             if ask.kind == AskKind::Approval && says_yes(&reply.text) {
                 // Only the button names the command it approves.
-                self.slack.reply(to, &post.ts, NOT_APPROVED)?;
+                self.slack.reply(to, post.root(), NOT_APPROVED)?;
                 log_line(&self.state_path, &format!("a reply that says yes to {} {} in {}: pointed to the button", ask.kind.noun(), ask.id, post.session));
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
@@ -2658,7 +3247,7 @@ impl<S: Slack> Engine<S> {
                 None => self.slack.permalink(to, &reply.ts)?,
             };
             // Past the reply only once it is recorded.
-            let recorded = self.record(state, index, dir, ask, status, &answer, &link, true)?;
+            let recorded = self.record(state, index, dir, ask, status, &answer, &reply.user, &link, true)?;
             // One the item closed before is left for `read_late`.
             if recorded.is_some() {
                 state.posts[index].seen = Some(reply.ts.clone());
@@ -2672,7 +3261,8 @@ impl<S: Slack> Engine<S> {
                     Some(link) => link.clone(),
                     None => self.slack.permalink(to, &post.ts)?,
                 };
-                return self.record(state, index, dir, ask, AskStatus::Done, "", &link, true);
+                let owner = post.owner.clone();
+                return self.record(state, index, dir, ask, AskStatus::Done, "", &owner, &link, true);
             }
         }
         Ok(None)
@@ -2683,8 +3273,14 @@ impl<S: Slack> Engine<S> {
     /// not be recorded, so the reply is read again. With `acknowledge` the
     /// thread is told; a click shows on the card itself.
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
-        let recorded = close_from_slack(dir, ask, status, answer, &state.posts[index].owner, link);
+    fn record(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
+        let recorded = close_from_slack(dir, ask, status, answer, user, &state.posts[index].owner, link);
+        self.take_recorded(state, index, dir, ask, recorded, link, acknowledge)
+    }
+
+    /// What `record` does with the item once it tried to close it.
+    #[allow(clippy::too_many_arguments)]
+    fn take_recorded(&self, state: &mut State, index: usize, dir: &Path, ask: &Ask, recorded: Result<Ask, String>, link: &str, acknowledge: bool) -> Result<Option<Ask>, CallError> {
         match recorded {
             Ok(recorded) => {
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, state.posts[index].session, link));
@@ -2711,9 +3307,56 @@ impl<S: Slack> Engine<S> {
     }
 }
 
-/// Close the item with an answer given in Slack, unless it closed or changed
-/// since it was read.
-fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owner: &str, link: &str) -> Result<Ask, String> {
+/// Read GitHub for an open decision that asks for an approval there, and
+/// record the first answer one of the people it asks gave under a GitHub
+/// login the route's `people:` gives them. GitHub is read with the thread,
+/// on the same schedule.
+impl<S: Slack> Engine<S> {
+    fn read_github(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, route: &SlackRoute) -> Result<Option<Ask>, CallError> {
+        let Some(on) = ask.on_github.as_ref().filter(|_| ask.kind == AskKind::Decision) else { return Ok(None) };
+        // Each person the post asks, with the login the user listed for them.
+        let people: Vec<(&asks::Asked, String)> = ask
+            .asked
+            .iter()
+            .filter(|a| state.posts[index].asked.contains(&a.id))
+            .filter_map(|a| route.person(&a.id).and_then(|p| p.github.clone()).map(|login| (a, login)))
+            .collect();
+        if people.is_empty() {
+            return Ok(None);
+        }
+        let listed = match self.github.listed(on) {
+            Ok(listed) => listed,
+            Err(e) => {
+                // GitHub's trouble is not the route's: the thread is read on.
+                log_line(&self.state_path, &format!("reading GitHub for {} {} in {}: {}", ask.kind.noun(), ask.id, state.posts[index].session, e));
+                return Ok(None);
+            }
+        };
+        let logins: Vec<String> = people.iter().map(|(_, l)| l.clone()).collect();
+        let Some(verdict) = super::on_github::verdict(on, &listed, &logins) else { return Ok(None) };
+        let Some((person, login)) = people.into_iter().find(|(_, l)| l.eq_ignore_ascii_case(&verdict.login)) else { return Ok(None) };
+        let recorded = close_from_github(dir, ask, &verdict.answer, person, &login, &verdict.link);
+        self.take_recorded(state, index, dir, ask, recorded, &verdict.link, true)
+    }
+}
+
+/// Close the decision with what `person` did on GitHub as `login`, unless it
+/// closed since it was read.
+fn close_from_github(dir: &Path, ask: &Ask, answer: &str, person: &asks::Asked, login: &str, link: &str) -> Result<Ask, String> {
+    asks::update(dir, &ask.id, |a| {
+        if !a.is_open() {
+            return Err("closed meanwhile".into());
+        }
+        a.close(AskStatus::Done, Some(answer), "github");
+        a.source = Some(format!("github:{} {}", login, link));
+        a.answered_by = Some(person.clone());
+        Ok(())
+    })
+}
+
+/// Close the item with an answer `user` gave in Slack, unless it closed or
+/// changed since it was read.
+fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, user: &str, owner: &str, link: &str) -> Result<Ask, String> {
     asks::update(dir, &ask.id, |a| {
         if !a.is_open() {
             return Err("closed meanwhile".into());
@@ -2723,14 +3366,15 @@ fn close_from_slack(dir: &Path, ask: &Ask, status: AskStatus, answer: &str, owne
             return Err("the request ended or changed".into());
         }
         a.close(status, Some(answer), "slack");
-        a.source = Some(source(owner, link));
+        a.source = Some(source(user, link));
+        a.answered_by = teammate(ask, owner, user);
         Ok(())
     })
 }
 
 /// Where an answer given in Slack came from, as `Ask::source` holds it.
-fn source(owner: &str, link: &str) -> String {
-    format!("slack:{} {}", owner, link)
+fn source(user: &str, link: &str) -> String {
+    format!("slack:{} {}", user, link)
 }
 
 /// How the error of a later reply not kept on its item starts.
@@ -2763,7 +3407,7 @@ const STAYS: &str = " stays as answered.";
 fn twapps_own(post: &Post, text: &str) -> bool {
     let text = text.trim();
     let late = text.ends_with(STAYS) && (text.starts_with(PICKED_UP) || text.contains(NOT_RUNNING) || text.contains(NOT_THERE));
-    late || text == NOT_APPROVED || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
+    late || text == NOT_APPROVED || post.reminded.iter().any(|r| unescape(r.trim()) == unescape(text)) || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
 }
 
 /// What the thread is told about these later replies. `kept` when the
@@ -2807,23 +3451,26 @@ fn late_message(post: &Post, ask: Option<&Ask>) -> String {
     let new: Vec<&LaterReply> = post.late.iter().filter(|l| !l.sent).map(|l| &l.reply).collect();
     let noun = post.kind.noun();
     let head = if new.len() == 1 { "A later reply in Slack".to_string() } else { format!("{} later replies in Slack, in order,", new.len()) };
+    let asked = |user: &str| ask.and_then(|a| a.asked.iter().find(|p| p.id == user));
     let replies: Vec<String> = new
         .iter()
         .map(|r| {
             let words = if r.text.is_empty() { "(a reply without text, such as a file; open the link to see it)" } else { &r.text };
-            format!("Reply: {}\n(From {})", words, source(&post.owner, &r.link))
+            let user = r.user.as_deref().unwrap_or(&post.owner);
+            let who = match r.user.as_deref() {
+                None => "Reply".to_string(),
+                Some(id) => format!("Reply from {} (Slack user {}), whom you asked", asked(id).map_or("a teammate", |p| p.name.as_str()), id),
+            };
+            format!("{}: {}\n(From {})", who, words, source(user, &r.link))
         })
         .collect();
     let approves = if post.kind == AskKind::Approval { " It approves no command: to run one, ask again with `twapp approval run`." } else { "" };
-    format!(
-        "{} on the {}: {}\nRecorded answer: {}\n\n{}\n\nThis is a note from the user on that item, which stays as answered: nothing is reopened, changed or approved.{}",
-        head,
-        noun,
-        title,
-        recorded_answer(ask),
-        replies.join("\n\n"),
-        approves
-    )
+    let note = if new.iter().any(|r| r.user.is_some()) {
+        "This is a note on that item, which stays as answered: nothing is reopened, changed or approved. A reply from someone you asked is theirs, not the user's, and covers only this question."
+    } else {
+        "This is a note from the user on that item, which stays as answered: nothing is reopened, changed or approved."
+    };
+    format!("{} on the {}: {}\nRecorded answer: {}\n\n{}\n\n{}{}", head, noun, title, recorded_answer(ask), replies.join("\n\n"), note, approves)
 }
 
 fn later(at: &str, than: &str) -> bool {
@@ -2848,7 +3495,9 @@ fn together(messages: Vec<String>, replies: bool) -> String {
 fn reply_link(post: &Post, reply_ts: &str) -> Option<String> {
     let parent = post.permalink.as_deref()?;
     let (base, last) = parent.rsplit_once('/')?;
-    last.starts_with('p').then(|| format!("{}/p{}?thread_ts={}&cid={}", base, reply_ts.replace('.', ""), post.ts, post.channel))
+    // A card posted in a thread has a link with its own query.
+    let last = last.split('?').next().unwrap_or(last);
+    last.starts_with('p').then(|| format!("{}/p{}?thread_ts={}&cid={}", base, reply_ts.replace('.', ""), post.root(), post.channel))
 }
 
 /// A Slack ts (`<seconds>.<microseconds>`) in order: compared as numbers, not
@@ -3200,6 +3849,13 @@ fn route_json<'a>(route: &'a SlackRoute, state: &'a State) -> RouteJson<'a> {
     }
 }
 
+/// When a route posts, unless that is at once.
+fn when_words(route: &SlackRoute) -> Option<String> {
+    (route.when == SlackWhen::Away).then(|| {
+        format!("asks are posted only while you are away from the Mac ({} minutes idle, screen locked or asleep, or writing through Remote Control); until then the window shows them", route.away_after)
+    })
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -3239,6 +3895,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     let condition = entry.map_or("ok", RouteState::condition);
                     println!("Slack: {}{}", route.label(), if condition == "ok" { String::new() } else { format!(" ({})", condition) });
                     println!("  route {}: slck profile {}, channel {}, answers from {} only, permission dialogs {}", route.name, route.profile, route.channel, route.owner, on_off(route.permission_dialogs));
+                    if let Some(when) = when_words(&route) {
+                        println!("  {}", when);
+                    }
                     if let Some(error) = entry.and_then(|e| e.error.as_ref()) {
                         println!("  {}", error.message);
                     }
@@ -3286,6 +3945,9 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
                 println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons);
+                if let Some(when) = when_words(route) {
+                    println!("  {}", when);
+                }
                 if let Some(error) = &entry.error {
                     println!("  {} at {}: {}", if error.stopped { "stopped" } else { "failing, retried" }, error.at, error.message);
                     if error.stopped {

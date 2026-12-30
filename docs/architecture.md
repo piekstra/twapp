@@ -286,9 +286,23 @@ time or inode changed. The file of a run that is not running
 (ended, lost or unknown), and a file that is not a feed, is removed 24 hours
 after its last write.
 
+A command that reads a pull request's checks (`gh pr checks`, usually with
+`--watch`) gets those checks as its feed (`status/gh_runs.rs`), unless a
+program's own feed already describes it. The pull request is the last `gh pr
+checks` in the command: a pull request URL, or a number with `-R`/`--repo`, or
+else the repository of a pull request URL with that number elsewhere in the
+command. Plain shell assignments earlier in the command (`r=owner/repo; ... -R
+$r`) are expanded first. One without a repository (the working directory's) is
+not read. The window reads `gh pr view --json title,url,statusCheckRollup` on
+the same schedule as a run below. Each check is a record, failed, waiting and
+unfinished ones first; a skipped check, and an older run of a check that ran
+again, are left out. The checks have ended when every one has finished, and
+none yet (just after a push) counts as still to come. The progress is the
+share of checks finished, and the pull request's checks page is its link.
+
 A command that waits on a GitHub Actions run (`gh run watch`, or a script that
-starts a workflow and waits) gets the run's jobs as its feed
-(`status/gh_runs.rs`), unless a program's own feed already describes it. The
+starts a workflow and waits) gets the run's jobs as its feed, unless a
+program's own feed already describes it. The
 run is the last `https://github.com/<owner>/<repo>/actions/runs/<id>` in the
 command or in the last 64 KiB of its output file, which `gh workflow run` and
 `gh run watch` print. The window reads the run and its jobs with `gh api` on a
@@ -523,7 +537,8 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
-`--attach <file>` (decisions and actions, repeatable) records files the user
+`--attach <file>` (decisions and actions, and `approval run`, repeatable;
+an approval's are staged under the id `add_approval` gives it) records files the user
 needs to see: `attachment_paths` resolves each from the current directory and
 refuses a missing path, a directory, more than `ATTACH_MOST` (10) files, one
 past `ATTACH_BYTES` (20 MB), and anything that is not a picture or a video.
@@ -556,7 +571,11 @@ left under the old place (`moved_copy`: the old session directory must be
 gone, so an asks file cannot pull in a live session's files). The window shows the files under the item's
 context, a picture as a thumbnail (read with `read_file_base64`, pixel art
 drawn sharp) and a video by its type, and a click opens one in the file
-preview.
+preview. The preview plays MP4, MOV, WebM, M4A, MP3 and WAV files, read whole
+as raw bytes (`read_media`) into an object URL, up to the size `--attach`
+allows. **Open in player** hands the file to the Mac's own player
+(`open_media`, which takes only such files, links followed: `open` would start
+a program).
 
 Every write of an asks file (`add`, `update`, `remove`) holds
 `~/.local/state/twapp/asks.lock` while it reads, changes and saves, since the
@@ -616,7 +635,7 @@ binary (`~/.config/twapp/bin/twapp` points into the app), so they differ only
 between an install and the window's restart. Meanwhile a window from before
 `wait` ignores `delivered_at` and pastes the answer as well, and its own
 writes drop `waiter` and `delivered_at`, which turns the handoff off for that
-item: the session may be told twice, never not at all.
+item: the session may be told twice. One case can tell it not at all: a decision answered in the window while a wait runs is pasted later only by the running window (below), so a window that quits within those seconds while the wait also ends without printing leaves it untold; the answer still shows in the window and in `twapp decision list`.
 
 - **Window.** The panel's For you line counts a session's open items and
   opens them in the session details dialog; the
@@ -624,23 +643,92 @@ item: the session may be told twice, never not at all.
   decision by name, otherwise counts), in the pressing color only for a
   command, an approval or a decision; the overview's For you section lists
   every session's items by kind and starts folded, with its head counting the
-  waiting programs, approvals and decisions (`hub/forYou.ts`); opened, it starts
+  waiting programs, approvals and decisions (`hub/forYou.ts`), with decisions
+  that ask a teammate counted apart as waiting on teammates, listed in their
+  own Waiting on teammates group and never popped up on the card
+  (`hub/cardItems.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
-  into its input with a bracketed paste for the user to submit; to a Codex
+  into its input with a bracketed paste for the user to submit, unless a
+  `wait` on it runs: that wait gives the agent the answer, so the window
+  pastes it only if the wait ends without taking it (`delivered_at` unset) or
+  has not taken it ten seconds after the answer (`Ask::left_to_wait`, the rule the Slack engine follows too; `paste_unless_taken`). That deferred paste lives only in the running window: a window that quits within those seconds pastes nothing, and the wait, when it is still running, still gives the answer; to a Codex
   session every such outcome is sent as under **Codex sessions** above. An action's
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session
   with the command typed in and not run, which works the same for every
-  harness. An action is marked done, optionally with a note pasted the same
-  way. A follow-up can
+  harness. While the session's agent runs, a one-line command can also be
+  typed into the session's own prompt (`hub_run_in_session`,
+  `Hub::type_shell_command`) as the harness's shell command, so the agent
+  sees its output: the harness's `AgentProvider::shell_prefix` (`!` in all
+  three) typed as a key, which switches its input to shell mode, then the
+  command pasted, for the user to run with Enter. It is typed only at an
+  empty prompt with the turn ended, and marks the prompt in use so nothing
+  else is pasted over it. An action is marked done, optionally with a note
+  pasted into its input as a bracketed paste like a decision's answer, or,
+  when its session runs, handed back once its command was read to the end: closed as done by the user with the note `asks::HANDED_BACK`
+  (`Ask::handed_back`; the session's own `action done` closes as the agent
+  and refuses that note, so it cannot grant itself the go-ahead), and its message
+  (`Ask::message`, which `action wait` also delivers) is "Do this yourself,
+  you have my go-ahead: ..." with its exact command. The context is left
+  out: the session wrote it, and it is not the user's go-ahead. A follow-up can
   start a new session named after it, with the follow-up as its prefilled
   prompt, or, when its own session runs, be pasted into that session as
   "Go ahead with the follow-up you recorded: ..."; either marks it picked up.
+- **The card.** `hub/AskCard.tsx` shows open decisions, live approval
+  requests and due actions of every session over the terminal, one at a time
+  (`hub/cardItems.ts` picks and orders them), with the list's own row
+  (`AskRow`, `compact`), so an answer takes the same path. An action's `after`
+  is free text; it is due when it names no condition, or a date or time that
+  has come (`isDue`). Permission dialogs reach the window apart from the asks
+  (`SessionView.dialogs`) and show on the card alone, except in the session on
+  screen, which shows the dialog itself. When the card moves the window to
+  another session (its session name, or an answer sent into that session),
+  the terminal's edge flashes in that session's color and
+  `hub/SwitchNote.tsx` sits under the card (which stays where it was, under the pointer) for six seconds (held while the
+  pointer or the keyboard is on it) with the session's name and Back (`⌘[`),
+  said on a status line that is always there; a move the user makes anywhere
+  else, or the overview, ends it (`hub/switchMove.ts`, wired by
+  `hub/useSwitchMove.ts`, which reads the selection when the move happens:
+  an answer's move comes only after its request returns). Three rules keep a click or a key from
+  landing by accident:
+  - A press on the card is kept from moving the focus, apart from text fields
+    and text to select; only `⌘⇧A` focuses it. When its item goes while the
+    keyboard is in it, the focus stays on the card, and goes back to the
+    terminal only after the user's own act there.
+  - Clicks of the mouse do nothing until an item has shown for `ARM_MS`; one
+    from the keyboard counts, since a new item takes the focus off its button. The item's
+    `updated_at` counts, so an item the agent changes starts again.
+  - Approve on a command longer than its box waits until the box was scrolled
+    to its end.
+
+  Items last raised over a week ago, and those of suspended sessions, form an
+  older group that opens only on request (`isOlder`). Adding an item again
+  sets its `updated_at` and brings it back.
+
+  "Check these" (`hub_check_asks`, `gui/ask_check.rs`) asks the older ones'
+  sessions whether each still stands. One loop takes one session at a time: a
+  suspended one is woken through the gate that waking after a restart uses
+  (`LastActive::admit`: its limits, one start at a time and one pause for
+  both), and one that works on a turn waits without holding
+  up the others. Once it is ready it gets one message naming its asks, and
+  settles each with `twapp decision keep <id>` (`stands_at`) or `drop`;
+  raising one again counts as `keep`. The window closes no ask itself. When
+  the turn has ended, however late, a session woken for this is suspended
+  again (`put_back`), unless the user opened it or wrote to it through Remote
+  Control. A session that stops, sits at a prompt for a minute or gives
+  no answer in 10 minutes is named in the result, and its asks stay as they
+  were. A run is kept in memory only, so quitting the window ends it
+  and leaves a session it woke awake. `stands_at`
+  brings an ask back to the card for a week, also from a suspended session.
+
+  Later keeps the ids it set aside in `localStorage` (`twapp-asks-aside`), so
+  a restart of the window does not open the card on them again.
 - **Waiting programs.** An action in a session's status feeds (a release's
   gate and the command that approves it) is also listed under For you, above
-  the recorded items, with the program that asks, why, and its command to copy
-  or open typed into a shell tab (`hub/feedWaits.ts`). It is read from the
+  the recorded items, with the program that asks, why, and its command to copy,
+  open typed into a shell tab or type into the session's prompt as above
+  (`hub/feedWaits.ts`). It is read from the
   session's runs and stored nowhere, so it goes when the program moves on, and
   it is left out when the agent recorded an item with the same command.
 - **Journal.** A day's facts include the items raised or closed that day,
@@ -660,6 +748,12 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   holds in memory, never one read back. `take` uses the approval under the
   asks lock: the request must be unchanged, closed by `user` or `slack`, and
   not used before (`delivered_at`). How the command ended goes into `result`.
+  While it runs, the waiter reads the session's status feeds every few
+  seconds and keeps the runs whose process is the command's or below it
+  (`FeedsReader::runs_below`), a run once found staying its after its process
+  ends. Their runs and steps go into `stages`, changed at most every 30
+  seconds (the first and the last at once), so the Slack card that shows them
+  under its outcome is edited in place no more often.
   It first asks the window `prompting`, so a window from before approvals
   refuses the request instead of showing it nowhere.
 - **Ending.** A request is `live` while its process runs and its time is not
@@ -694,8 +788,8 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
   only once the dialog has stood for `DIALOG_GRACE`, and withdraws the request
   after two looks in a row that find no prompt. With several dialogs in one
   session, a request can outlive its own; an answer to it then does nothing.
-  Such a request (`dialog`) is not listed in the window, where the session
-  shows the dialog itself. It also ends when the harness that asked is gone.
+  Such a request (`dialog`) is not listed under For you, since the session
+  shows the dialog itself; the card shows it over other sessions. It also ends when the harness that asked is gone.
   The tools covered are `DIALOG_TOOLS`: Bash, the web tools, and those that
   start, message or stop agents, run skills or set schedules, each shown with
   its whole input. Left out are the file tools, whose input is the file's
@@ -730,6 +824,53 @@ in `config.yaml` sets at least one route.
   `twapp status` print and the panel shows as a `+N` badge while the route
   is failing or stopped, and the first
   pass to see it logs it to `slack.log`. Put the narrower route first.
+- **Away or at the Mac.** A route with `when: away` (`SlackWhen`; set for the
+  section or a route) posts only while the user is away. Each pass reads the
+  signals once (`Host::signals`) and `cli/presence.rs` judges them for each
+  route's `away_after`: a locked screen, a sleeping display, a Remote Control
+  message newer than the last input, or input older than the limit. Anything
+  unknown is away. `gui/presence.rs` reads them from CoreGraphics, none of
+  which needs a permission: `CGEventSourceSecondsSinceLastEventType` on the
+  hardware state, `CGSessionCopyCurrentDictionary` (the screen lock, and
+  whether another user has the screen) and `CGDisplayIsAsleep`. Claude Code
+  has no field for where a message was written, but its transcript marks what
+  Remote Control queued with `queueSkipSlashCommands`, which nothing typed in
+  the terminal carries (`status/claude.rs`, `by_remote_control`). A message
+  taken up in the middle of a turn has no mark, and then the idle limit
+  decides. Should Claude Code drop the mark, only that sign is lost.
+
+  A decision that asks teammates is not kept back, since it is for someone
+  other than the user at the Mac. An item kept back is not recorded: `post_new` passes over it, and the first
+  pass that finds the user away posts it as new. `RouteShown.held` and
+  `posted` tell the window which items were kept back and which have a card.
+  The card's older group has no part in this: whatever its age, an ask that is
+  still open is posted, since none waits longer than the user stays at the
+  Mac, and one from a suspended session is posted as `always` posts it.
+  Items already posted are followed as ever. `slack.log` records each change
+  between away and at the Mac, with its sign.
+- **Reminders.** A route's `remind:` (`SlackRemind`, on by default: 3 hours
+  after the post, then every 24, at most 3, none between 22:00 and 08:00
+  local time, and none for a post over `REMIND_WITHIN`, 7 days, old, so
+  turning it on over old items mentions nobody about each at once) has `follow` reply in an open item's thread with a mention of
+  the owner and of whom the decision asks (`reminder`), since a reply alone
+  notifies nobody who does not follow the thread. `remind_due` judges it from
+  `Post.posted_at`, `reminded_at` and `reminders`, with the local time from
+  `Engine::local_time`; a route that holds asks while the user is at the Mac
+  holds its reminders too. The count, time and text are saved before the
+  call. A call that failed puts them back, so the reminder is tried again
+  once the route's calls go again; one that hung or confirmed nothing
+  (`Hung`, `Unsure`) may have posted, so it keeps them and is not sent again,
+  as with the whole of a command. `twapp decision bump` writes one file per
+  request into `bump/` beside the state file (`request_bump`), so two never
+  overwrite each other. Each pass reads them (`pending_bumps`) and posts one
+  reminder for an item's requests at once, quiet hours and the count aside,
+  setting `reminded_at` only; the files go once it is posted, or the item
+  closes, so a window that quits first posts it when it is back.
+  `Post.reminded` keeps each reminder's text, which `twapps_own` matches
+  exactly, so a reminder posted under the owner's name is never read as their
+  answer and the same words typed by a person still are. A build from before
+  reminders does not know them: going back to one with a reminder unread in
+  an open item's thread would read it as the owner's reply.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,
@@ -737,20 +878,33 @@ in `config.yaml` sets at least one route.
   - a header with the title;
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
-  - the context, cut at 2000 characters;
+  - the context, cut at 2000 characters; one over 400 characters with more than one paragraph shows its first paragraph and "More in this thread", linked to a reply holding the whole of it split into sections (`folded`, `context_reply`, `Post::whole_context`), posted once the way a long command is but holding back no buttons (until it is posted the card says it is on its way; an unconfirmed send says it may be in the thread and is in the window, and `twapp slack resume` sends it again; one Slack refused, or an item closed first, points to the window), and never for an approval `kept_back` keeps the words of, with each `http(s)` address in it
+    a link labeled by what it points at (`links.rs`: `owner/repo#12` for a
+    pull request, `owner/repo 1.0…1.2` for a comparison, `KEY-1 (site)` for
+    Jira, `project!12 (host)` for GitLab, else the whole host and the path
+    cut). A label never hides where the link goes: only `github.com` drops
+    out, and an address with a user name before its host or a path segment
+    a browser would resolve (`..`, `%2e`) is not given a short label. The
+    rest stays escaped, so only an address twapp found becomes a link;
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
+  - the After and Ref notes, linked the same way, and a line linking the
+    addresses in the title and the command, which Slack shows as plain text
+    (at most eight, each once);
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being
     uploaded, maybe there (an upload that did not confirm), or not there and
     to be seen in the twapp window (gone, refused, failed, or the item
     closed first), so the card never names files Slack lacks;
-  - a footer saying how to answer, mentioning the owner.
+  - a footer saying how to answer, mentioning the owner, or for a decision
+    that asks teammates (`Ask::asked`), mentioning them and saying that
+    their reply or click answers it.
 
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
-  (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
+  (`&`, `<`, `>`), so it cannot mention anyone or form a link of its own
+  (only an address `links.rs` found becomes one, with twapp's label), and every
   field is cut to Block Kit's limits after escaping, never inside an escape;
   an option's room leaves out its number, its answer mark and the "and N
   more" after the thirtieth. `Card::over_limits` checks the assembled card
@@ -767,15 +921,47 @@ in `config.yaml` sets at least one route.
   since slck 3.2.93 reads an edit's blocks no other way.
 - **Answers.** A post's thread is read every minute for a day, then every
   five minutes, from the newest reply already seen. Only a reply whose user
-  id is the owner of the route the item was posted on counts, read with that
+  id is the owner of the route the item was posted on, or one of the
+  teammates the post asks (`Post::asked`, `Post::may_answer`), counts, read with that
   route's profile in its channel; others are logged to `slack.log`. The
   owner's first reply with text answers a decision (a number or an option's
-  words pick that option). On an approval request, a reply denies it and carries
+  words pick that option), unless it opens with a mention (below). On an approval request, a reply denies it and carries
   what to change, and one that only says yes is answered with a pointer to the
   button. Actions are not posted; one posted by a release up to v0.6.233
   has no buttons and still closes on "done" or a check mark reaction. The
   answer is recorded with `closed_by: slack` and `source: slack:<user id>
-  <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
+  <permalink>`, and a teammate's with `answered_by`, so `Ask::message` names
+  it as theirs and as covering only that question, never as the user's.
+  Whom a post asks is the item's `asked` filtered by the route's `people:`
+  on every pass (`as_route_allows`), and only a decision asks anyone: the
+  asks file is the session's to write, so an id the user did not list, or
+  one written into an approval request, is logged and neither mentioned nor
+  heard, and an approval with `answered_by` set approves nothing. `decision
+  add --ask codeowners:<PR URL>` or `environment:<owner/repo>:<name>`
+  (`cli/reviewers.rs`) fills `asked` from GitHub when the item is added: the
+  CODEOWNERS rules (base branch; last matching rule wins, gitignore-style
+  patterns) for the changed files plus requested reviewers, or the
+  environment's `required_reviewers`; teams expand through the org's team
+  members, logins match `people:` `github:` entries, and the author and the
+  `gh` login are dropped. The result is stored like named people, so the
+  pass's `people:` filter still applies. A decision added with `--on-github`
+  (`cli/on_github.rs`) carries `on_github`, pinned when added: a pull
+  request's head commit, or the environments a workflow run waits on. Its
+  context gets the line saying where to approve. Whenever the thread is due and
+  no reply answered, `read_github` reads the pull request's reviews or the
+  run's approvals through `Engine::github` (`gh`; a fake in tests). It takes
+  the first answer by a person the post asks under the `github:` login their
+  `people:` entry gives: an approval only at the pinned commit (each person's
+  latest non-comment review), a change request at any commit, or an approval
+  or rejection of the run covering the pinned environments, leaving out as
+  many of each answer as the run listed when pinned (`prior`), since GitHub
+  keeps one list across a run's attempts. It records that
+  answer with `closed_by: github`, `source: github:<login> <link>` and
+  `answered_by`, so `Ask::message` names it as that person's act on GitHub
+  and as no go-ahead from the user. A failed GitHub read is logged and leaves
+  the route alone. The teammate needs no twapp: nothing runs under their
+  identity except what they do on GitHub themselves. Once an
+  answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended
   (agents it started may still work) and nothing is typed. What the terminal
@@ -788,13 +974,23 @@ in `config.yaml` sets at least one route.
   sent in one message, so one that was busy for long does not take a turn for
   each. An approval's answer is not sent: the process that asked reads it. A post
   whose route was removed or changed is not read again.
+- **Follow-ups in the thread.** A new item from a session, made at most an
+  hour (`FOLLOW_UP_MINUTES`) after one of its cards on the same route was
+  answered, and while no card in that thread is still open, is posted in that
+  card's thread instead of the channel (`follows`, `Post::thread`), so a question asked again after a reply, or the next step
+  after an approved run, stays with what it follows. Everything a card sends
+  to its thread (the whole command or context, files, acknowledgements) goes
+  to that thread's root (`Post::root`), and each card takes only the replies
+  newer than itself and older than the next card in the thread
+  (`next_in_thread`), so an answer to the follow-up is no later reply on the
+  card before it.
 - **Replies after the answer.** An answered item's thread is read for 48
   hours after its card closed (`LATE_FOR`), however it was answered: every
   two minutes for an hour, then every ten. These reads take at most two of a
   pass's five, after the open cards' reads, and never bring the next pass forward. The
   pass that finds the answer reads the thread too when it was due, and a
   thread whose approved command runs is read as an open one. Each reply by
-  the owner newer than `seen` goes on the post (`Post::late`), in one save
+  the owner or a teammate the post asks newer than `seen` goes on the post (`Post::late`), in one save
   with `seen`, so none is taken twice, also across a restart. The reply that
   was the answer is recognised by `Ask::source` should the window have quit
   before it saved `seen`. A reply found while the item closed elsewhere is
@@ -805,13 +1001,19 @@ in `config.yaml` sets at least one route.
     line says that they are kept and sent once the session is opened;
   - sent to the session as an answer is, at most once and after the item's
     own answer (`late_message`): the title, the recorded answer, the words
-    and the link, and that the item stays as answered. Nothing in this path
+    and the link, and that the item stays as answered. A teammate's reply is
+    named as theirs (`LaterReply::user`). Nothing in this path
     can change an item's status or answer.
 
-  Other people's replies are logged. twapp's own are known by their
-  wording (`twapps_own`), for a profile that posts as the owner. When the card's
-  message was deleted in Slack, its thread is not read again (`gone`) and
-  the route carries on. Actions are not read after they close.
+  An owner's reply that opens with a mention (slck shows it as `@Name`, or
+  `<@U...>`) asks that person in the thread and is logged, not taken as the
+  answer to a decision or as denying an approval (`addresses_someone`); a
+  teammate's reply is not checked, since it may mention the owner. Other people's replies are logged. twapp's own are known by their
+  wording (`twapps_own`), for a profile that posts as the owner. When the message at
+  the root of a card's thread (`Post::root`: the card itself, or the card a
+  follow-up was posted under) was deleted in Slack, the thread is not read
+  again for any card in it (`gone`), a new item that would follow it goes to
+  the channel, and the route carries on. Actions are not read after they close.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
   -o table`. That command reads the file the profile's
@@ -824,8 +1026,8 @@ in `config.yaml` sets at least one route.
   without options has none. When it fails (no listener runs for the
   profile, or slck predates clicks), the cards carry none, and the next
   pass edits them to match; `slack.log` records each change, and `twapp
-  slack status` shows each route's state. The owner's first click that
-  answers the item is recorded like a reply, with the card's permalink as
+  slack status` shows each route's state. The first click by the owner or
+  a teammate the post asks that answers the item is recorded like a reply, with the card's permalink as
   its source. A pick counts only while option `n` is still the option the
   button showed (its value), so a click on a card not yet edited to the
   item's new options answers nothing. Other people's clicks and clicks that
@@ -985,7 +1187,11 @@ in `config.yaml` sets at least one route.
   - `state.json`: each route's settings, start and last error; each post's
     route, message ts and permalink, the newest reply seen, and an answer
     waiting for its session; and the unconfirmed sends;
-  - `slack.log`: posts, answers and ignored replies.
+  - `slack.log`: posts, answers and ignored replies;
+  - `bump/`: one file for each `twapp decision bump` not yet posted.
+
+  Each post in `state.json` also keeps its reminders: how many the route
+  posted, when the last one went, and their texts.
 
   A `state.json` that does not parse is moved aside as
   `state.json.bad-<seconds>` and logged, and posting starts afresh from
@@ -1264,7 +1470,7 @@ once it is done. `quick_task` in `.twapp-session.json` marks it, and
 - **Watchers.** A command that only waits for something to happen may run
   for days, so it is not shown as work. `isWatcher` (`hub/runs.ts`) takes a
   monitor, a known waiting command (`twapp decision wait`, `twapp action
-  wait`, `twapp blocker wait`, `slck watch wait`, `slck watch listen`), and a background command whose description
+  wait`, `twapp decision add --wait`, `twapp action add --wait`, `twapp blocker wait`, `slck watch wait`, `slck watch listen`), and a background command whose description
   starts with "Wait for" or "Watch" and names no end ("until"), and one that
   sleeps in a loop until a time (`hub/waits.ts`), until that time comes: what
   it does next is work. A command with no description that waits in such a
@@ -1445,12 +1651,15 @@ points at `twapp blocker`, `twapp decision`, `twapp action`, `twapp followup`,
 `twapp-switch-login` skill to `~/.claude/skills/twapp-switch-login`, when their
 content differs from the built-in copy.
 
-The context is fixed for the life of the harness process, so an agent started
-by an older twapp, or by hand in the main tab, does not know commands added
-since. The status poll reads each harness process's command line once per
-process and sets `stale_context` on the session when it lacks the current
-`SESSION_CONTEXT`; the panel then offers Restart, which resumes the same
-conversation with the current text.
+The context is fixed for the life of the harness process. An agent started
+by an older twapp hears what changed from `skills/twapp/CHANGES.md` once it
+waits for input out of view (`gui/instructions.rs`, see Instructions
+changed), so it needs no restart. One started without the
+context at all (by hand in the main tab) does not know twapp's commands: the
+status poll reads each harness process's command line once per process and
+sets `stale_context` on the session when it lacks the context's opening
+sentence (`CONTEXT_OPENING`); the panel then offers Restart, which resumes the
+same conversation with the current text.
 
 ## Blockers
 
@@ -1567,7 +1776,8 @@ opens and when one was found or fetched since.
 A pull request link anywhere in the window (a pull request card, a note or
 summary, the Board, a terminal) opens the review view (`hub/PullView.tsx`)
 instead of the browser: `openLink` in `hub/pullLinks.ts` sends a URL that
-`pullUrl` recognizes there and any other URL to the browser. A link into the
+`pullUrl` recognizes there, a possible ticket to the ticket view (below), and
+any other URL to the browser. A link into the
 pull request already on screen, such as a comment's anchor, goes to the
 browser, which can scroll to it. The view loads on first use, since it
 carries an HTML parser.
@@ -1578,6 +1788,23 @@ where it stands (`standing` in `hub/pullSummary.ts`: conflicts, failing
 checks, requested changes, open threads, then what waits and what is done),
 its deployments, the description with its pictures taken out, the pictures
 as a gallery, and the latest comments and reviews.
+
+What a description says about itself shows as chips under the head, on every
+tab, and is left out of the overview's description (`hub/pullMeta.ts`): the
+`Key: value` lines its last paragraphs consist of (git's trailer form, such
+as `Requires-Deployed: owner/repo#12` or `Model: ...`; a value over 120
+characters is prose and ends the run), and a first heading that is only a
+link, such as a ticket, with a reference link resolved from its definition.
+Hidden comment lines among the trailers (such as twapp's session marker) are
+skipped, and reference links in any value are resolved from the
+description's definitions. On GitHub, `PullView` makes an `owner/repo#12`,
+or a `repo#12` (the pull request's own owner) whose name has a lowercase
+letter, dot or hyphen, so `PR#12` stays a word, in a value a link on the pull request's own host, which
+opens the review view; one already inside a link or a code span is left as
+written. The parser knows no forge: `linkRefs` takes the forge's address
+for a pull request, which `PullView` gives as GitHub's. The overview's
+description is the text as written when nothing was taken. Lines like these in the middle
+of the text stay where they are, since there they may be prose.
 
 It reads the pull request when it opens, with `hub_pull_view`, and keeps
 nothing: `gui/pull_view/` builds one provider-neutral `PullView` and each
@@ -1691,6 +1918,21 @@ Only the session's current transcript is scanned, so pull requests from a
 conversation the session left before the window first scanned it are not
 found.
 
+### Ticket view
+
+A ticket link anywhere in the window opens the ticket view
+(`hub/TicketView.tsx`) instead of the browser: its key, title, type, status,
+assignee, priority, sprint, points, parent and description, with Open in Jira
+(or GitHub). `openLink` sends a URL that `ticketUrl` takes for a possible
+ticket (a GitHub issue, or a `/browse/KEY` or `selectedIssue=KEY` page) to
+the view, which asks `preview_ticket` (`ticket::fetch_preview`). The backend
+shows a GitHub issue, and a Jira issue only from the site jtk reads
+(`jira_base_url`, matched by host), since another site's issue with the same
+key is not the one jtk would fetch; for any other link it returns nothing and
+the view sends the link to the browser. The view opens above the review view,
+so a ticket chip in a pull request's description opens over it, and Escape
+closes the ticket first.
+
 ## Rendering cost
 
 Every hosted session keeps an xterm instance so its screen and scrollback
@@ -1769,6 +2011,30 @@ are woken (below); the rest resume only when selected.
 cannot be read asks. `step` in `gui/last_active.rs` decides each session's next
 step from what the window sees of it.
 
+### Instructions changed
+
+An agent holds the twapp skill and `hub::SESSION_CONTEXT` as they were when
+it started, so after a new build a running session does not know what
+changed. `skills/twapp/CHANGES.md`, installed beside the skill, lists the
+changes agents should act on, newest first, one dated `##` entry each, and
+its first line records the digest of the skill and the contexts it describes
+(`hub::SESSION_CONTEXT`, and `quick::CONTEXT` a quick task also gets);
+a test fails when either changes without the digest, so a change cannot ship
+without someone deciding whether it needs an entry. `gui/instructions.rs`
+keeps, in `~/.local/state/twapp/instructions.json`, the newest entry each
+session's agent knows, by heading: set when the window spawns its main tab,
+and when it is told. It reads the file once and changes it under a lock,
+writing a temporary file and renaming it; a record not renewed in 90 days is
+dropped. A recorded heading the changelog no longer has counts as no record,
+so a reworded heading does not send every entry again. Every 10 seconds it picks the first session that waits for input
+out of view (`Hub::idle_out_of_view`) and knows an older entry, and sends it
+the lines of the entries since (at most six entries) with
+`send_blocker_update`, so a Codex session gets it through `cli::owed`; a
+session with no record (started before this existed) gets the entries of the
+last 14 days. One session is told every 30 seconds, since each message
+starts a turn. A suspended or closed session is not told: it starts with the
+new instructions.
+
 ### Free disk space
 
 `gui/disk_watch.rs` reads the home folder's disk every 10 seconds with
@@ -1781,7 +2047,18 @@ only reads its file, using `at` (Unix seconds), `freed_kib` and the length of
 `removed`, and shows nothing of it when the file is missing or has another
 shape (logged once). It tells the frontend only when the
 whole GB, the level or the guard's pass changes. The panel footer shows the
-free space; below `disk.warn_below` a note says so (`DiskNote.tsx`).
+free space; below `disk.warn_below` a note says so (`DiskNote.tsx`). Its Free
+up space button (`start_disk_cleanup`) starts a quick task named "Free up disk
+space" with the reading in its brief (`disk::cleanup_brief`): find what takes
+the space on the whole disk, since each session cleans only its own files,
+delete what can be rebuilt or downloaded again and no process uses, record a
+decision for anything else, and mark itself done, which archives it. The
+user's own files and Docker volumes are named as never to delete. While the
+task this window started is open and not done (`hub::quick_task_open`), the
+button selects it instead of starting another; it is tracked by key, not by
+name, and a lock makes two clicks start one. It is window-only: an agent
+that sees the disk low cleans its own files, and the user decides when a
+session should clean the whole disk.
 
 When free space falls under a threshold, the sessions working at that moment
 (`Hub::working_sessions`) each get one message, sent once the session waits
@@ -1825,6 +2102,7 @@ long conversation) holds up no other:
 | `{"wake": {"key": "<dir>", "select": false}}` | Start a session's main terminal, resuming its conversation as selecting it does; a session not in the window is put in it first, and one whose harness exited to its shell gets a new terminal. `select` switches to it and raises the window (`twapp wake`). `changed` says whether it started. |
 | `{"set_effort": {"key": "<dir>", "name": "..."}}` | Put a hosted session in an effort; `null` takes it out (`twapp effort`). The sessions under it that share its effort follow. Taking it out is refused while its links give it an effort. |
 | `{"join_effort": {"key": "<dir>", "name": "...", "alone": false}}` | The effort a just-started session is in, its starters' included (`effort` in the reply), naming it when there is none and a name is given (`twapp work`). `alone` leaves its links out (`--separate`). |
+| `{"restore_remote_control": {"key": "<dir>", "dry_run": false, "named": false}}` | Type `/remote-control` in a session that lost Remote Control to a login change (Remote Control after a login change, below). It carries no text to type. `remote_control` in the reply is `entered`, `ready` (a dry run), `skipped` (nothing typed) or `stopped` (typed, not entered), with why. |
 | `"changed"` | Session files changed on disk; the window redraws its list (`twapp rename`). |
 | `"ping"` | Liveness check. |
 
@@ -1845,6 +2123,53 @@ take no messages from other sessions, so it returns once they run. A wake
 refused because the conversation is open in another terminal, or whose start
 fails, leaves a session it had to add out of the window again.
 
+
+### Remote Control after a login change
+
+Signing in to another claude.ai account ends Claude Code's Remote Control in
+every session on the machine. Nothing reconnects it, and a running session
+offers no way to turn it on but typing `/remote-control` there. `twapp
+remote-control restore` has the window type it. That opens the session to the
+signed-in account, so it happens only where the user had it on and a login
+change ended it.
+
+**How it ended** (`status/remote_control.rs`; seen in Claude Code 2.1.353 to
+2.1.358, not documented). `bridgeSessionId` in `~/.claude/sessions/<pid>.json`
+is an id while connected, null once it has been on and is off in that process,
+and missing when it was never on in it. Null follows both a login change and a
+disconnect by the user, so the transcript's last record about Remote Control
+decides:
+
+| Record | Means | Restored |
+|---|---|---|
+| `system`/`informational`, "Remote Control disconnected — signed-in claude.ai account or organization changed…", or a local command's output "Login successful. Remote Control disconnected." | A login change | Yes |
+| `system`/`local_command` output "Remote Control disconnected." | The user disconnected it from the panel `/remote-control` opens | No |
+| `system`/`local_command`, `/remote-control` | Entered since, and it did not connect | No |
+| A `system`/`informational` record starting "Remote Control disconnected", "… stopped" or "… was turned off" | Another reason, such as the organization's policy | No |
+| `system`/`bridge_status`, "/remote-control is active…" | It was on, and nothing says how it went off | No |
+
+A loss from before the agent's process started is restored only when the
+session is named with `--dir`, and never in a fork, whose conversation starts
+with a copy of the original's records.
+
+**When it types** (`gui/remote_control.rs`). The turn must have ended, by the
+window's state and by the status file read at that moment, with no dialog or
+prompt open and nothing typed. The window's record of typing starts empty each
+time it opens, so the terminal's screen decides: the window attaches to the
+terminal as a second reader, replays its output into a `vt100` screen of the
+terminal's size and reads the input box. A grey suggestion counts as empty.
+Shell mode, a menu or a screen it does not recognize counts as not free. It
+then pastes the fixed text, waits until the box shows that text alone, checks
+the session again, and presses Enter. A key the user types in the window
+meanwhile cancels the Enter (`Hub::enter_claimed`). If the box shows anything
+else it leaves the text there and says so.
+
+**What came of it** (`cli/remote_control.rs`). The command waits, 45 seconds
+unless `--timeout` says otherwise, until the status file has an id and the
+transcript a `bridge_status` record, then goes on to the next session. If a
+dialog opens (Claude Code's one-time confirmation), the run stops: it is the
+user's to answer, and the next session would open the same one. Links are
+never printed or logged.
 
 ### Terminal recovery and provider settings
 

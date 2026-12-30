@@ -1,3 +1,4 @@
+pub mod ask_check;
 pub mod blockers;
 pub mod watch;
 mod codex_capture;
@@ -9,11 +10,14 @@ pub mod efforts;
 pub mod gh_runs;
 pub mod hub;
 pub mod import;
+pub mod instructions;
 pub mod last_active;
 pub mod notes;
 mod owed;
+pub mod presence;
 pub mod pull_view;
 pub mod pulls;
+pub mod remote_control;
 pub mod sessions;
 pub mod shell_env;
 pub mod slack;
@@ -111,12 +115,15 @@ pub fn run(args: GuiArgs) {
             config::set_theme_preference,
             tickets::link_ticket,
             tickets::refresh_ticket,
+            tickets::preview_ticket,
             tickets::unlink_ticket,
             sessions::fork_session,
             files::dev_reload,
             files::read_rebuild_log,
             files::read_file,
             files::read_file_base64,
+            files::read_media,
+            files::open_media,
             notes::load_notes,
             notes::save_notes,
             tickets::get_session_info,
@@ -137,6 +144,7 @@ pub fn run(args: GuiArgs) {
             config::add_default_permission,
             config::remove_default_permission,
             sessions::create_and_launch_session,
+            sessions::start_disk_cleanup,
             sessions::preflight_delete_session,
             sessions::rename_session,
             sessions::update_session_color,
@@ -156,6 +164,9 @@ pub fn run(args: GuiArgs) {
             hub::hub_set_lane,
             hub::hub_restart_wake,
             hub::hub_restart_dismiss,
+            hub::hub_check_asks,
+            hub::hub_check_asks_stop,
+            hub::hub_check_asks_dismiss,
             hub::hub_slack_resume,
             hub::hub_dismiss_name,
             hub::hub_dismiss_ticket,
@@ -184,6 +195,7 @@ pub fn run(args: GuiArgs) {
             hub::hub_write,
             hub::hub_resize,
             hub::hub_new_tab,
+            hub::hub_run_in_session,
             hub::hub_copy_text,
             hub::hub_rename_tab,
             hub::hub_close_tab,

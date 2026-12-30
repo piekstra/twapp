@@ -5,7 +5,7 @@
 //! that reads it with its own CLI and fills the same shape, so the view never
 //! asks which forge it shows.
 
-mod github;
+pub(crate) mod github;
 
 use serde::Serialize;
 
