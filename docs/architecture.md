@@ -883,7 +883,15 @@ in `config.yaml` sets at least one route.
   answered within `LATE_FIRST` (as a later reply); with several, its thread
   asks which, numbered newest first (`State::loose`, followed for 48 hours),
   and with none it says so. A failed channel read is logged and retried
-  without failing the route; one that hung fails it.
+  without failing the route; one that hung fails it. What a post's thread
+  is told is best effort, and a post counts as read once its effect is
+  recorded, so a notice that fails never applies it twice; a post whose own
+  calls keep failing is passed over after three tries. A route whose
+  `requests:` channel is its decisions channel leaves that channel to the
+  requests engine, so its loose posts are not read as answers. Going back
+  to a build from before this loses held choices (whose clicks are already
+  taken, so the decision is then answered only in the window or its
+  thread) and open which-card questions: answer held cards first.
 - **Requests channels.** A route's `requests:` (`SlackRequests`: a channel,
   its name, and the routing model) is read by its own loop
   (`gui/requests.rs`, every 20 seconds), apart from the decisions' engine,

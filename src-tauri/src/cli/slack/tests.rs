@@ -519,6 +519,8 @@ struct FakeSlack {
     /// The channel's top-level posts; none means the channel is never read
     /// (a local answer, not one of the calls the tests count).
     channel: RefCell<Option<Vec<Reply>>>,
+    /// Reading the channel fails with this.
+    fail_history: RefCell<Option<CallError>>,
 }
 
 impl FakeSlack {
@@ -600,6 +602,9 @@ impl Slack for &FakeSlack {
     fn history(&self, to: &Target, oldest: &str) -> Result<Vec<Reply>, CallError> {
         let Some(posts) = self.channel.borrow().clone() else { return Ok(Vec::new()) };
         self.call(format!("history {} {}", to.channel, oldest))?;
+        if let Some(e) = self.fail_history.borrow().clone() {
+            return Err(e);
+        }
         Ok(posts.into_iter().filter(|p| newer(&p.ts, oldest)).collect())
     }
     fn reactions(&self, to: &Target, ts: &str) -> Result<Vec<(String, String)>, CallError> {
@@ -3540,10 +3545,10 @@ fn an_approval_by_someone_not_asked_or_not_listed_answers_nothing() {
 
 #[test]
 fn an_option_that_asks_for_words_is_known_by_its_wording() {
-    for asks in ["Adjust (say what)", "Change it (say how)", "Other", "Other (explain)", "Something else", "Redo (describe the shape)"] {
+    for asks in ["Adjust (say what)", "Change it (say how)", "Other", "Other (explain)", "Something else", "Redo (describe the shape)", "Fix it (Tell me what)"] {
         assert!(wants_words(asks), "{}", asks);
     }
-    for plain in ["Keep", "Approve", "Large", "Others can wait", "Say yes"] {
+    for plain in ["Keep", "Approve", "Large", "Others can wait", "Say yes", "Approve (details in context)", "Ship it (tell the team)", "Skip (write later)", "Explain it later"] {
         assert!(!wants_words(plain), "{}", plain);
     }
 }
@@ -3688,4 +3693,121 @@ fn a_post_near_no_card_is_told_so_and_twapps_first_read_starts_from_now() {
     let replies: Vec<String> = slack.calls.borrow().iter().filter(|c| c.starts_with("reply")).cloned().collect();
     assert_eq!(replies.len(), 1, "{:?}", replies);
     assert!(replies[0].starts_with(&format!("reply C0TEST0001 {} twapp could not tell which card this is for", ts)));
+}
+
+#[test]
+fn a_which_card_reply_is_a_number_in_range_or_a_skip() {
+    for (reply, count, n) in [("1", 3, Some(1)), (" 3. ", 3, Some(3)), ("4", 3, None), ("0", 3, None), ("two", 3, None), ("1 and 2", 3, None)] {
+        assert_eq!(loose::number(reply, count), n, "{}", reply);
+    }
+    for (reply, skips) in [("skip", true), ("Skip.", true), ("none", true), ("neither", true), ("2", false), ("skip it maybe", false)] {
+        assert_eq!(loose::skips(reply), skips, "{}", reply);
+    }
+}
+
+#[test]
+fn a_channel_that_cannot_be_read_is_logged_once_and_read_again_without_failing_the_route() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    *slack.fail_history.borrow_mut() = Some(CallError::Failed("slck messages history printed no table: slck 4.0.109 or later is needed".into()));
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    for _ in 0..2 {
+        engine.channel_read.clear();
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    let reads = slack.calls.borrow().iter().filter(|c| c.starts_with("history")).count();
+    assert_eq!(reads, 2, "read again");
+    assert_eq!(world.log().matches("reading the channel for the owner's own posts failed").count(), 1, "{}", world.log());
+    assert!(world.state().routes["studio"].error.is_none(), "the route goes on");
+
+    *slack.fail_history.borrow_mut() = Some(CallError::Hung("slck gave no answer in 30 s".into()));
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.state().routes["studio"].error.is_some(), "a call that hung fails the route");
+}
+
+#[test]
+fn a_held_card_takes_a_channel_post_before_another_open_card() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (held, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    let (other, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    in_channel(&slack, 5, OWNER, "a rounder face");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&held.id).answer.as_deref(), Some("Adjust (say what): a rounder face"));
+    assert!(world.ask(&other.id).is_open());
+}
+
+#[test]
+fn a_which_card_question_takes_skip_and_asks_again_after_anything_else() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (first, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let (second, _) = posted_with_buttons(&world, &slack, &mut engine, "Which colour?", &["Red", "Blue"]);
+    let ts = in_channel(&slack, 5, OWNER, "hmm");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let base = chrono::Utc::now().timestamp();
+    *slack.replies.borrow_mut() = vec![Reply { ts: format!("{}.000200", base + 7), user: OWNER.into(), text: "the second".into() }];
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("reply C0TEST0001 {} Reply with a number from 1 to 2, or `skip`.", ts)));
+    assert_eq!(world.state().loose.len(), 1, "still asking");
+    slack.replies.borrow_mut().push(Reply { ts: format!("{}.000300", base + 8), user: OWNER.into(), text: "skip".into() });
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(slack.calls.borrow().iter().any(|c| c == &format!("reply C0TEST0001 {} Left it; no session gets this.", ts)));
+    assert!(world.state().loose.is_empty());
+    assert!(world.ask(&first.id).is_open() && world.ask(&second.id).is_open());
+}
+
+#[test]
+fn a_notice_that_cannot_be_posted_never_applies_a_post_twice() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let ts = in_channel(&slack, 5, OWNER, "2");
+    *slack.fail_on.borrow_mut() = Some(format!("reply C0TEST0001 {}", ts));
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
+    *slack.fail.borrow_mut() = None;
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).later_replies.is_empty(), "not taken again as a later reply");
+    assert!(world.log().contains("telling the thread of the owner's post"), "{}", world.log());
+}
+
+#[test]
+fn a_route_whose_requests_channel_is_its_own_leaves_the_channel_to_requests() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut shared = route("studio", "C0TEST0001", OWNER);
+    shared.requests = Some(crate::cli::config::SlackRequests { channel: "C0TEST0001".into(), channel_name: None, model: None });
+    let mut engine = Engine::new(vec![shared], &slack, world.dir.join("state/state.json"));
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    in_channel(&slack, 5, OWNER, "2");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open());
+    assert!(!slack.calls.borrow().iter().any(|c| c.starts_with("history")));
 }

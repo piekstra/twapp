@@ -1727,14 +1727,16 @@ fn stages(stages: &[asks::Stage]) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
-/// A decision's answer from a reply: a number or an option's own words pick
-/// that option; anything else is the answer as written.
-/// Whether a decision's option asks the owner to say more, as "Adjust (say
-/// what)" or "Other" does: a click on it waits for their words.
+/// Whether a decision's option asks the owner to say more: one ending in a
+/// parenthesis that asks for words ("Adjust (say what)", "Redo (explain)",
+/// "Change it (describe how)"), or "Other" and "Something else". A click on
+/// it waits for their words. A parenthesis that only qualifies the option
+/// ("Approve (details in context)", "Ship it (tell the team)") does not.
 pub fn wants_words(option: &str) -> bool {
     let o = option.trim().to_lowercase();
-    const ASKING: &[&str] = &["(say", "say what", "say how", "say which", "say why", "(explain", "(describe", "(tell", "(specify", "(details", "(write"];
-    ASKING.iter().any(|k| o.contains(k)) || o == "other" || o.starts_with("other (") || o.starts_with("other:") || o.starts_with("something else")
+    const ASKING: &[&str] = &["say what", "say how", "say which", "say why", "say more", "explain", "describe", "tell me", "specify"];
+    let asks = o.rfind('(').is_some_and(|open| o.ends_with(')') && ASKING.iter().any(|k| o[open + 1..].starts_with(k)));
+    asks || o == "other" || o.starts_with("other (") || o.starts_with("other:") || o == "something else" || o.starts_with("something else (")
 }
 
 /// A held choice with the owner's words.
@@ -1751,6 +1753,8 @@ fn hold_text(answer: &str) -> String {
     )
 }
 
+/// A decision's answer from a reply: a number or an option's own words pick
+/// that option; anything else is the answer as written.
 pub fn pick(ask: &Ask, reply: &str) -> String {
     let reply = unescape(reply).trim().to_string();
     let bare = reply.trim_end_matches(['.', ')']);
@@ -2030,6 +2034,8 @@ pub struct Engine<S: Slack> {
     /// it, logged once.
     pub channel_read: HashMap<String, Instant>,
     channel_error: HashMap<String, String>,
+    /// Failed tries of each owner's post in a channel (`loose`).
+    post_tries: HashMap<String, u32>,
 }
 
 /// What one pass did with each route's calls.
@@ -2041,7 +2047,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {

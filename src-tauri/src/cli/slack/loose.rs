@@ -17,7 +17,16 @@
 //! read, without failing the route (slck before 4.0.109 cannot read a
 //! channel's history as a table); one that hung fails the route, as any
 //! hung call does.
+//!
+//! What twapp tells a post's thread is best effort: a reply that fails is
+//! logged, and the post counts as handled once its effect is recorded, so a
+//! notice that cannot be posted never applies a post twice. A post whose
+//! own calls (its link) keep failing is passed over after `POST_TRIES`, so
+//! it does not hold up the posts after it.
 use super::*;
+
+/// Passes a post's own calls may fail before it is passed over.
+const POST_TRIES: u32 = 3;
 
 /// What a post's thread is told when no card is near.
 fn none_near(route: &SlackRoute) -> String {
@@ -32,12 +41,12 @@ fn none_near(route: &SlackRoute) -> String {
 }
 
 /// The number a reply picks, from 1 to `count`; none for anything else.
-fn number(reply: &str, count: usize) -> Option<usize> {
+pub(super) fn number(reply: &str, count: usize) -> Option<usize> {
     let n: usize = bare(reply).trim_end_matches('.').parse().ok()?;
     (1..=count).contains(&n).then_some(n)
 }
 
-fn skips(reply: &str) -> bool {
+pub(super) fn skips(reply: &str) -> bool {
     matches!(bare(reply).as_str(), "skip" | "none" | "neither" | "no" | "leave it")
 }
 
@@ -89,7 +98,21 @@ impl<S: Slack> Engine<S> {
         posts.sort_by_key(|p| ts_key(&p.ts));
         for post in posts.into_iter().filter(|p| newer(&p.ts, &cursor)) {
             if post.user == route.owner && !unescape(&post.text).trim().is_empty() {
-                self.take_loose(state, route, &to, &post, now)?;
+                match self.take_loose(state, route, &to, &post, now) {
+                    Ok(()) => {
+                        self.post_tries.remove(&post.ts);
+                    }
+                    Err(e @ CallError::Hung(_)) => return Err(e),
+                    Err(e) => {
+                        let tries = self.post_tries.entry(post.ts.clone()).or_insert(0);
+                        *tries += 1;
+                        if *tries < POST_TRIES {
+                            return Err(e);
+                        }
+                        self.post_tries.remove(&post.ts);
+                        log_line(&self.state_path, &format!("route {}: passed over the owner's post at {} after {} failed tries: {}", route.name, post.ts, POST_TRIES, e.message()));
+                    }
+                }
             }
             if let Some(entry) = state.routes.get_mut(&route.name) {
                 entry.read_until = Some(post.ts.clone());
@@ -120,9 +143,8 @@ impl<S: Slack> Engine<S> {
         match (chosen, cards.len()) {
             (Some(index), _) => self.attach_loose(state, index, &text, &post.ts, &link, to),
             (None, 0) => {
-                self.slack.reply(to, &post.ts, &none_near(route))?;
-                log_line(&self.state_path, &format!("route {}: a post by the owner at {} is near no card; told its thread", route.name, post.ts));
-                Ok(())
+                log_line(&self.state_path, &format!("route {}: a post by the owner at {} is near no card; telling its thread", route.name, post.ts));
+                self.notice(to, &post.ts, &none_near(route))
             }
             (None, _) => {
                 cards.truncate(LOOSE_OFFERS);
@@ -134,11 +156,11 @@ impl<S: Slack> Engine<S> {
                     let card = p.permalink.as_ref().map(|l| format!(" (<{}|card>)", l)).unwrap_or_default();
                     question.push_str(&format!("\n*{}.* {}: {}{}", n + 1, escape(&name), escape(&title), card));
                 }
-                self.slack.reply(to, &post.ts, &question)?;
-                log_line(&self.state_path, &format!("route {}: a post by the owner at {} is near {} cards; asked in its thread which", route.name, post.ts, cards.len()));
+                log_line(&self.state_path, &format!("route {}: a post by the owner at {} is near {} cards; asking in its thread which", route.name, post.ts, cards.len()));
                 let offered = cards.iter().map(|&i| state.posts[i].ts.clone()).collect();
                 state.loose.push(Loose { route: route.name.clone(), ts: post.ts.clone(), text, link, at: now.to_rfc3339(), offered, seen: None });
-                Ok(())
+                self.save(state)?;
+                self.notice(to, &post.ts, &question)
             }
         }
     }
@@ -153,7 +175,24 @@ impl<S: Slack> Engine<S> {
         }
         let mine: Vec<Loose> = state.loose.iter().filter(|l| l.route == route.name).cloned().collect();
         for loose in mine {
-            let mut replies: Vec<Reply> = self.slack.replies(to, &loose.ts, Some(loose.seen.as_deref().unwrap_or(&loose.ts)))?.into_iter().filter(|r| r.ts != loose.ts && newer(&r.ts, loose.seen.as_deref().unwrap_or(&loose.ts))).collect();
+            let since = loose.seen.clone().unwrap_or_else(|| loose.ts.clone());
+            let read = match self.slack.replies(to, &loose.ts, Some(&since)) {
+                Ok(read) => read,
+                Err(e @ CallError::Hung(_)) => return Err(e),
+                // Its post is gone: nothing more can be asked there.
+                Err(e) if is_gone(&e) => {
+                    log_line(&self.state_path, &format!("route {}: the owner's post at {} is gone; no longer asking which card it is for", route.name, loose.ts));
+                    state.loose.retain(|l| l.ts != loose.ts);
+                    self.save(state)?;
+                    continue;
+                }
+                // The others are read all the same; this one again next time.
+                Err(e) => {
+                    log_line(&self.state_path, &format!("route {}: reading the thread of the owner's post at {} failed: {}", route.name, loose.ts, e.message()));
+                    continue;
+                }
+            };
+            let mut replies: Vec<Reply> = read.into_iter().filter(|r| r.ts != loose.ts && newer(&r.ts, &since)).collect();
             replies.sort_by_key(|r| ts_key(&r.ts));
             for reply in replies {
                 let at = |state: &mut State| state.loose.iter().position(|l| l.ts == loose.ts);
@@ -164,22 +203,22 @@ impl<S: Slack> Engine<S> {
                     continue;
                 }
                 if skips(&reply.text) {
-                    self.slack.reply(to, &loose.ts, "Left it; no session gets this.")?;
                     state.loose.retain(|l| l.ts != loose.ts);
                     self.save(state)?;
+                    self.notice(to, &loose.ts, "Left it; no session gets this.")?;
                     break;
                 }
                 let Some(n) = number(&reply.text, loose.offered.len()) else {
-                    self.slack.reply(to, &loose.ts, &format!("Reply with a number from 1 to {}, or `skip`.", loose.offered.len()))?;
                     self.save(state)?;
+                    self.notice(to, &loose.ts, &format!("Reply with a number from 1 to {}, or `skip`.", loose.offered.len()))?;
                     continue;
                 };
                 state.loose.retain(|l| l.ts != loose.ts);
+                self.save(state)?;
                 match state.posts.iter().position(|p| p.ts == loose.offered[n - 1] && p.channel == route.channel) {
                     Some(index) => self.attach_loose(state, index, &loose.text, &loose.ts, &loose.link, to)?,
-                    None => self.slack.reply(to, &loose.ts, "That card is no longer followed, so nothing was sent; reply in its thread.")?,
+                    None => self.notice(to, &loose.ts, "That card is no longer followed, so nothing was sent; reply in its thread.")?,
                 }
-                self.save(state)?;
                 break;
             }
             self.save(state)?;
@@ -223,6 +262,19 @@ impl<S: Slack> Engine<S> {
         };
         self.save(state)?;
         log_line(&self.state_path, &format!("a post by the owner at {} goes to {} {} in {}", ts, card.kind.noun(), card.ask, card.session));
-        self.slack.reply(to, ts, &told)
+        self.notice(to, ts, &told)
+    }
+
+    /// Tell a post's thread something, best effort: only a call that hung
+    /// is an error, so the route backs off; any other failure is logged.
+    fn notice(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+        match self.slack.reply(to, ts, text) {
+            Err(e @ CallError::Hung(_)) => Err(e),
+            Err(e) => {
+                log_line(&self.state_path, &format!("telling the thread of the owner's post at {} failed: {}", ts, e.message()));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 }
