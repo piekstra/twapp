@@ -1,9 +1,12 @@
-<!-- instructions: 3f0f34ca6fda -->
+<!-- instructions: f0cd580a77c9 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: follow-ups in the card's thread
+- A decision or approval made within an hour of your previous one on that route being answered (anywhere) or its approved command ending goes into that card's Slack thread, and replies after it belong to the new item.
 
 ## 2026-12-30: reminders in Slack
 - twapp reminds the user of a decision still open in Slack in its own thread, with a mention, on its own. When the work cannot go on without the answer, `twapp decision bump <id>` posts that reminder at once; use it once, not on a loop.

@@ -947,6 +947,16 @@ in `config.yaml` sets at least one route.
   sent in one message, so one that was busy for long does not take a turn for
   each. An approval's answer is not sent: the process that asked reads it. A post
   whose route was removed or changed is not read again.
+- **Follow-ups in the thread.** A new item from a session, made at most an
+  hour (`FOLLOW_UP_MINUTES`) after one of its cards on the same route was
+  answered, and while no card in that thread is still open, is posted in that
+  card's thread instead of the channel (`follows`, `Post::thread`), so a question asked again after a reply, or the next step
+  after an approved run, stays with what it follows. Everything a card sends
+  to its thread (the whole command or context, files, acknowledgements) goes
+  to that thread's root (`Post::root`), and each card takes only the replies
+  newer than itself and older than the next card in the thread
+  (`next_in_thread`), so an answer to the follow-up is no later reply on the
+  card before it.
 - **Replies after the answer.** An answered item's thread is read for 48
   hours after its card closed (`LATE_FOR`), however it was answered: every
   two minutes for an hour, then every ten. These reads take at most two of a
@@ -969,9 +979,11 @@ in `config.yaml` sets at least one route.
     can change an item's status or answer.
 
   Other people's replies are logged. twapp's own are known by their
-  wording (`twapps_own`), for a profile that posts as the owner. When the card's
-  message was deleted in Slack, its thread is not read again (`gone`) and
-  the route carries on. Actions are not read after they close.
+  wording (`twapps_own`), for a profile that posts as the owner. When the message at
+  the root of a card's thread (`Post::root`: the card itself, or the card a
+  follow-up was posted under) was deleted in Slack, the thread is not read
+  again for any card in it (`gone`), a new item that would follow it goes to
+  the channel, and the route carries on. Actions are not read after they close.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
   -o table`. That command reads the file the profile's

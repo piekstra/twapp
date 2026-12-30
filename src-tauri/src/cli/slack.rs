@@ -305,6 +305,10 @@ pub struct Post {
     /// paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_context: Option<Whole>,
+    /// The ts of the card whose thread it was posted in, as a follow-up of an
+    /// item from the same session answered shortly before (`follows`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
     /// The owner's replies after the answer, until each is kept on the item,
     /// acknowledged and sent to the session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -326,6 +330,74 @@ pub struct Post {
     /// there as its own and not as an answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reminded: Vec<String>,
+}
+
+impl Post {
+    /// The ts of the thread its replies are in: its own, or the card's it was
+    /// posted under.
+    fn root(&self) -> &str {
+        self.thread.as_deref().unwrap_or(&self.ts)
+    }
+}
+
+/// How long after a session's card closed (answered anywhere, or its approved
+/// command ended) a new item from it goes into that card's thread instead of
+/// the channel.
+const FOLLOW_UP_MINUTES: i64 = 60;
+
+/// How long before a card closed a new item may have been made and still
+/// follow it: the item's time and the close come from different clocks.
+const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
+
+/// The thread a new item from `session` on `route` goes in: that of the
+/// session's latest card there that closed at most `FOLLOW_UP_MINUTES` before
+/// the item was made, so a question asked again or the next step after an
+/// answer stays with what it follows.
+fn follows(state: &State, session: &str, route: &SlackRoute, created: &str) -> Option<String> {
+    let created = chrono::DateTime::parse_from_rfc3339(created).ok()?;
+    state
+        .posts
+        .iter()
+        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone)
+        .filter(|p| {
+            p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
+                let gap = created - c;
+                gap >= -chrono::Duration::minutes(FOLLOW_UP_SKEW_MINUTES) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
+            })
+        })
+        .max_by_key(|p| ts_key(&p.ts))
+        // Replies are split by position, so a thread takes a new card only
+        // while none in it waits for an answer.
+        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed))
+        .map(|p| p.root().to_string())
+}
+
+/// Whether Slack says the message a call names was deleted.
+fn is_gone(e: &CallError) -> bool {
+    matches!(e, CallError::Failed(m) if m.contains("thread_not_found") || m.contains("message_not_found"))
+}
+
+/// Whether two cards are in one Slack thread.
+fn same_thread(a: &Post, b: &Post) -> bool {
+    a.channel == b.channel && a.root() == b.root()
+}
+
+/// Whether a reply at `ts` in `post`'s thread is `post`'s: newer than it and
+/// than what was read of it, and older than the next card in the thread
+/// (`until`).
+fn owns_reply(post: &Post, until: Option<&str>, ts: &str) -> bool {
+    newer(ts, &post.ts) && until.is_none_or(|u| newer(u, ts)) && post.seen.as_deref().is_none_or(|seen| newer(ts, seen))
+}
+
+/// The ts of the next card posted in the same thread as `post`: replies from
+/// then on are that card's.
+fn next_in_thread(state: &State, post: &Post) -> Option<String> {
+    state
+        .posts
+        .iter()
+        .filter(|p| same_thread(p, post) && newer(&p.ts, &post.ts))
+        .min_by_key(|p| ts_key(&p.ts))
+        .map(|p| p.ts.clone())
 }
 
 /// A later reply on its way to the session.
@@ -2345,13 +2417,34 @@ impl<S: Slack> Engine<S> {
             let card = open_card(ask, from, &route.owner, pressable, None);
             let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
             let sent = self.sendable(&card, &what);
-            let result = match self.slack.post(&Target::from(route), &sent) {
-                Err(e) if refuses_card(&e) => {
-                    log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
-                    self.slack.post(&Target::from(route), &sent.plain())
+            let root = follows(state, session, route, &ask.created_at);
+            let send = |root: Option<&str>| {
+                let send = |card: &Card| match root {
+                    Some(root) => self.slack.post_reply(&Target::from(route), root, card),
+                    None => self.slack.post(&Target::from(route), card),
+                };
+                match send(&sent) {
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
+                        send(&sent.plain())
+                    }
+                    other => other,
                 }
-                other => other,
             };
+            let mut result = send(root.as_deref());
+            // The card it follows was deleted: its thread ends, and the item
+            // goes to the channel.
+            let mut root = root;
+            if let (Some(gone), Err(e)) = (root.clone(), &result) {
+                if is_gone(e) {
+                    log_line(&self.state_path, &format!("the card whose thread {} would follow is gone from Slack; posting it in the channel", what));
+                    for p in state.posts.iter_mut().filter(|p| p.channel == route.channel && p.root() == gone) {
+                        p.gone = true;
+                    }
+                    root = None;
+                    result = send(None);
+                }
+            }
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
             if !unsure {
                 state.sending.retain(|s| !(s.session == session && s.ask == ask.id));
@@ -2359,7 +2452,8 @@ impl<S: Slack> Engine<S> {
             match result {
                 Ok(posted) => {
                     calls.ok.insert(route.name.clone());
-                    log_line(&self.state_path, &format!("posted {} {} from {} to route {} as {}", ask.kind.noun(), ask.id, session, route.name, posted.ts));
+                    let under = root.as_deref().map(|r| format!(" in the thread of {}", r)).unwrap_or_default();
+                    log_line(&self.state_path, &format!("posted {} {} from {} to route {} as {}{}", ask.kind.noun(), ask.id, session, route.name, posted.ts, under));
                     state.posts.push(Post {
                         session: session.to_string(),
                         ask: ask.id.clone(),
@@ -2393,6 +2487,7 @@ impl<S: Slack> Engine<S> {
                         taken: false,
                         whole: None,
                         whole_context: None,
+                        thread: root.clone(),
                         late: Vec::new(),
                         gone: false,
                         asked: Post::asked_ids(ask),
@@ -2599,7 +2694,7 @@ impl<S: Slack> Engine<S> {
             }
             if state.posts[index].acknowledge {
                 called = true;
-                self.slack.reply(&to, &post.ts, &recorded_for(from.session))?;
+                self.slack.reply(&to, post.root(), &recorded_for(from.session))?;
                 state.posts[index].acknowledge = false;
                 self.save(state)?;
             }
@@ -2627,7 +2722,7 @@ impl<S: Slack> Engine<S> {
                         self.save(state)?;
                         let why = if bumped { "asked with `twapp decision bump`".to_string() } else { format!("reminder {} of {}", state.posts[index].reminders, route.remind.map(|r| r.times).unwrap_or_default()) };
                         let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
-                        match self.slack.reply(&to, &post.ts, &text) {
+                        match self.slack.reply(&to, post.root(), &text) {
                             Ok(()) => log_line(&self.state_path, &format!("reminded the owner of {} in its thread ({})", what, why)),
                             // It may be in the thread: a reminder is posted at
                             // most once, as the whole of a command is.
@@ -2743,7 +2838,7 @@ impl<S: Slack> Engine<S> {
         let post = state.posts[index].clone();
         *slot(&mut state.posts[index]) = Some(Whole::Unsure);
         self.save(state)?;
-        let stands = match self.slack.post_reply(to, &post.ts, whole) {
+        let stands = match self.slack.post_reply(to, post.root(), whole) {
             Ok(posted) => Some(Whole::InThread(posted.permalink)),
             Err(e) if refuses_card(&e) => {
                 log_line(&self.state_path, &format!("Slack refused the whole {} of {} {} from {}: {}; it is in the window", what, post.kind.noun(), post.ask, post.session, e.message()));
@@ -2769,17 +2864,19 @@ impl<S: Slack> Engine<S> {
     fn read_late(&mut self, state: &mut State, index: usize, ask: Option<&Ask>, to: &Target) -> Result<(), CallError> {
         let post = state.posts[index].clone();
         let what = format!("{} {} in {}", post.kind.noun(), post.ask, post.session);
-        let mut replies = match self.slack.replies(to, &post.ts, post.seen.as_deref()) {
+        let mut replies = match self.slack.replies(to, post.root(), post.seen.as_deref()) {
             Ok(replies) => replies,
             // The card was deleted: its own end, not the route's failure.
-            Err(CallError::Failed(e)) if e.contains("thread_not_found") || e.contains("message_not_found") => {
-                log_line(&self.state_path, &format!("the message of {} is gone from Slack; its thread is not read again", what));
+            Err(e) if is_gone(&e) => {
+                let whose = if post.thread.is_some() { "the card whose thread it is in" } else { "its message" };
+                log_line(&self.state_path, &format!("{} of {} is gone from Slack; its thread is not read again", whose, what));
                 state.posts[index].gone = true;
                 return self.save(state);
             }
             Err(e) => return Err(e),
         };
-        replies.retain(|r| newer(&r.ts, &post.ts) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)));
+        let until = next_in_thread(state, &post);
+        replies.retain(|r| owns_reply(&post, until.as_deref(), &r.ts));
         if replies.is_empty() {
             return Ok(());
         }
@@ -2861,7 +2958,7 @@ impl<S: Slack> Engine<S> {
         let kept = !runs && new.iter().any(|l| !l.sent);
         let text = late_told(&new, from.session, post.kind, kept, dir.is_dir());
         let to = post.target();
-        self.slack.reply(&to, &post.ts, &text)?;
+        self.slack.reply(&to, post.root(), &text)?;
         let entry = &mut state.posts[index];
         for late in entry.late.iter_mut().filter(|l| due(l)) {
             late.told = true;
@@ -3033,7 +3130,7 @@ impl<S: Slack> Engine<S> {
         self.save(state)?;
         let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
         let comment = format!("File for this {}: {}", ask.kind.noun(), names.join(", "));
-        let result = self.slack.attach(to, &post.ts, &files, &comment);
+        let result = self.slack.attach(to, post.root(), &files, &comment);
         let entry = &mut state.posts[index];
         match result {
             Ok(()) => {
@@ -3092,11 +3189,12 @@ impl<S: Slack> Engine<S> {
     /// it to be read again.
     fn read_thread(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, to: &Target) -> Result<Option<Ask>, CallError> {
         let post = state.posts[index].clone();
+        let until = next_in_thread(state, &post);
         let mut replies: Vec<Reply> = self
             .slack
-            .replies(to, &post.ts, post.seen.as_deref())?
+            .replies(to, post.root(), post.seen.as_deref())?
             .into_iter()
-            .filter(|r| newer(&r.ts, &post.ts) && !twapps_own(&post, &r.text) && post.seen.as_deref().is_none_or(|seen| newer(&r.ts, seen)))
+            .filter(|r| owns_reply(&post, until.as_deref(), &r.ts) && !twapps_own(&post, &r.text))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         for reply in replies {
@@ -3116,7 +3214,7 @@ impl<S: Slack> Engine<S> {
             }
             if ask.kind == AskKind::Approval && says_yes(&reply.text) {
                 // Only the button names the command it approves.
-                self.slack.reply(to, &post.ts, NOT_APPROVED)?;
+                self.slack.reply(to, post.root(), NOT_APPROVED)?;
                 log_line(&self.state_path, &format!("a reply that says yes to {} {} in {}: pointed to the button", ask.kind.noun(), ask.id, post.session));
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
@@ -3326,7 +3424,9 @@ fn together(messages: Vec<String>, replies: bool) -> String {
 fn reply_link(post: &Post, reply_ts: &str) -> Option<String> {
     let parent = post.permalink.as_deref()?;
     let (base, last) = parent.rsplit_once('/')?;
-    last.starts_with('p').then(|| format!("{}/p{}?thread_ts={}&cid={}", base, reply_ts.replace('.', ""), post.ts, post.channel))
+    // A card posted in a thread has a link with its own query.
+    let last = last.split('?').next().unwrap_or(last);
+    last.starts_with('p').then(|| format!("{}/p{}?thread_ts={}&cid={}", base, reply_ts.replace('.', ""), post.root(), post.channel))
 }
 
 /// A Slack ts (`<seconds>.<microseconds>`) in order: compared as numbers, not
