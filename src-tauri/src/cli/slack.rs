@@ -296,7 +296,7 @@ pub struct Post {
     /// Where the whole of a long context stands; its card shows the first
     /// paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub more: Option<Whole>,
+    pub whole_context: Option<Whole>,
     /// The owner's replies after the answer, until each is kept on the item,
     /// acknowledged and sent to the session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -331,10 +331,12 @@ pub enum Whole {
     /// In the card's thread, with a link to it when slck printed one.
     InThread(Option<String>),
     /// Sent and not confirmed: recorded before the call, so a window that
-    /// quits during it, or a call that hangs, does not post it twice. The
-    /// card gets no buttons; `twapp slack resume` sends it again.
+    /// quits during it, or a call that hangs, does not post it twice;
+    /// `twapp slack resume` sends it again. For a command, the card gets no
+    /// buttons.
     Unsure,
-    /// Slack would not take it: the request is answered in the window.
+    /// Slack would not take it: it is read in the window, and for a command
+    /// the request is answered there.
     Refused,
 }
 
@@ -1007,17 +1009,48 @@ fn folded(context: &str) -> Option<&str> {
 }
 
 /// The whole of a long context as a reply in its card's thread, a section per
-/// run of paragraphs that fits one.
-fn whole_context(ask: &Ask) -> Option<Card> {
+/// run of paragraphs that fits one, a paragraph too long for one split at
+/// line breaks or, failing that, anywhere; `None` when the card shows it
+/// whole, or Slack must not show it (`approvals::kept_back`).
+fn context_reply(ask: &Ask) -> Option<Card> {
+    if ask.kind == AskKind::Approval && approvals::kept_back(ask).is_some() {
+        return None;
+    }
     let context = ask.context.as_deref().filter(|c| folded(c).is_some())?.trim();
-    let mut chunks: Vec<String> = Vec::new();
-    for paragraph in context.split("\n\n") {
-        match chunks.last_mut() {
-            Some(last) if last.chars().count() + paragraph.chars().count() + 2 <= SECTION_CHARS / 2 => {
-                last.push_str("\n\n");
-                last.push_str(paragraph);
+    let room = SECTION_CHARS / 2;
+    let mut pieces: Vec<String> = Vec::new();
+    for paragraph in context.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let mut piece = String::new();
+        for line in paragraph.lines() {
+            let mut line = line;
+            loop {
+                let fits = room.saturating_sub(piece.chars().count() + 1);
+                if line.chars().count() <= fits {
+                    if !piece.is_empty() {
+                        piece.push('\n');
+                    }
+                    piece.push_str(line);
+                    break;
+                }
+                if !piece.is_empty() {
+                    pieces.push(std::mem::take(&mut piece));
+                    continue;
+                }
+                let cut = line.char_indices().nth(room).map_or(line.len(), |(i, _)| i);
+                pieces.push(line[..cut].to_string());
+                line = &line[cut..];
             }
-            _ => chunks.push(paragraph.to_string()),
+        }
+        pieces.push(piece);
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    for piece in pieces.into_iter().filter(|p| !p.is_empty()) {
+        match chunks.last_mut() {
+            Some(last) if last.chars().count() + piece.chars().count() + 2 <= room => {
+                last.push_str("\n\n");
+                last.push_str(&piece);
+            }
+            _ => chunks.push(piece),
         }
     }
     let blocks = chunks.iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
@@ -1042,9 +1075,10 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
         match folded(text) {
             Some(first) => {
                 written.push(links::linked(first, SECTION_CHARS - 80));
-                let more = match post.and_then(|p| p.more.as_ref()) {
+                let more = match post.and_then(|p| p.whole_context.as_ref()) {
                     Some(Whole::InThread(Some(link))) if is_link(link) => format!("<{}|More in this thread>", link),
-                    Some(Whole::InThread(_) | Whole::Unsure) => "More in this thread".to_string(),
+                    Some(Whole::InThread(_)) => "More in this thread".to_string(),
+                    Some(Whole::Unsure) => "More may be in this thread (its send did not confirm), and is in the twapp window".to_string(),
                     None if ask.is_open() => "More on its way to this thread".to_string(),
                     _ => "More in the twapp window".to_string(),
                 };
@@ -1680,7 +1714,7 @@ impl<S: Slack> Engine<S> {
             for post in state.posts.iter_mut().filter(|p| p.route == name) {
                 post.attaching.clear();
                 post.whole = post.whole.take().filter(|w| *w != Whole::Unsure);
-                post.more = post.more.take().filter(|w| *w != Whole::Unsure);
+                post.whole_context = post.whole_context.take().filter(|w| *w != Whole::Unsure);
             }
             self.retry_at.remove(&name);
             log_line(&self.state_path, &format!("route {} resumed", name));
@@ -2172,7 +2206,7 @@ impl<S: Slack> Engine<S> {
                         picture_failures: 0,
                         taken: false,
                         whole: None,
-                        more: None,
+                        whole_context: None,
                         late: Vec::new(),
                         gone: false,
                     });
@@ -2248,53 +2282,14 @@ impl<S: Slack> Engine<S> {
                 }
             }
             // The whole of a long command first, so the same pass puts the
-            // buttons on its card.
+            // buttons on its card; then the whole of a long context.
             if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole.is_none()).and_then(whole_command) {
                 called = true;
-                state.posts[index].whole = Some(Whole::Unsure);
-                self.save(state)?;
-                let stands = match self.slack.post_reply(&to, &post.ts, &whole) {
-                    Ok(posted) => Some(Whole::InThread(posted.permalink)),
-                    Err(e) if refuses_card(&e) => {
-                        log_line(&self.state_path, &format!("Slack refused the whole command of {} {} from {}: {}; it is answered in the window", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Refused)
-                    }
-                    Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
-                        log_line(&self.state_path, &format!("the whole command of {} {} from {} may be in its thread: {}; not sent again", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Unsure)
-                    }
-                    Err(e) => {
-                        state.posts[index].whole = None;
-                        self.save(state)?;
-                        return Err(e);
-                    }
-                };
-                state.posts[index].whole = stands;
-                self.save(state)?;
+                self.send_whole(state, index, &to, &whole, "command", |p| &mut p.whole)?;
             }
-            // The whole of a long context, which the card shows the start of.
-            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.more.is_none()).and_then(whole_context) {
+            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole_context.is_none()).and_then(context_reply) {
                 called = true;
-                state.posts[index].more = Some(Whole::Unsure);
-                self.save(state)?;
-                let stands = match self.slack.post_reply(&to, &post.ts, &whole) {
-                    Ok(posted) => Some(Whole::InThread(posted.permalink)),
-                    Err(e) if refuses_card(&e) => {
-                        log_line(&self.state_path, &format!("Slack refused the whole context of {} {} from {}: {}; it is in the window", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Refused)
-                    }
-                    Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
-                        log_line(&self.state_path, &format!("the whole context of {} {} from {} may be in its thread: {}; not sent again", post.kind.noun(), post.ask, post.session, e.message()));
-                        Some(Whole::Unsure)
-                    }
-                    Err(e) => {
-                        state.posts[index].more = None;
-                        self.save(state)?;
-                        return Err(e);
-                    }
-                };
-                state.posts[index].more = stands;
-                self.save(state)?;
+                self.send_whole(state, index, &to, &whole, "context", |p| &mut p.whole_context)?;
             }
             // Files first, so the card the same pass shows says where they are.
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
@@ -2481,6 +2476,34 @@ impl<S: Slack> Engine<S> {
             }
         }
         Ok(called)
+    }
+
+    /// Posts the whole of something too long for a card in the card's
+    /// thread, at most once: `slot` is recorded as unsure before the call, so
+    /// a window that quits during it, or a call that hangs, does not post it
+    /// again (`twapp slack resume` does).
+    fn send_whole(&mut self, state: &mut State, index: usize, to: &Target, whole: &Card, what: &str, slot: fn(&mut Post) -> &mut Option<Whole>) -> Result<(), CallError> {
+        let post = state.posts[index].clone();
+        *slot(&mut state.posts[index]) = Some(Whole::Unsure);
+        self.save(state)?;
+        let stands = match self.slack.post_reply(to, &post.ts, whole) {
+            Ok(posted) => Some(Whole::InThread(posted.permalink)),
+            Err(e) if refuses_card(&e) => {
+                log_line(&self.state_path, &format!("Slack refused the whole {} of {} {} from {}: {}; it is in the window", what, post.kind.noun(), post.ask, post.session, e.message()));
+                Some(Whole::Refused)
+            }
+            Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                log_line(&self.state_path, &format!("the whole {} of {} {} from {} may be in its thread: {}; not sent again", what, post.kind.noun(), post.ask, post.session, e.message()));
+                Some(Whole::Unsure)
+            }
+            Err(e) => {
+                *slot(&mut state.posts[index]) = None;
+                self.save(state)?;
+                return Err(e);
+            }
+        };
+        *slot(&mut state.posts[index]) = stands;
+        self.save(state)
     }
 
     /// Read an answered item's thread and take each of the owner's replies

@@ -1552,7 +1552,7 @@ fn a_reply_link_is_made_from_its_threads() {
         picture_failures: 0,
             taken: false,
             whole: None,
-            more: None,
+            whole_context: None,
             late: Vec::new(),
             gone: false,
     };
@@ -1986,6 +1986,22 @@ fn a_long_context_shows_its_first_paragraph_and_the_whole_in_the_thread() {
     assert!(slack.text(&ts2).contains("One line.\n\nAnd another."), "{}", slack.text(&ts2));
     assert_eq!(slack.threads.borrow().len(), 1);
     let _ = ask;
+}
+
+#[test]
+fn the_whole_of_a_long_context_keeps_every_word_and_nothing_slack_must_not_show() {
+    let paragraph = (0..400).map(|i| format!("w{}", i)).collect::<Vec<_>>().join(" ");
+    let context = format!("First.\n\n\n\n{}\n\nLast.", paragraph);
+    let ask = Ask { context: Some(context.clone()), ..decision(&[]) };
+    let reply = context_reply(&ask).unwrap();
+    let text = reply.blocks.iter().map(|b| b["text"]["text"].as_str().unwrap().to_string()).collect::<Vec<_>>().join("\n\n");
+    assert!(reply.blocks.iter().all(|b| { let t = b["text"]["text"].as_str().unwrap(); !t.trim().is_empty() && t.chars().count() <= SECTION_CHARS }));
+    let words = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(words(&text), words(&context), "every word, in order");
+
+    // An approval Slack must not show the words of gets no thread reply.
+    let secret = Ask { kind: AskKind::Approval, command: Some("make release".into()), context: Some(format!("{}\n\ntoken=abcdef1234567890", paragraph)), ..decision(&[]) };
+    assert!(context_reply(&secret).is_none());
 }
 
 #[test]
