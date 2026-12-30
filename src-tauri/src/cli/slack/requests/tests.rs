@@ -41,6 +41,10 @@ impl Channel for &FakeChannel {
         Ok(())
     }
     fn react(&self, _: &Target, ts: &str, name: &str) -> Result<(), CallError> {
+        // A message that is gone refuses reactions as well as replies.
+        if let Some(e) = self.fail_reply.borrow().get(ts).filter(|e| e.contains("not_found")) {
+            return Err(CallError::Failed(e.clone()));
+        }
         if let Some(e) = self.fail_react.borrow_mut().take() {
             return Err(e);
         }
@@ -551,7 +555,7 @@ fn a_request_whose_calls_fail_waits_alone_and_one_whose_post_is_gone_is_given_up
     slack.post(&ts(10), OWNER, "deleted before it was routed");
     slack.post(&ts(11), OWNER, "a rate limit on its thread");
     slack.post(&ts(12), OWNER, "fine");
-    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages send exited with 1: message_not_found".into());
+    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages react exited with 1: message_not_found".into());
     slack.fail_reply.borrow_mut().insert(ts(11), "slck messages send exited with 1: ratelimited".into());
     for _ in 0..3 {
         desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
@@ -563,18 +567,64 @@ fn a_request_whose_calls_fail_waits_alone_and_one_whose_post_is_gone_is_given_up
     let state = world.state();
     let requests = &state.channels["crane"].requests;
     assert_eq!(requests[0].stage, Stage::Dropped, "its post is gone");
-    assert_eq!(requests[1].stage, Stage::New);
+    assert_eq!(desk.route_calls.get(), 2, "a gone post is not routed");
+    assert_eq!(requests[1].stage, Stage::Placed, "where it goes is recorded before the thread is told");
     assert_eq!(requests[1].failures, 1);
     assert!(requests[1].retry_at.is_some(), "it waits before its next try");
+    assert_eq!(requests[1].confirm.as_deref(), Some("This goes to *Story 2*."), "the thread is still to be told");
     assert_eq!(requests[2].stage, Stage::Placed, "the request behind them goes on");
     assert_eq!(state.channels["crane"].failures, 0, "the channel itself is fine");
     assert!(world.log().contains("gave up on the request at"), "{}", world.log());
+    let sent: Vec<String> = desk.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
+    assert!(sent.iter().any(|t| t.contains("> a rate limit on its thread")), "its session has it although its thread cannot be told");
 
-    for i in 0..10 {
-        desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    for i in 0..6 {
         engine.tick(&desk, after(3600 * (i + 1)));
     }
-    assert_eq!(world.state().channels["crane"].requests[1].stage, Stage::Dropped, "given up after five failures in a row");
+    let request = world.state().channels["crane"].requests[1].clone();
+    assert_eq!((request.stage, request.unfollowed, request.confirm), (Stage::Placed, true, None), "after five failures its thread is left, not the request");
+    assert!(world.log().contains("stopped following the thread of"), "{}", world.log());
+}
+
+#[test]
+fn a_reply_that_cannot_be_posted_keeps_the_owners_answer() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2", "KDP publishing CLI"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "the cover");
+    desk.answers(Routing::Ask { keys: vec!["/work/Story 2".into(), "/work/KDP publishing CLI".into()], name: "Cover".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    slack.answer(&ts(10), &ts(30), OWNER, "2");
+    slack.fail_reply.borrow_mut().insert(ts(10), "slck messages send exited with 1: ratelimited".into());
+    engine.tick(&desk, after(40));
+    assert_eq!(desk.sent.borrow()[0].0, "/work/KDP publishing CLI", "the answer is applied although the thread could not be told");
+    slack.fail_reply.borrow_mut().clear();
+    engine.tick(&desk, after(400));
+    assert_eq!(slack.replies_to(&ts(10)).last().unwrap(), "This goes to *KDP publishing CLI*.", "and the thread is told once it can be");
+    assert_eq!(desk.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_later_reply_that_was_deleted_drops_only_its_own_mark() {
+    let world = World::new();
+    let slack = FakeChannel::default();
+    let desk = FakeDesk::with(&["Story 2"]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&desk, noon());
+    slack.post(&ts(10), OWNER, "one");
+    desk.answers(Routing::Session { key: "/work/Story 2".into(), name: "x".into(), why: "".into() });
+    engine.tick(&desk, after(20));
+    slack.answer(&ts(10), &ts(100), OWNER, "deleted soon");
+    slack.fail_reply.borrow_mut().insert(ts(100), "slck messages react exited with 1: message_not_found".into());
+    engine.tick(&desk, after(200));
+    let request = world.state().channels["crane"].requests[0].clone();
+    assert_eq!(desk.sent.borrow().len(), 2);
+    assert!(request.unmarked.is_empty() && !request.unfollowed && request.failures == 0, "{:?}", request);
+    slack.answer(&ts(10), &ts(300), OWNER, "still followed");
+    engine.tick(&desk, after(400));
+    assert_eq!(desk.sent.borrow().len(), 3);
 }
 
 #[test]

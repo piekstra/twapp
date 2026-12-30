@@ -152,9 +152,16 @@ pub struct Request {
     /// :white_check_mark: yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmarked: Vec<String>,
+    /// What the thread is to be told of where it went, until it is posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
     /// Whether the window woke the session for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub woke: bool,
+    /// Its thread is no longer read: its calls kept failing, or it is gone.
+    /// What its session is owed is still sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfollowed: bool,
     /// The newest reply in its thread read, and when it was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_until: Option<String>,
@@ -188,7 +195,9 @@ impl Request {
             placed_at: None,
             owed: Vec::new(),
             unmarked: Vec::new(),
+            confirm: None,
             woke: false,
+            unfollowed: false,
             read_until: None,
             read_at: None,
         }
@@ -196,6 +205,9 @@ impl Request {
 
     /// Whether its thread is still read: for an answer, or for later replies.
     fn followed(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.unfollowed {
+            return false;
+        }
         match self.stage {
             Stage::Asking => at(Some(&self.at)).is_some_and(|t| now - t < FOLLOW_FOR),
             Stage::Placed => at(self.placed_at.as_deref()).is_some_and(|t| now - t < FOLLOW_FOR),
@@ -204,7 +216,7 @@ impl Request {
     }
 
     fn finished(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
-        !matches!(self.stage, Stage::New | Stage::Starting) && self.owed.is_empty() && self.unmarked.is_empty() && !self.followed(now)
+        !matches!(self.stage, Stage::New | Stage::Starting) && self.owed.is_empty() && self.unmarked.is_empty() && self.confirm.is_none() && !self.followed(now)
     }
 }
 
@@ -397,6 +409,9 @@ pub struct Requests<C: Channel> {
     pub routes: Vec<SlackRoute>,
     pub slack: C,
     pub state_path: PathBuf,
+    /// The state as this pass has it: read once at its start, and written
+    /// whole after each step that changed it.
+    state: std::cell::RefCell<State>,
 }
 
 /// What one request's step changed that must be saved before the next call.
@@ -404,7 +419,7 @@ type Save<'a> = &'a dyn Fn(&Request);
 
 impl<C: Channel> Requests<C> {
     pub fn new(routes: Vec<SlackRoute>, slack: C, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path }
+        Self { routes, slack, state_path, state: Default::default() }
     }
 
     fn log(&self, line: &str) {
@@ -412,56 +427,74 @@ impl<C: Channel> Requests<C> {
         log_line(&self.state_path.with_file_name("state.json"), line);
     }
 
-    /// The state; one that does not parse is moved aside, logged, and
-    /// started afresh, as `state.json` is.
-    fn load(&self) -> State {
-        match read_state(&self.state_path) {
+    /// The state, read at the start of a pass; one that does not parse is
+    /// moved aside, logged, and started afresh, as `state.json` is. One that
+    /// cannot be read at all is left where it is, and the pass is skipped.
+    fn load(&self, now: chrono::DateTime<chrono::Utc>) -> Option<State> {
+        match std::fs::read_to_string(&self.state_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(State::default()),
+            Err(e) => {
+                self.log(&format!("requests: reading {}: {}; trying again on the next pass", self.state_path.display(), e));
+                return None;
+            }
+            Ok(_) => {}
+        }
+        Some(match read_state(&self.state_path) {
             Ok(state) => state,
             Err(e) => {
-                let aside = self.state_path.with_extension(format!("json.bad-{}", chrono::Utc::now().timestamp()));
+                let aside = self.state_path.with_extension(format!("json.bad-{}", now.timestamp()));
                 let moved = std::fs::rename(&self.state_path, &aside).is_ok();
                 self.log(&format!("requests: {}; {}, so every requests channel is followed from now", e, if moved { format!("moved it to {}", aside.display()) } else { "could not move it aside".to_string() }));
                 State::default()
             }
-        }
+        })
     }
 
-    fn store(&self, state: &State) {
-        if let Err(e) = save_state(&self.state_path, state) {
+    fn store(&self) {
+        if let Err(e) = save_state(&self.state_path, &self.state.borrow()) {
             self.log(&format!("requests: {}", e));
         }
     }
 
     /// Save one channel as it is now.
     fn save_channel(&self, name: &str, channel: &ChannelState) {
-        let mut state = self.load();
-        if state.channels.get(name) != Some(channel) {
-            state.channels.insert(name.to_string(), channel.clone());
-            self.store(&state);
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let changed = state.channels.get(name) != Some(channel);
+            if changed {
+                state.channels.insert(name.to_string(), channel.clone());
+            }
+            changed
+        };
+        if changed {
+            self.store();
         }
     }
 
-    /// Save one request as it is now, in its channel's saved state.
+    /// Save one request as it is now, in its channel.
     fn save_request(&self, name: &str, request: &Request) {
-        let mut state = self.load();
-        let Some(channel) = state.channels.get_mut(name) else {
-            return;
-        };
-        match channel.requests.iter_mut().find(|r| r.ts == request.ts) {
-            Some(saved) if saved == request => return,
-            Some(saved) => *saved = request.clone(),
-            None => channel.requests.push(request.clone()),
+        {
+            let mut state = self.state.borrow_mut();
+            let channel = state.channels.entry(name.to_string()).or_default();
+            match channel.requests.iter_mut().find(|r| r.ts == request.ts) {
+                Some(saved) if saved == request => return,
+                Some(saved) => *saved = request.clone(),
+                None => channel.requests.push(request.clone()),
+            }
         }
-        self.store(&state);
+        self.store();
     }
 
     /// One pass over every route with a requests channel.
     pub fn tick(&mut self, desk: &dyn Desk, now: chrono::DateTime<chrono::Utc>) {
-        let mut state = self.load();
+        let Some(state) = self.load(now) else {
+            return;
+        };
+        *self.state.borrow_mut() = state.clone();
         let routes: Vec<SlackRoute> = self.routes.iter().filter(|r| r.requests.is_some()).cloned().collect();
         if state.channels.keys().any(|name| !routes.iter().any(|r| &r.name == name)) {
-            state.channels.retain(|name, _| routes.iter().any(|r| &r.name == name));
-            self.store(&state);
+            self.state.borrow_mut().channels.retain(|name, _| routes.iter().any(|r| &r.name == name));
+            self.store();
         }
         for route in &routes {
             let Some(requests) = route.requests.clone() else {
@@ -551,6 +584,17 @@ impl<C: Channel> Requests<C> {
     fn failed(&self, route: &SlackRoute, request: &mut Request, e: CallError, now: chrono::DateTime<chrono::Utc>) {
         request.failures += 1;
         request.error = Some(e.message().to_string());
+        if request.stage == Stage::Placed && (is_gone(&e) || request.failures >= REQUEST_TRIES) {
+            // Its session still gets what it is owed; only the thread is
+            // left: no more reads, reactions or confirmation.
+            self.log(&format!("requests in {}: stopped following the thread of {} after {} failed call(s): {}", route.name, request.ts, request.failures, e.message()));
+            request.unfollowed = true;
+            request.unmarked.clear();
+            request.confirm = None;
+            request.failures = 0;
+            request.retry_at = None;
+            return;
+        }
         if is_gone(&e) || request.failures >= REQUEST_TRIES {
             self.log(&format!("requests in {}: gave up on the request at {} after {} failed call(s): {}", route.name, request.ts, request.failures, e.message()));
             request.stage = Stage::Dropped;
@@ -571,7 +615,8 @@ impl<C: Channel> Requests<C> {
                 *routed = true;
                 self.route(route, requests, to, request, desk, now, save)
             }
-            Stage::New | Stage::Dropped => Ok(()),
+            Stage::New => Ok(()),
+            Stage::Dropped => self.post_confirm(to, request),
             Stage::Starting => {
                 // The window stopped while it started a session for this,
                 // which may or may not have opened: ask rather than start a
@@ -589,10 +634,12 @@ impl<C: Channel> Requests<C> {
                 Ok(())
             }
             Stage::Placed => {
-                if request.followed(now) && due(request, READ_FOLLOWED, now) {
-                    self.read_later(route, to, request, now)?;
-                }
-                self.deliver(route, to, request, desk, save)
+                // Each part runs whatever the others did: a thread that cannot
+                // be read never keeps the session from what it is owed.
+                let confirmed = if request.unfollowed { Ok(()) } else { self.post_confirm(to, request) };
+                let read = if request.followed(now) && due(request, READ_FOLLOWED, now) { self.read_later(route, to, request, now) } else { Ok(()) };
+                let delivered = self.deliver(route, to, request, desk, save);
+                confirmed.and(read).and(delivered)
             }
         }
     }
@@ -658,16 +705,20 @@ impl<C: Channel> Requests<C> {
         if !desk.ready(key) {
             text.push_str(" It gets it when its current turn ends.");
         }
-        self.slack.reply(to, &request.ts, &text)?;
+        // Recorded before anything is posted: the answer that chose it is
+        // read once.
         request.session = Some(key.to_string());
         request.session_name = Some(name);
         request.placed_at = Some(now.to_rfc3339());
         request.stage = Stage::Placed;
         request.read_at = Some(now.to_rfc3339());
+        request.confirm = Some(text);
         request.owed.insert(0, Owed { ts: request.ts.clone(), text: request_message(route, requests, request) });
         save(request);
         self.log(&format!("requests in {}: the request at {} goes to {}", route.name, request.ts, key));
-        self.deliver(route, to, request, desk, save)
+        let confirmed = self.post_confirm(to, request);
+        let delivered = self.deliver(route, to, request, desk, save);
+        confirmed.and(delivered)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -695,8 +746,9 @@ impl<C: Channel> Requests<C> {
         request.stage = Stage::Placed;
         request.read_at = Some(now.to_rfc3339());
         request.unmarked.push(request.ts.clone());
+        request.confirm = Some(format!("Started a new session for this: {}.", bold(&name)));
         save(request);
-        self.slack.reply(to, &request.ts, &format!("Started a new session for this: {}.", bold(&name)))?;
+        self.post_confirm(to, request)?;
         self.mark_pending(to, request)
     }
 
@@ -708,11 +760,27 @@ impl<C: Channel> Requests<C> {
         }
     }
 
+    /// Tell the thread where the request went, once.
+    fn post_confirm(&self, to: &Target, request: &mut Request) -> Result<(), CallError> {
+        if let Some(text) = request.confirm.clone() {
+            self.slack.reply(to, &request.ts, &text)?;
+            request.confirm = None;
+        }
+        Ok(())
+    }
+
     /// :white_check_mark: on each post and reply the session has, in place
-    /// of :eyes:; each one stays listed until its reaction is added.
+    /// of :eyes:; each one stays listed until its reaction is added, or
+    /// until Slack says that reply is gone.
     fn mark_pending(&self, to: &Target, request: &mut Request) -> Result<(), CallError> {
         while let Some(ts) = request.unmarked.first().cloned() {
-            self.react(to, &ts, SENT)?;
+            match self.react(to, &ts, SENT) {
+                Err(e) if is_gone(&e) && ts != request.ts => {
+                    request.unmarked.remove(0);
+                    continue;
+                }
+                other => other?,
+            }
             // :eyes: is only on the post itself; a reply never had it.
             if ts == request.ts {
                 let _ = self.slack.unreact(to, &ts, SEEN);
@@ -744,11 +812,13 @@ impl<C: Channel> Requests<C> {
                 }
                 Some(Pick::New) => return self.start(route, requests, to, request, desk, now, save),
                 Some(Pick::Skip) => {
-                    self.slack.reply(to, &request.ts, "Left it; no session gets this.")?;
                     request.stage = Stage::Dropped;
                     request.owed.clear();
-                    let _ = self.slack.unreact(to, &request.ts, SEEN);
+                    request.confirm = Some("Left it; no session gets this.".to_string());
+                    save(request);
                     self.log(&format!("requests in {}: the owner left the request at {}", route.name, request.ts));
+                    self.post_confirm(to, request)?;
+                    let _ = self.slack.unreact(to, &request.ts, SEEN);
                     return Ok(());
                 }
                 None => {

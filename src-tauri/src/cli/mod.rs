@@ -1041,6 +1041,9 @@ pub fn run(cmd: Commands) -> i32 {
 
 pub struct SessionCreationResult {
     pub directory: String,
+    /// Whether the directory was made for this session; false when one of
+    /// that name was already there (and may hold the user's files).
+    pub created: bool,
     /// The session it is listed under.
     pub started_by: Option<String>,
     pub name: String,
@@ -1344,6 +1347,7 @@ pub fn create_session_core(
 
     Ok(SessionCreationResult {
         directory: work_dir.to_string_lossy().to_string(),
+        created: !dir_already_existed,
         started_by: session_data.started_by,
         name: window_name,
         color,

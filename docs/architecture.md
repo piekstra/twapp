@@ -896,16 +896,26 @@ in `config.yaml` sets at least one route.
   as the answer to a question. A routing call that fails is tried three
   times, then the thread asks. A failed history call backs the channel off
   as a route does; a failed call about one request (its reaction, thread
-  or reply) backs off that request alone, which is given up on after five
-  in a row, or at once when its post or thread is gone, so the requests
-  after it go on; a call that hung backs the channel off half an hour.
-  The state is saved after each step with an outside effect: the cursor
+  or reply) backs off that request alone, so the requests after it go on,
+  and a call that hung backs the channel off half an hour. A request not
+  yet placed is given up on after five failures in a row, or at once when
+  its post is gone. A placed one never loses what its session is owed: its
+  delivery runs whether or not its thread could be read, and after five
+  failures (or a thread that is gone) only the thread is left
+  (`unfollowed`); a later reply that was deleted drops just its own mark.
+  Each answer is recorded before the thread is told: where a request went,
+  or that the owner left it, is saved with the text to post (`confirm`),
+  which a later pass posts if the reply fails. The pass reads the state
+  once and writes it after each step with an outside effect: the cursor
   once read, a request once placed, `Stage::Starting` before a session is
   started (a window that stops then asks in the thread instead of starting
   a second), and a message once sent, before its reactions, which stay
   listed (`unmarked`) until added. A `requests.json` that does not parse is
   moved aside as `requests.json.bad-<seconds>` and logged, as `state.json`
-  is. A reply whose call hung is tried again and may show twice.
+  is; one that cannot be read is left, and the pass skipped. A session that
+  could not be opened is undone: its directory when it was made for it,
+  else only its session file. A reply whose call hung is tried again and
+  may show twice.
 - **Posting.** A decision or approval request is posted once, to its session's route,
   when it is open and was raised after the route first appeared (each route
   keeps its own start in the state file, and a change to its profile,

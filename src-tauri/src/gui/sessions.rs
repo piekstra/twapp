@@ -498,11 +498,23 @@ pub(crate) fn start_for_request(route: &str, name: &str, brief: &str) -> Result<
     match hub.open_argv(&result.app_args, false) {
         Ok(key) => Ok((key, result.name)),
         Err(e) => {
-            // Made just now and never opened, so nothing of the user's is in
-            // it: removed, so trying again does not leave a second.
-            let _ = std::fs::remove_dir_all(&result.directory);
+            // Undone, so trying again does not leave a second session: a
+            // directory made just now holds nothing of the user's and goes;
+            // one that was already there keeps everything but the session
+            // file this wrote.
+            let _ = undo_created_session(std::path::Path::new(&result.directory), result.created);
             Err(e)
         }
+    }
+}
+
+/// Remove a session that was made but never opened: the whole directory
+/// when it was made for it, else only its session file.
+fn undo_created_session(dir: &std::path::Path, created: bool) -> std::io::Result<()> {
+    if created {
+        std::fs::remove_dir_all(dir)
+    } else {
+        std::fs::remove_file(dir.join(".twapp-session.json"))
     }
 }
 
@@ -1637,4 +1649,28 @@ pub async fn session_transcript(directory: String, provider: AgentProvider, id: 
     tauri::async_runtime::spawn_blocking(move || {
         crate::cli::migration::transcript(std::path::Path::new(&directory), provider, &id)
     }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::undo_created_session;
+
+    #[test]
+    fn undoing_a_session_in_a_directory_that_was_already_there_keeps_its_files() {
+        let root = std::env::temp_dir().join(format!("twapp-undo-{}", uuid::Uuid::new_v4()));
+        let existing = root.join("docs");
+        std::fs::create_dir_all(existing.join("notes")).unwrap();
+        std::fs::write(existing.join("notes/plan.md"), "mine").unwrap();
+        std::fs::write(existing.join(".twapp-session.json"), "{}").unwrap();
+        undo_created_session(&existing, false).unwrap();
+        assert_eq!(std::fs::read_to_string(existing.join("notes/plan.md")).unwrap(), "mine");
+        assert!(!existing.join(".twapp-session.json").exists());
+
+        let made = root.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join(".twapp-session.json"), "{}").unwrap();
+        undo_created_session(&made, true).unwrap();
+        assert!(!made.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
