@@ -85,6 +85,7 @@ function CommandLine({ command, label, session, shell, onRead }: { command: stri
     return () => sizes.disconnect();
   }, [command]);
   const [failed, setFailed] = useState<string | null>(null);
+  const [typing, setTyping] = useState(false);
   const agent = session.tabs.some((t) => t.tab === "main" && t.alive);
   const oneLine = !/[\r\n]/.test(command.trim());
   return (
@@ -107,9 +108,11 @@ function CommandLine({ command, label, session, shell, onRead }: { command: stri
           type="button"
           className="button ghost small"
           aria-label={`Run in session: ${label}`}
+          disabled={typing}
           onClick={() => {
             setFailed(null);
-            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail: { key: session.key, command, fail: setFailed } }));
+            setTyping(true);
+            window.dispatchEvent(new CustomEvent(RUN_IN_SESSION_EVENT, { detail: { key: session.key, command, fail: setFailed, settled: () => setTyping(false) } }));
           }}
           title="Type this into the session's prompt as a ! command, for you to check and run with Enter. The agent sees what it prints."
         >

@@ -489,7 +489,7 @@ export default function Hub() {
   // command, with the session in view on its agent's tab.
   useEffect(() => {
     const run = (e: Event) => {
-      const { key, command, fail } = (e as CustomEvent<{ key: string; command: string; fail: (why: string) => void }>).detail;
+      const { key, command, fail, settled } = (e as CustomEvent<{ key: string; command: string; fail: (why: string) => void; settled: () => void }>).detail;
       hubApi
         .runInSession(key, command)
         .then(() => {
@@ -497,7 +497,8 @@ export default function Hub() {
           selectSession(key);
           manager.focus();
         })
-        .catch((err) => fail(String(err)));
+        .catch((err) => fail(String(err)))
+        .finally(settled);
     };
     window.addEventListener(RUN_IN_SESSION_EVENT, run);
     return () => window.removeEventListener(RUN_IN_SESSION_EVENT, run);

@@ -1444,22 +1444,30 @@ impl Hub {
     pub fn type_shell_command(&self, key: &str, command: &str) -> Result<(), String> {
         let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
         let [prefix, paste] = shell_command_input(provider, command)?;
+        let write = |data: Vec<u8>| {
+            let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
+        };
         {
+            // Checked, claimed and the prefix queued under one lock: `write`
+            // marks the user's typing under it before it queues their keys,
+            // so none can come between.
             let mut inner = self.inner.lock();
             let s = inner.session(key).ok_or("no such session")?;
             if let Some(why) = shell_command_refusal(s.main_running(), s.draft, takes_messages(&s.status)) {
                 return Err(why.into());
             }
-            // Marked as typed in, so nothing else the window has for the
-            // session is pasted over it.
-            s.draft = true;
+            (s.draft, s.claimed) = (true, true);
+            write(prefix);
         }
-        let write = |data: Vec<u8>| {
-            let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
-        };
-        write(prefix);
         // A pause lets the harness switch modes before the paste arrives.
         std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut inner = self.inner.lock();
+        let s = inner.session(key).ok_or("no such session")?;
+        if !s.claimed {
+            return Err("you typed in the session meanwhile, so the command was not pasted".into());
+        }
+        // The prompt keeps its text, so it stays marked in use.
+        s.claimed = false;
         write(paste);
         Ok(())
     }
