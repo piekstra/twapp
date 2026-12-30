@@ -3361,3 +3361,22 @@ fn a_reminder_is_due_only_past_its_times_and_under_its_count() {
     post.reminders = 3;
     assert!(!remind_due(&post, &remind, at("2027-01-05T13:00:00Z"), t(12)));
 }
+
+#[test]
+fn a_reply_that_opens_by_addressing_someone_is_no_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Accept a customer-installed kind?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Brett Striker thoughts on this ?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open(), "a question to a teammate leaves the decision open");
+
+    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "1"));
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Yes"));
+}

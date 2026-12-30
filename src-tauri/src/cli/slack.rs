@@ -377,6 +377,13 @@ fn is_gone(e: &CallError) -> bool {
     matches!(e, CallError::Failed(m) if m.contains("thread_not_found") || m.contains("message_not_found"))
 }
 
+/// Whether a reply opens with a mention, which slck shows as `@Name`: the
+/// owner asking someone in the thread, such as a teammate who knows the
+/// answer, rather than answering.
+fn addresses_someone(text: &str) -> bool {
+    text.trim_start().starts_with('@')
+}
+
 /// Whether two cards are in one Slack thread.
 fn same_thread(a: &Post, b: &Post) -> bool {
     a.channel == b.channel && a.root() == b.root()
@@ -3202,6 +3209,8 @@ impl<S: Slack> Engine<S> {
                 Some(format!("ignored a reply from {}", reply.user))
             } else if reply.text.trim().is_empty() {
                 Some("ignored a reply with no text".to_string())
+            } else if addresses_someone(&reply.text) {
+                Some("ignored a reply that opens by addressing someone (a question to them, not an answer)".to_string())
             } else if ask.kind == AskKind::Action && !says_done(&reply.text) {
                 Some("a reply that does not say done".to_string())
             } else {

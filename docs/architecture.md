@@ -978,7 +978,9 @@ in `config.yaml` sets at least one route.
     named as theirs (`LaterReply::user`). Nothing in this path
     can change an item's status or answer.
 
-  Other people's replies are logged. twapp's own are known by their
+  An owner's reply that opens with a mention (slck shows it as `@Name`) asks
+  that person in the thread and is logged, not taken as the answer
+  (`addresses_someone`). Other people's replies are logged. twapp's own are known by their
   wording (`twapps_own`), for a profile that posts as the owner. When the message at
   the root of a card's thread (`Post::root`: the card itself, or the card a
   follow-up was posted under) was deleted in Slack, the thread is not read
