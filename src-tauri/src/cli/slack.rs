@@ -1008,25 +1008,31 @@ fn folded(context: &str) -> Option<&str> {
     (context.chars().count() > FOLD_CHARS && first.len() < context.len()).then_some(first)
 }
 
-/// The whole of a long context as a reply in its card's thread, a section per
-/// run of paragraphs that fits one, a paragraph too long for one split at
-/// line breaks or, failing that, anywhere; `None` when the card shows it
-/// whole, or Slack must not show it (`approvals::kept_back`).
+/// The whole of a long context as a reply in its card's thread, in sections
+/// (`sections`); `None` when the card shows it whole. Give it the item as
+/// Slack may show it (`for_slack`), which has no context when Slack must not
+/// show its words.
 fn context_reply(ask: &Ask) -> Option<Card> {
-    if ask.kind == AskKind::Approval && approvals::kept_back(ask).is_some() {
-        return None;
-    }
     let context = ask.context.as_deref().filter(|c| folded(c).is_some())?.trim();
-    let room = SECTION_CHARS / 2;
+    let blocks = sections(context, SECTION_CHARS / 2).iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
+    Some(Card { text: "The whole of it".into(), blocks })
+}
+
+/// `text` in pieces of at most `room` characters: whole paragraphs together
+/// while they fit, a paragraph too long split at line breaks, and a line too
+/// long at its last space that fits (anywhere only in a word longer than
+/// `room`). Empty paragraphs are dropped.
+fn sections(text: &str, room: usize) -> Vec<String> {
     let mut pieces: Vec<String> = Vec::new();
-    for paragraph in context.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
         let mut piece = String::new();
         for line in paragraph.lines() {
             let mut line = line;
-            loop {
-                let fits = room.saturating_sub(piece.chars().count() + 1);
+            while !line.is_empty() {
+                let sep = usize::from(!piece.is_empty());
+                let fits = room.saturating_sub(piece.chars().count() + sep);
                 if line.chars().count() <= fits {
-                    if !piece.is_empty() {
+                    if sep == 1 {
                         piece.push('\n');
                     }
                     piece.push_str(line);
@@ -1036,9 +1042,10 @@ fn context_reply(ask: &Ask) -> Option<Card> {
                     pieces.push(std::mem::take(&mut piece));
                     continue;
                 }
-                let cut = line.char_indices().nth(room).map_or(line.len(), |(i, _)| i);
-                pieces.push(line[..cut].to_string());
-                line = &line[cut..];
+                let limit = line.char_indices().nth(room).map_or(line.len(), |(i, _)| i);
+                let cut = line[..limit].rfind(' ').filter(|&i| i > 0).unwrap_or(limit);
+                pieces.push(line[..cut].trim_end().to_string());
+                line = line[cut..].trim_start();
             }
         }
         pieces.push(piece);
@@ -1053,8 +1060,7 @@ fn context_reply(ask: &Ask) -> Option<Card> {
             _ => chunks.push(piece),
         }
     }
-    let blocks = chunks.iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
-    Some(Card { text: "The whole of it".into(), blocks })
+    chunks
 }
 
 /// The whole of an approval's command as a reply in its card's thread, when
@@ -2287,7 +2293,7 @@ impl<S: Slack> Engine<S> {
                 called = true;
                 self.send_whole(state, index, &to, &whole, "command", |p| &mut p.whole)?;
             }
-            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole_context.is_none()).and_then(context_reply) {
+            if let Some(whole) = ask.as_ref().filter(|a| a.is_open() && !post.closed && post.whole_context.is_none()).and_then(|a| context_reply(&for_slack(a).0)) {
                 called = true;
                 self.send_whole(state, index, &to, &whole, "context", |p| &mut p.whole_context)?;
             }

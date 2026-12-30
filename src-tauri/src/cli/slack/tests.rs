@@ -2001,7 +2001,17 @@ fn the_whole_of_a_long_context_keeps_every_word_and_nothing_slack_must_not_show(
 
     // An approval Slack must not show the words of gets no thread reply.
     let secret = Ask { kind: AskKind::Approval, command: Some("make release".into()), context: Some(format!("{}\n\ntoken=abcdef1234567890", paragraph)), ..decision(&[]) };
-    assert!(context_reply(&secret).is_none());
+    assert!(context_reply(&for_slack(&secret).0).is_none());
+}
+
+#[test]
+fn sections_cut_long_lines_at_a_space_and_keep_paragraphs_together_while_they_fit() {
+    assert_eq!(sections("one\n\n\n\ntwo", 20), vec!["one\n\ntwo"]);
+    assert_eq!(sections("aaaa bbbb cccc", 10), vec!["aaaa bbbb", "cccc"]);
+    assert_eq!(sections("see https://example.com/a/very/long/path ok", 20), vec!["see", "https://example.com/", "a/very/long/path ok"]);
+    assert_eq!(sections("line one\nline two", 12), vec!["line one", "line two"]);
+    assert_eq!(sections("ab\ncd", 5), vec!["ab\ncd"], "a line and its break fit exactly");
+    assert!(sections("", 10).is_empty());
 }
 
 #[test]
