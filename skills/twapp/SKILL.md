@@ -185,6 +185,7 @@ twapp who <PR URL> <ticket key> <owner/repo>
 - A pull request URL lists the sessions that opened or mentioned it. For a release, pass every pull request it carries (those merged since the previous release).
 - A ticket key lists the sessions linked to it now or earlier, and those holding a pull request whose title or branch names it.
 - A repository (`owner/repo`) lists the open pull requests each session holds in it; `--all` adds merged and closed ones.
+- A pull request or a ticket also lists closed and archived sessions that worked on it, with the `twapp wake` command for each. They have nothing in progress, so before a merge or release there is no need to wake them; wake one when it needs to know something about the work it did.
 
 Each session comes with its state and, for a running Claude session, the address to give SendMessage. Message the other sessions before acting on what they hold: say what you are about to do and ask whether anything of theirs depends on it. Sessions that wait on it are listed as "waits on it".
 
