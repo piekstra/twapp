@@ -8,6 +8,16 @@ export const copyText = (text: string): Promise<void> =>
 
 /** Asks the window to open a shell tab in a session with a command typed in. */
 export const RUN_IN_SHELL_EVENT = "twapp:run-in-shell";
+/** A command typed into the session's prompt as its harness's `!` command. */
+export const RUN_IN_SESSION_EVENT = "twapp:run-in-session";
+/** What `RUN_IN_SESSION_EVENT` carries: the command, and how to tell the
+ * button why it was refused and when it is done. */
+export interface RunInSessionDetail {
+  key: string;
+  command: string;
+  fail: (why: string) => void;
+  settled: () => void;
+}
 
 export type SessionState =
   | "starting"
@@ -630,6 +640,7 @@ export const hubApi = {
     invoke("hub_resize", { key, tab, rows, cols }),
   /** `input` is typed into the new tab's shell when it starts, without Enter. */
   newTab: (key: string, input: string | null = null) => invoke<string>("hub_new_tab", { key, input }),
+  runInSession: (key: string, command: string) => invoke<void>("hub_run_in_session", { key, command }),
   renameTab: (key: string, tab: string, title: string) =>
     invoke("hub_rename_tab", { key, tab, title }),
   closeTab: (key: string, tab: string) => invoke("hub_close_tab", { key, tab }),
