@@ -2722,7 +2722,7 @@ impl<S: Slack> Engine<S> {
                         self.save(state)?;
                         let why = if bumped { "asked with `twapp decision bump`".to_string() } else { format!("reminder {} of {}", state.posts[index].reminders, route.remind.map(|r| r.times).unwrap_or_default()) };
                         let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
-                        match self.slack.reply(&to, &post.ts, &text) {
+                        match self.slack.reply(&to, post.root(), &text) {
                             Ok(()) => log_line(&self.state_path, &format!("reminded the owner of {} in its thread ({})", what, why)),
                             // It may be in the thread: a reminder is posted at
                             // most once, as the whole of a command is.
