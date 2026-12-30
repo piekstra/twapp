@@ -650,9 +650,16 @@ item: the session may be told twice, never not at all.
   command is copied with `hub_copy_text` (`pbcopy`, since the webview's
   clipboard API can refuse a write) or opened in a new shell tab of the session
   with the command typed in and not run, which works the same for every
-  harness. An action is marked done, optionally with a note pasted the same
-  way, or, when its session runs, handed back once its command was read to
-  the end: closed as done by the user with the note `asks::HANDED_BACK`
+  harness. While the session's agent runs, a one-line command can also be
+  typed into the session's own prompt (`hub_run_in_session`,
+  `Hub::type_shell_command`) as the harness's shell command, so the agent
+  sees its output: the harness's `AgentProvider::shell_prefix` (`!` in all
+  three) typed as a key, which switches its input to shell mode, then the
+  command pasted, for the user to run with Enter. It is typed only at an
+  empty prompt with the turn ended, and marks the prompt in use so nothing
+  else is pasted over it. An action is marked done, optionally with a note
+  pasted into its input as a bracketed paste like a decision's answer, or,
+  when its session runs, handed back once its command was read to the end: closed as done by the user with the note `asks::HANDED_BACK`
   (`Ask::handed_back`; the session's own `action done` closes as the agent
   and refuses that note, so it cannot grant itself the go-ahead), and its message
   (`Ask::message`, which `action wait` also delivers) is "Do this yourself,
@@ -712,8 +719,9 @@ item: the session may be told twice, never not at all.
   a restart of the window does not open the card on them again.
 - **Waiting programs.** An action in a session's status feeds (a release's
   gate and the command that approves it) is also listed under For you, above
-  the recorded items, with the program that asks, why, and its command to copy
-  or open typed into a shell tab (`hub/feedWaits.ts`). It is read from the
+  the recorded items, with the program that asks, why, and its command to copy,
+  open typed into a shell tab or type into the session's prompt as above
+  (`hub/feedWaits.ts`). It is read from the
   session's runs and stored nowhere, so it goes when the program moves on, and
   it is left out when the agent recorded an item with the same command.
 - **Journal.** A day's facts include the items raised or closed that day,

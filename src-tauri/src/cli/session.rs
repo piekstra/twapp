@@ -23,6 +23,16 @@ impl AgentProvider {
         }
     }
 
+    /// What, typed as a key at an empty prompt, switches the harness's input
+    /// to running a shell command whose output the agent then sees. Each of
+    /// these switched on a typed `!` and kept the mode through a pasted
+    /// command (claude, Codex 0.180.0 and Antigravity 1.6.6, 2026-12-30).
+    pub fn shell_prefix(self) -> &'static str {
+        match self {
+            Self::Claude | Self::Codex | Self::Antigravity => "!",
+        }
+    }
+
     pub fn binaries(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["claude"],
