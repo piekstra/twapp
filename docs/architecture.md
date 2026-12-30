@@ -877,6 +877,27 @@ in `config.yaml` sets at least one route.
   answer and the same words typed by a person still are. A build from before
   reminders does not know them: going back to one with a reminder unread in
   an open item's thread would read it as the owner's reply.
+- **Loose answers.** A decision's option that asks for words (`wants_words`:
+  "(say what)", "(explain)", "Other"...) is held when its button is pressed
+  (`Post::held`): the thread asks for the words, and the option is recorded
+  with the owner's next reply there or post in the channel, or alone after
+  `HOLD_FOR`, 10 minutes. The click thread leaves such a click to the engine.
+  The engine also reads each route's channel every minute for the owner's
+  own top-level posts (`cli/slack/loose.rs`, from `RouteState::read_until`,
+  set on the route's first read): a post goes to the card holding a choice,
+  else to the one decision there that is open (as its answer, `pick`) or was
+  answered within `LATE_FIRST` (as a later reply); with several, its thread
+  asks which, numbered newest first (`State::loose`, followed for 48 hours),
+  and with none it says so. A failed channel read is logged and retried
+  without failing the route; one that hung fails it. What a post's thread
+  is told is best effort, and a post counts as read once its effect is
+  recorded, so a notice that fails never applies it twice; a post whose own
+  calls keep failing is passed over after three tries. A route whose
+  `requests:` channel is its decisions channel leaves that channel to the
+  requests engine, so its loose posts are not read as answers. Going back
+  to a build from before this loses held choices (whose clicks are already
+  taken, so the decision is then answered only in the window or its
+  thread) and open which-card questions: answer held cards first.
 - **Requests channels.** A route's `requests:` (`SlackRequests`: a channel,
   its name, and the routing model) is read by its own loop
   (`gui/requests.rs`, every 20 seconds), apart from the decisions' engine,
