@@ -3370,7 +3370,7 @@ fn a_reply_that_opens_by_addressing_someone_is_no_answer() {
     engine.tick(&world.host, earlier());
     let ask = world.add(AskKind::Decision, "Accept a customer-installed kind?", &["Yes", "No"]);
     engine.tick(&world.host, chrono::Utc::now());
-    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Brett Striker thoughts on this ?")];
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Some Teammate thoughts on this ?")];
     world.read_all(&mut engine);
     world.read_all(&mut engine);
     assert!(world.ask(&ask.id).is_open(), "a question to a teammate leaves the decision open");
@@ -3379,4 +3379,13 @@ fn a_reply_that_opens_by_addressing_someone_is_no_answer() {
     world.read_all(&mut engine);
     world.read_all(&mut engine);
     assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Yes"));
+}
+
+#[test]
+fn only_a_mention_that_opens_the_reply_addresses_someone() {
+    assert!(addresses_someone("@Some Teammate thoughts?"));
+    assert!(addresses_someone("  @Some Teammate thoughts?"));
+    assert!(addresses_someone("<@U0TEAM0001> thoughts?"));
+    assert!(!addresses_someone("1, as @Some Teammate says"));
+    assert!(!addresses_someone("no, ask me@example.com first"));
 }

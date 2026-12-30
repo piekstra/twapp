@@ -922,7 +922,7 @@ in `config.yaml` sets at least one route.
   teammates the post asks (`Post::asked`, `Post::may_answer`), counts, read with that
   route's profile in its channel; others are logged to `slack.log`. The
   owner's first reply with text answers a decision (a number or an option's
-  words pick that option). On an approval request, a reply denies it and carries
+  words pick that option), unless it opens with a mention (below). On an approval request, a reply denies it and carries
   what to change, and one that only says yes is answered with a pointer to the
   button. Actions are not posted; one posted by a release up to v0.6.233
   has no buttons and still closes on "done" or a check mark reaction. The
@@ -978,9 +978,10 @@ in `config.yaml` sets at least one route.
     named as theirs (`LaterReply::user`). Nothing in this path
     can change an item's status or answer.
 
-  An owner's reply that opens with a mention (slck shows it as `@Name`) asks
-  that person in the thread and is logged, not taken as the answer
-  (`addresses_someone`). Other people's replies are logged. twapp's own are known by their
+  An owner's reply that opens with a mention (slck shows it as `@Name`, or
+  `<@U...>`) asks that person in the thread and is logged, not taken as the
+  answer to a decision or as denying an approval (`addresses_someone`); a
+  teammate's reply is not checked, since it may mention the owner. Other people's replies are logged. twapp's own are known by their
   wording (`twapps_own`), for a profile that posts as the owner. When the message at
   the root of a card's thread (`Post::root`: the card itself, or the card a
   follow-up was posted under) was deleted in Slack, the thread is not read
