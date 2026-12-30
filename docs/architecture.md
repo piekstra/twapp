@@ -1890,12 +1890,16 @@ An agent holds the twapp skill and `hub::SESSION_CONTEXT` as they were when
 it started, so after a new build a running session does not know what
 changed. `skills/twapp/CHANGES.md`, installed beside the skill, lists the
 changes agents should act on, newest first, one dated `##` entry each, and
-its first line records the digest of the skill and the context it describes;
+its first line records the digest of the skill and the contexts it describes
+(`hub::SESSION_CONTEXT`, and `quick::CONTEXT` a quick task also gets);
 a test fails when either changes without the digest, so a change cannot ship
 without someone deciding whether it needs an entry. `gui/instructions.rs`
 keeps, in `~/.local/state/twapp/instructions.json`, the newest entry each
-session's agent knows: set when the window spawns its main tab, and when it
-is told. Every 10 seconds it picks the first session that waits for input
+session's agent knows, by heading: set when the window spawns its main tab,
+and when it is told. It reads the file once and changes it under a lock,
+writing a temporary file and renaming it; a record not renewed in 90 days is
+dropped. A recorded heading the changelog no longer has counts as no record,
+so a reworded heading does not send every entry again. Every 10 seconds it picks the first session that waits for input
 out of view (`Hub::idle_out_of_view`) and knows an older entry, and sends it
 the lines of the entries since (at most six entries) with
 `send_blocker_update`, so a Codex session gets it through `cli::owed`; a

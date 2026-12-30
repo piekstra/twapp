@@ -51,6 +51,7 @@ Run `twapp <command> --help` for flags.
 - Summaries cache: `~/.local/state/twapp/summaries/`.
 - Status feeds: `~/.local/state/twapp/feeds/<digest of the session key>/` (owner-only), the agent tab's `STATUS_FEED_DIR`; removed when the session is closed, archived or deleted. The root is twapp's own: each window start removes every entry in it that no open session holds and nothing wrote for 24 hours.
 - Running agents: `~/.local/state/twapp/last-active.json` (owner-only; written by the window), which sessions have one and what it runs in the background, and the last restart that stopped any with how waking each went, until it is done with and dismissed or a day old.
+- Instructions known: `~/.local/state/twapp/instructions.json` (written by the window), the newest `skills/twapp/CHANGES.md` entry each session's agent knows, dropped after 90 days without a start or a notice.
 - Journal: `~/.local/share/twapp/journal/` (`activity/` trail, `programs/` how the programs agents ran ended, `days/` and `periods/` entries as `.json` and `.md`).
 
 **Harnesses:** `defaults.agent_providers` in `config.yaml` lists the harnesses offered for new sessions (Claude, Codex, Antigravity). Each session keeps its active harness and a separate conversation id per harness; switching stages a migration briefing when the target has no conversation yet. Default permissions are Claude-only.
@@ -68,7 +69,7 @@ Run `twapp <command> --help` for flags.
 - **Summarizer** (`src-tauri/src/summary/`): transcript condensing, headless harness runs, cache, triage.
 - **Journal** (`src-tauri/src/journal/`): the activity trail, each day's facts, day and period digests, Markdown entries, `twapp journal`.
 - **CLI** (`src-tauri/src/cli/`): subcommands; `quick.rs` (quick tasks: their directory, context, done mark, when the window archives one, and the completed list); `create_session_core()` in `mod.rs` is shared with the GUI; `hub_link.rs` hands sessions to the window.
-- **Skills** (`skills/`): embedded in the binary and written by `cli::install_skill`, which lists each file by harness; a file it does not list is not installed. `skills/twapp` goes to Claude and Codex, `skills/twapp-switch-login` to Claude. A change to `skills/twapp/SKILL.md` or `hub::SESSION_CONTEXT` updates the digest on `skills/twapp/CHANGES.md`'s first line, with an entry when agents should act on it; the window sends running sessions the new entries.
+- **Skills** (`skills/`): embedded in the binary and written by `cli::install_skill`, which lists each file by harness; a file it does not list is not installed. `skills/twapp` goes to Claude and Codex, `skills/twapp-switch-login` to Claude. A change to `skills/twapp/SKILL.md`, `hub::SESSION_CONTEXT` or `quick::CONTEXT` updates the digest on `skills/twapp/CHANGES.md`'s first line, with an entry when agents should act on it; the window sends running sessions the new entries.
 
 ## Dev Process
 

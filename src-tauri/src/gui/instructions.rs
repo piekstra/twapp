@@ -57,7 +57,8 @@ pub fn entries(text: &str) -> Vec<Entry> {
 /// The digest of the instructions agents are started with: the twapp skill
 /// and the session context.
 pub fn digest() -> String {
-    let text = format!("{}\n{}", SKILL, super::hub::SESSION_CONTEXT);
+    // Everything an agent can be started with: a quick task gets its context too.
+    let text = format!("{}\n{}\n{}", SKILL, super::hub::SESSION_CONTEXT, crate::cli::quick::CONTEXT);
     sha2::Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{:02x}", b)).collect()
 }
 
@@ -67,14 +68,12 @@ fn recorded_digest(text: &str) -> Option<&str> {
     text.lines().next()?.trim().strip_prefix("<!-- instructions: ")?.strip_suffix(" -->")
 }
 
-/// The newest entry, which a session started now knows.
-pub fn newest() -> Option<String> {
-    entries(CHANGES).into_iter().next().map(|e| e.id)
-}
-
 /// What to tell a session whose agent knows the entry `known` (none when the
-/// window has no record of it), or nothing when it has heard of them all.
+/// window has no record of it), or nothing when it has heard of them all. A
+/// known entry the changelog no longer lists counts as no record, so a
+/// heading changed by mistake does not send every entry again.
 pub fn message(entries: &[Entry], known: Option<&str>, today: chrono::NaiveDate) -> Option<String> {
+    let known = known.filter(|id| entries.iter().any(|e| e.id == *id));
     let new: Vec<&Entry> = match known {
         Some(id) => entries.iter().take_while(|e| e.id != id).collect(),
         None => entries.iter().filter(|e| e.date.is_some_and(|d| (today - d).num_days() <= UNKNOWN_DAYS)).collect(),
@@ -90,11 +89,22 @@ pub fn message(entries: &[Entry], known: Option<&str>, today: chrono::NaiveDate)
     ))
 }
 
+/// A record no session has renewed in this many days is dropped: the session
+/// was closed or deleted long ago.
+const FORGET_DAYS: i64 = 90;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     /// Each session's key, with the newest entry its agent knows.
     #[serde(default)]
-    sessions: BTreeMap<String, String>,
+    sessions: BTreeMap<String, Known>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Known {
+    entry: String,
+    /// When it was recorded.
+    on: chrono::NaiveDate,
 }
 
 pub fn state_path() -> PathBuf {
@@ -105,11 +115,15 @@ fn load(path: &Path) -> State {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// Written whole to a temporary file and renamed over the old one, so a
+/// crash leaves either file intact.
 fn save(path: &Path, state: &State) {
+    let temp = path.with_extension("json.tmp");
     let written = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|_| std::fs::write(path, serde_json::to_string_pretty(state).unwrap_or_default()));
+        .and_then(|_| std::fs::write(&temp, serde_json::to_string_pretty(state).unwrap_or_default()))
+        .and_then(|_| std::fs::rename(&temp, path));
     if let Err(e) = written {
         log::warn!("instructions: writing {}: {}", path.display(), e);
     }
@@ -118,21 +132,30 @@ fn save(path: &Path, state: &State) {
 pub struct Notices {
     path: PathBuf,
     entries: Vec<Entry>,
+    /// Read once; every change goes through this lock and is saved under it.
+    state: Mutex<State>,
     last_sent: Mutex<Option<Instant>>,
 }
 
 impl Notices {
     pub fn new(path: PathBuf, changes: &str) -> Self {
-        Self { path, entries: entries(changes), last_sent: Mutex::new(None) }
+        let state = Mutex::new(load(&path));
+        Self { path, entries: entries(changes), state, last_sent: Mutex::new(None) }
     }
 
     /// The window started the session's agent, with the instructions as they
     /// are now.
     pub fn started(&self, key: &str) {
+        self.record(key, chrono::Local::now().date_naive());
+    }
+
+    fn record(&self, key: &str, today: chrono::NaiveDate) {
         let Some(newest) = self.entries.first() else { return };
-        let mut state = load(&self.path);
-        if state.sessions.get(key) != Some(&newest.id) {
-            state.sessions.insert(key.to_string(), newest.id.clone());
+        let mut state = self.state.lock();
+        let known = Known { entry: newest.id.clone(), on: today };
+        if state.sessions.get(key) != Some(&known) {
+            state.sessions.insert(key.to_string(), known);
+            state.sessions.retain(|_, k| (today - k.on).num_days() <= FORGET_DAYS);
             save(&self.path, &state);
         }
     }
@@ -143,20 +166,20 @@ impl Notices {
         if self.last_sent.lock().is_some_and(|at| at.elapsed() < PACE) {
             return None;
         }
-        let state = load(&self.path);
         let newest = self.entries.first()?;
+        let state = self.state.lock();
         let mut idle: Vec<&String> = idle.iter().collect();
         idle.sort();
-        idle.into_iter().filter(|k| state.sessions.get(*k) != Some(&newest.id)).find_map(|k| {
-            let known = state.sessions.get(k).map(String::as_str);
+        idle.into_iter().filter(|k| state.sessions.get(*k).map(|k| &k.entry) != Some(&newest.id)).find_map(|k| {
+            let known = state.sessions.get(k).map(|k| k.entry.as_str());
             message(&self.entries, known, today).map(|m| (k.clone(), m))
         })
     }
 
     /// The session was told, or had nothing to be told: it knows them all.
-    fn sent(&self, key: &str) {
+    fn sent(&self, key: &str, today: chrono::NaiveDate) {
         *self.last_sent.lock() = Some(Instant::now());
-        self.started(key);
+        self.record(key, today);
     }
 }
 
@@ -169,7 +192,7 @@ pub fn notice_loop(hub: Arc<Hub>) {
         if hub.idle_out_of_view().contains(&key) {
             log::info!("instructions: telling {} what changed", key);
             hub.send_blocker_update(&key, &message, true);
-            hub.instructions.sent(&key);
+            hub.instructions.sent(&key, today);
         }
     }
 }
@@ -190,12 +213,14 @@ mod tests {
         assert_eq!(
             recorded_digest(CHANGES),
             Some(digest.as_str()),
-            "skills/twapp/SKILL.md or hub::SESSION_CONTEXT changed: add an entry to skills/twapp/CHANGES.md for a change agents should act on, and set its first line to <!-- instructions: {} -->",
+            "skills/twapp/SKILL.md, hub::SESSION_CONTEXT or quick::CONTEXT changed: add an entry to skills/twapp/CHANGES.md for a change agents should act on, and set its first line to <!-- instructions: {} -->",
             digest
         );
         let all = entries(CHANGES);
         assert!(!all.is_empty() && all.iter().all(|e| e.date.is_some() && !e.lines.is_empty()), "every entry is dated and says something");
         assert!(all.windows(2).all(|w| w[0].date >= w[1].date), "newest first");
+        let ids: std::collections::HashSet<&str> = all.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), all.len(), "each heading is an entry's id: no two the same");
     }
 
     #[test]
@@ -217,6 +242,7 @@ mod tests {
         assert!(unknown.contains("- Ask with `--ask`.\n- Run `twapp disk`.\n- Clean up.\n\n"), "{}", unknown);
         assert!(!unknown.contains("Old line"), "an unknown session hears only the last two weeks");
         assert_eq!(message(&all, None, day("2027-03-01")), None);
+        assert_eq!(message(&all, Some("2026-12-20: a heading since reworded"), today), Some(unknown), "an id the changelog lost counts as no record");
     }
 
     #[test]
@@ -224,19 +250,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("twapp-instructions-{}", uuid::Uuid::new_v4()));
         let notices = Notices::new(dir.join("instructions.json"), SAMPLE);
         let today = day("2026-12-31");
-        notices.started("/s/fresh");
+        notices.record("/s/fresh", today);
+        notices.record("/s/gone", day("2026-08-01"));
         let idle = vec!["/s/old-b".to_string(), "/s/fresh".to_string(), "/s/old-a".to_string()];
         let (key, text) = notices.due(&idle, today).unwrap();
         assert_eq!(key, "/s/old-a", "a session started now knows every entry");
         assert!(text.contains("Ask with"));
-        notices.sent(&key);
+        notices.sent(&key, today);
         assert_eq!(notices.due(&idle, today), None, "paced");
         *notices.last_sent.lock() = None;
         assert_eq!(notices.due(&idle, today).map(|d| d.0).as_deref(), Some("/s/old-b"));
-        notices.sent("/s/old-b");
+        notices.sent("/s/old-b", today);
         *notices.last_sent.lock() = None;
         assert_eq!(notices.due(&idle, today), None, "everyone knows them all");
-        assert_eq!(Notices::new(dir.join("instructions.json"), SAMPLE).due(&idle, today), None, "kept across a restart of the window");
+        let again = Notices::new(dir.join("instructions.json"), SAMPLE);
+        assert_eq!(again.due(&idle, today), None, "kept across a restart of the window");
+        assert!(!again.state.lock().sessions.contains_key("/s/gone"), "a record not renewed in 90 days is dropped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
