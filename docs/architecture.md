@@ -956,9 +956,11 @@ in `config.yaml` sets at least one route.
     can change an item's status or answer.
 
   Other people's replies are logged. twapp's own are known by their
-  wording (`twapps_own`), for a profile that posts as the owner. When the card's
-  message was deleted in Slack, its thread is not read again (`gone`) and
-  the route carries on. Actions are not read after they close.
+  wording (`twapps_own`), for a profile that posts as the owner. When the message at
+  the root of a card's thread (`Post::root`: the card itself, or the card a
+  follow-up was posted under) was deleted in Slack, the thread is not read
+  again for any card in it (`gone`), a new item that would follow it goes to
+  the channel, and the route carries on. Actions are not read after they close.
 - **Buttons.** Each pass reads every route in use's button clicks with
   `slck --profile <profile> watch clicks --channel <channel> --since <ts>
   -o table`. That command reads the file the profile's

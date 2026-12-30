@@ -329,12 +329,17 @@ impl Post {
     }
 }
 
-/// How long after a session's item was answered in Slack a new one from it
-/// goes into that card's thread instead of the channel.
+/// How long after a session's card closed (answered anywhere, or its approved
+/// command ended) a new item from it goes into that card's thread instead of
+/// the channel.
 const FOLLOW_UP_MINUTES: i64 = 60;
 
+/// How long before a card closed a new item may have been made and still
+/// follow it: the item's time and the close come from different clocks.
+const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
+
 /// The thread a new item from `session` on `route` goes in: that of the
-/// session's latest card there answered at most `FOLLOW_UP_MINUTES` before
+/// session's latest card there that closed at most `FOLLOW_UP_MINUTES` before
 /// the item was made, so a question asked again or the next step after an
 /// answer stays with what it follows.
 fn follows(state: &State, session: &str, route: &str, created: &str) -> Option<String> {
@@ -346,7 +351,7 @@ fn follows(state: &State, session: &str, route: &str, created: &str) -> Option<S
         .filter(|p| {
             p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
                 let gap = created - c;
-                gap >= -chrono::Duration::minutes(1) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
+                gap >= -chrono::Duration::minutes(FOLLOW_UP_SKEW_MINUTES) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
             })
         })
         .max_by_key(|p| ts_key(&p.ts))
@@ -2303,13 +2308,26 @@ impl<S: Slack> Engine<S> {
                 Some(root) => self.slack.post_reply(&Target::from(route), root, card),
                 None => self.slack.post(&Target::from(route), card),
             };
-            let result = match send(&sent) {
+            let mut result = match send(&sent) {
                 Err(e) if refuses_card(&e) => {
                     log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
                     send(&sent.plain())
                 }
                 other => other,
             };
+            // The card it follows was deleted: its thread ends, and the item
+            // goes to the channel.
+            let mut root = root;
+            if let (Some(gone), Err(CallError::Failed(e))) = (root.clone(), &result) {
+                if e.contains("thread_not_found") || e.contains("message_not_found") {
+                    log_line(&self.state_path, &format!("the card whose thread {} would follow is gone from Slack; posting it in the channel", what));
+                    for p in state.posts.iter_mut().filter(|p| p.channel == route.channel && p.root() == gone) {
+                        p.gone = true;
+                    }
+                    root = None;
+                    result = self.slack.post(&Target::from(route), &sent);
+                }
+            }
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
             if !unsure {
                 state.sending.retain(|s| !(s.session == session && s.ask == ask.id));

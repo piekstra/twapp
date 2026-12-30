@@ -3109,3 +3109,27 @@ fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_re
     assert_eq!(of(&waiting.id).thread.as_deref(), Some(parent.as_str()));
     assert_eq!(of(&third.id).thread, None, "{:?}", of(&third.id));
 }
+
+#[test]
+fn a_follow_up_whose_card_was_deleted_goes_to_the_channel() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "2")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(!world.ask(&first.id).is_open());
+
+    *slack.fail_on.borrow_mut() = Some("thread ".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: thread_not_found".into()));
+    let again = world.add(AskKind::Decision, "Merge it now?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    let posted = state.posts.iter().find(|p| p.ask == again.id).expect("posted");
+    assert_eq!(posted.thread, None);
+    assert!(state.posts.iter().find(|p| p.ask == first.id).unwrap().gone);
+    assert!(state.routes.values().all(|r| r.error.is_none()), "the route carries on");
+}
