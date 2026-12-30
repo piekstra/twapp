@@ -1,13 +1,15 @@
-<!-- instructions: f30ae7e6e359 -->
+<!-- instructions: aa4f94c06e96 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
 
-
 ## 2026-12-30: options that ask for words
-- A decision option ending in "(say what)", "(say how)", "(explain)", "(describe ...)" or "(tell me ...)", or "Other", waits after its button is pressed, and its answer arrives as "<option>: <the user's words>" (or the option alone after 10 minutes). Word an option that needs the user's words that way. A message the user writes in the decisions channel outside every thread can also answer your open decision, as free text, or reach you as a later reply on one answered within the hour.
+- A decision option ending in "(say what)", "(say how)", "(explain)", "(describe ...)", "(tell me ...)", "(say which)", "(say why)", "(say more)" or "(specify ...)", or "Other" or "Something else", waits after its button is pressed, and its answer arrives as "<option>: <the user's words>" (or the option alone after 10 minutes). Word an option that needs the user's words that way. A message the user writes in the decisions channel outside every thread can also answer your open decision, as free text, or reach you as a later reply on one answered within the hour.
+
+## 2026-12-30: requests from Slack
+- The user may write requests in a Slack requests channel; the window sends each to the session it belongs to as a message starting "A request the user wrote in Slack", or starts a session for it. Act on it as the user's own request, and when it is not your work say where it belongs; read In Slack in the twapp skill again.
 
 ## 2026-12-30: closed sessions in twapp who
 - `twapp who` on a pull request or a ticket also lists closed and archived sessions that worked on it, each with the `twapp wake` command that opens it. They have nothing in progress, so wake one only when it needs to know something about the work it did.

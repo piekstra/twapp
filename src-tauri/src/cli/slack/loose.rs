@@ -20,7 +20,9 @@
 //!
 //! What twapp tells a post's thread is best effort: a reply that fails is
 //! logged, and the post counts as handled once its effect is recorded, so a
-//! notice that cannot be posted never applies a post twice. A post whose
+//! notice that cannot be posted never applies a post twice. One that hung
+//! fails the route after the post is marked read; a post already given to a
+//! card, or asked about, is never taken again. A post whose
 //! own calls (its link) keep failing is passed over after `POST_TRIES`, so
 //! it does not hold up the posts after it.
 use super::*;
@@ -96,6 +98,7 @@ impl<S: Slack> Engine<S> {
         };
         let mut posts = self.slack.history(&to, &cursor)?;
         posts.sort_by_key(|p| ts_key(&p.ts));
+        self.notice_hung = None;
         for post in posts.into_iter().filter(|p| newer(&p.ts, &cursor)) {
             if post.user == route.owner && !unescape(&post.text).trim().is_empty() {
                 match self.take_loose(state, route, &to, &post, now) {
@@ -118,13 +121,24 @@ impl<S: Slack> Engine<S> {
                 entry.read_until = Some(post.ts.clone());
             }
             self.save(state)?;
+            // A notice that hung: the post is read, and the route backs off.
+            if let Some(hung) = self.notice_hung.take() {
+                return Err(hung);
+            }
         }
         self.read_loose(state, route, &to, now)?;
-        Ok(true)
+        match self.notice_hung.take() {
+            Some(hung) => Err(hung),
+            None => Ok(true),
+        }
     }
 
     /// Take one of the owner's posts to its card, or ask which.
     fn take_loose(&mut self, state: &mut State, route: &SlackRoute, to: &Target, post: &Reply, now: chrono::DateTime<chrono::Utc>) -> Result<(), CallError> {
+        let taken = state.loose.iter().any(|l| l.ts == post.ts) || state.posts.iter().any(|p| p.late.iter().any(|l| l.reply.ts == post.ts));
+        if taken {
+            return Ok(());
+        }
         let text = unescape(&post.text).trim().to_string();
         let link = self.slack.permalink(to, &post.ts)?;
         let near = |p: &Post| {
@@ -265,11 +279,16 @@ impl<S: Slack> Engine<S> {
         self.notice(to, ts, &told)
     }
 
-    /// Tell a post's thread something, best effort: only a call that hung
-    /// is an error, so the route backs off; any other failure is logged.
-    fn notice(&self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
+    /// Tell a post's thread something, best effort: a failure is logged,
+    /// and one that hung is kept for `read_channel`, which fails the route
+    /// once the post is marked read.
+    fn notice(&mut self, to: &Target, ts: &str, text: &str) -> Result<(), CallError> {
         match self.slack.reply(to, ts, text) {
-            Err(e @ CallError::Hung(_)) => Err(e),
+            Err(e @ CallError::Hung(_)) => {
+                log_line(&self.state_path, &format!("telling the thread of the owner's post at {} hung: {}", ts, e.message()));
+                self.notice_hung = Some(e);
+                Ok(())
+            }
             Err(e) => {
                 log_line(&self.state_path, &format!("telling the thread of the owner's post at {} failed: {}", ts, e.message()));
                 Ok(())

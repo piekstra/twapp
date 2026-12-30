@@ -3811,3 +3811,65 @@ fn a_route_whose_requests_channel_is_its_own_leaves_the_channel_to_requests() {
     assert!(world.ask(&ask.id).is_open());
     assert!(!slack.calls.borrow().iter().any(|c| c.starts_with("history")));
 }
+
+#[test]
+fn a_post_whose_link_keeps_failing_is_passed_over_and_the_next_one_is_read() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let stuck = in_channel(&slack, 5, OWNER, "1");
+    in_channel(&slack, 6, OWNER, "2");
+    *slack.fail_on.borrow_mut() = Some(format!("permalink C0TEST0001 {}", stuck));
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages permalink exited with 1: ratelimited".into()));
+    for _ in 0..3 {
+        engine.channel_read.clear();
+        engine.tick(&world.host, chrono::Utc::now());
+    }
+    assert!(world.log().contains(&format!("passed over the owner's post at {} after 3 failed tries", stuck)), "{}", world.log());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"), "the post after it is read");
+}
+
+#[test]
+fn a_notice_that_hangs_fails_the_route_without_applying_the_post_again() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let ts = in_channel(&slack, 5, OWNER, "2");
+    *slack.fail_on.borrow_mut() = Some(format!("reply C0TEST0001 {}", ts));
+    *slack.fail.borrow_mut() = Some(CallError::Hung("slck gave no answer in 30 s".into()));
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
+    let state = world.state();
+    assert!(state.routes["studio"].error.is_some(), "the route backs off");
+    assert_eq!(state.routes["studio"].read_until.as_deref(), Some(ts.as_str()), "the post is read");
+}
+
+#[test]
+fn a_question_whose_post_is_gone_is_dropped_and_the_next_is_still_read() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let (colour, _) = posted_with_buttons(&world, &slack, &mut engine, "Which colour?", &["Red", "Blue"]);
+    let gone = in_channel(&slack, 5, OWNER, "deleted soon");
+    in_channel(&slack, 6, OWNER, "Blue");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.state().loose.len(), 2);
+    *slack.fail_on.borrow_mut() = Some(format!("replies C0TEST0001 {}", gone));
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages thread exited with 1: thread_not_found".into()));
+    *slack.replies.borrow_mut() = vec![Reply { ts: format!("{}.000200", chrono::Utc::now().timestamp() + 7), user: OWNER.into(), text: "1".into() }];
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.state().loose.is_empty());
+    assert_eq!(world.ask(&colour.id).answer.as_deref(), Some("Blue"));
+}
