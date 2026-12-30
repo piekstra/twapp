@@ -99,7 +99,7 @@ export default function TicketView({ url, onClose }: Props) {
             </h2>
             <span className="spacer" />
             <span className="sr-only" role="status">
-              {loading ? "Reading the ticket" : error ? "Could not read it" : ""}
+              {loading ? "Reading the ticket" : error ? "Could not read it" : ticket ? `Showing ${ticket.key}: ${ticket.title}` : ""}
             </span>
             <button className="button ghost small" aria-disabled={loading} onClick={() => !loading && load()} title="Read it again">
               {loading && ticket ? "Refreshing…" : "Refresh"}

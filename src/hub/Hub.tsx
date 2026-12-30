@@ -1524,13 +1524,14 @@ export default function Hub() {
           <PullView key={pullOpen} url={pullOpen} onClose={closePull} onPreview={previewFromPull} onGallery={galleryFromPull} />
         </Suspense>
       )}
-      {/* After the review view, so a ticket opened from it shows above it. */}
+      <FilePreviewOverlay ref={previewRef} />
+      {/* After the review view and file previews, so a ticket opened from
+          either shows above it while it holds Escape and Tab. */}
       {ticketOpen && (
         <Suspense fallback={null}>
           <TicketView key={ticketOpen} url={ticketOpen} onClose={closeTicket} />
         </Suspense>
       )}
-      <FilePreviewOverlay ref={previewRef} />
       {imageHover && <ImageHover hover={imageHover} />}
     </div>
   );

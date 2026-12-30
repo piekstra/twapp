@@ -22,6 +22,8 @@ describe("ticketUrl", () => {
   it("takes GitHub issues and Jira issue pages", () => {
     expect(ticketUrl("https://github.com/o/r/issues/12")).toBe(true);
     expect(ticketUrl("https://github.com/o/r/issues/12#issuecomment-3")).toBe(true);
+    expect(ticketUrl("https://www.github.com/o/r/issues/12")).toBe(true);
+    expect(ticketUrl("https://EXAMPLE.atlassian.net/jira/software/c/projects/ABC/boards/1?selectedIssue=ABC-9")).toBe(true);
     expect(ticketUrl("https://example.atlassian.net/browse/ABC-7")).toBe(true);
     expect(ticketUrl("https://jira.example.com/jira/browse/abc-7?focusedCommentId=1")).toBe(true);
     expect(ticketUrl("https://example.atlassian.net/jira/software/c/projects/ABC/boards/1?selectedIssue=ABC-9")).toBe(true);

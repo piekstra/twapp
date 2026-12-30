@@ -24,11 +24,12 @@ export function setPullOpener(fn: ((pull: string, link: string) => void) | null)
  * Whether a URL may name a ticket the window can show: a GitHub issue, or a
  * Jira issue page (`/browse/KEY`, or `selectedIssue=KEY`). The backend
  * decides (`ticket::preview_ref`: only the Jira site jtk reads), and the
- * view sends any other link on to the browser.
+ * view sends any other link on to the browser, so this has to take at least
+ * every link that one does (the cases in both tests match).
  */
 export function ticketUrl(url: string): boolean {
   const u = url.trim();
-  if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+(?:[/?#]|$)/.test(u)) return true;
+  if (/^https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+(?:[/?#]|$)/.test(u)) return true;
   return /^https?:\/\/[^/?#]+\/(?:[^?#]*\/)?browse\/[A-Za-z][A-Za-z0-9]*-\d+(?:[/?#]|$)/.test(u) || /^https?:\/\/[^?#]+\?(?:[^#]*&)?selectedIssue=[A-Za-z][A-Za-z0-9]*-\d+(?:[&#]|$)/.test(u);
 }
 

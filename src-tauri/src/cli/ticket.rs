@@ -133,7 +133,7 @@ fn ref_from_url(input: &str) -> Option<TicketRef> {
 /// browser: a GitHub issue (a pull request has its own view), or an issue on
 /// the Jira site jtk reads (`jira_base`'s host), never another site's issue
 /// with the same key.
-pub fn preview_ref(url: &str, jira_base: Option<&str>) -> Option<TicketRef> {
+pub fn preview_ref(url: &str, jira_base: impl FnOnce() -> Option<String>) -> Option<TicketRef> {
     let url = url.trim();
     let host = |u: &str| {
         let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"))?;
@@ -141,21 +141,24 @@ pub fn preview_ref(url: &str, jira_base: Option<&str>) -> Option<TicketRef> {
     };
     match ref_from_url(url)? {
         TicketRef::GitHub(id) => {
-            let path = url.split(['?', '#']).next().unwrap_or(url);
-            path.contains("/issues/").then_some(TicketRef::GitHub(id))
+            // `owner/repo/issues/N`: the third segment, so a repository named
+            // "issues" does not make its pull requests issues.
+            let rest = url.split_once("://").map_or(url, |(_, r)| r);
+            let path = rest.split(['?', '#']).next().unwrap_or(rest);
+            (path.split('/').filter(|s| !s.is_empty()).nth(3) == Some("issues")).then_some(TicketRef::GitHub(id))
         }
         TicketRef::Jira(key) => {
-            let base = host(jira_base?)?;
+            let base = host(&jira_base()?)?;
             (host(url)? == base).then_some(TicketRef::Jira(key))
         }
     }
 }
 
 /// Fetch the ticket `url` names for the window's preview; `None` when the
-/// window cannot show it (`preview_ref`).
+/// window cannot show it (`preview_ref`). The Jira site is looked up only
+/// for a Jira link.
 pub fn fetch_preview(url: &str) -> Result<Option<TicketInfo>, String> {
-    let jira_base = if ref_from_url(url.trim()).is_some_and(|r| matches!(r, TicketRef::Jira(_))) { jira_base_url() } else { None };
-    match preview_ref(url, jira_base.as_deref()) {
+    match preview_ref(url, jira_base_url) {
         None => Ok(None),
         Some(TicketRef::GitHub(id)) => fetch_github_issue(&id, None).map(Some),
         Some(TicketRef::Jira(key)) => fetch_jira_ticket(&key).map(Some),
@@ -624,13 +627,16 @@ mod tests {
 
     #[test]
     fn a_preview_is_of_a_github_issue_or_the_configured_jira_sites_issue() {
-        let base = Some("https://example.atlassian.net");
+        let base = || Some("https://example.atlassian.net".to_string());
         assert_eq!(preview_ref("https://github.com/o/r/issues/12#issuecomment-1", base), Some(TicketRef::GitHub("o/r#12".into())));
+        assert_eq!(preview_ref("https://www.github.com/o/r/issues/12", base), Some(TicketRef::GitHub("o/r#12".into())));
         assert_eq!(preview_ref("https://github.com/o/r/pull/12", base), None, "a pull request has its own view");
+        assert_eq!(preview_ref("https://github.com/o/issues/pull/5", base), None, "a pull request in a repository named issues");
         assert_eq!(preview_ref("https://example.atlassian.net/browse/abc-7?x=1", base), Some(TicketRef::Jira("ABC-7".into())));
         assert_eq!(preview_ref("https://EXAMPLE.atlassian.net/jira/software/c/projects/ABC/boards/1?selectedIssue=ABC-9", base), Some(TicketRef::Jira("ABC-9".into())));
         assert_eq!(preview_ref("https://other.atlassian.net/browse/ABC-7", base), None, "another site's issue goes to the browser");
-        assert_eq!(preview_ref("https://example.atlassian.net/browse/ABC-7", None), None, "no known site, no preview");
+        assert_eq!(preview_ref("https://example.atlassian.net/browse/ABC-7", || None), None, "no known site, no preview");
         assert_eq!(preview_ref("https://example.com/page", base), None);
+        assert_eq!(preview_ref("https://github.com/o/r/issues/1", || panic!("the Jira site is looked up only for a Jira link")), Some(TicketRef::GitHub("o/r#1".into())));
     }
 }
