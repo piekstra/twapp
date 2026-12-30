@@ -8,7 +8,7 @@ Add an entry, one line under a dated heading, for every change an agent should a
 ## 2026-12-30: Slack cards
 - On a Slack card a long context shows only its first paragraph, with the rest in the card's thread: open the context with the point.
 - Name pull requests, tickets, compare and run URLs in full in `--changes` and context, since Slack shows each as a short link, and attach a picture to an approval with `approval run --attach` when it explains the change better than text.
-- A decision or approval made within an hour of your previous one being answered in Slack goes into that card's thread, and replies after it belong to the new item.
+- A decision or approval made within an hour of your previous one on that route being answered (anywhere) goes into that card's Slack thread, and replies after it belong to the new item.
 - While an approved command runs, the stages of programs that write a status feed show on its card: run such a command directly, not inside a script that drops `STATUS_FEED_DIR`.
 
 ## 2026-12-30: ask a teammate

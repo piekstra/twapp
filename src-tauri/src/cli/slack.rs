@@ -350,10 +350,15 @@ fn follows(state: &State, session: &str, route: &str, created: &str) -> Option<S
             })
         })
         .max_by_key(|p| ts_key(&p.ts))
-        .map(|p| p.root().to_string())
         // Replies are split by position, so a thread takes a new card only
         // while none in it waits for an answer.
-        .filter(|root| !state.posts.iter().any(|p| p.root() == root && !p.closed))
+        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed))
+        .map(|p| p.root().to_string())
+}
+
+/// Whether two cards are in one Slack thread.
+fn same_thread(a: &Post, b: &Post) -> bool {
+    a.channel == b.channel && a.root() == b.root()
 }
 
 /// Whether a reply at `ts` in `post`'s thread is `post`'s: newer than it and
@@ -369,7 +374,7 @@ fn next_in_thread(state: &State, post: &Post) -> Option<String> {
     state
         .posts
         .iter()
-        .filter(|p| p.channel == post.channel && p.root() == post.root() && newer(&p.ts, &post.ts))
+        .filter(|p| same_thread(p, post) && newer(&p.ts, &post.ts))
         .min_by_key(|p| ts_key(&p.ts))
         .map(|p| p.ts.clone())
 }
