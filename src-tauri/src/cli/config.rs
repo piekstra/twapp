@@ -455,6 +455,10 @@ pub struct SlackRoute {
 pub struct SlackPerson {
     pub name: String,
     pub id: String,
+    /// Their GitHub login, which maps the people GitHub names (CODEOWNERS,
+    /// an environment's reviewers) to whom a decision may ask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 impl SlackRoute {
@@ -462,6 +466,11 @@ impl SlackRoute {
     pub fn person(&self, given: &str) -> Option<&SlackPerson> {
         let given = given.trim();
         self.people.iter().find(|p| p.name.eq_ignore_ascii_case(given)).or_else(|| self.people.iter().find(|p| p.id == given))
+    }
+
+    /// One of its people, by GitHub login in any case.
+    pub fn by_github(&self, login: &str) -> Option<&SlackPerson> {
+        self.people.iter().find(|p| p.github.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(login.trim())))
     }
 
     /// "Workspace #channel".
@@ -478,6 +487,15 @@ impl SlackRoute {
 /// A Slack user id: `U` or `W`, then capitals and digits.
 fn is_slack_user(text: &str) -> bool {
     text.len() >= 3 && (text.starts_with('U') || text.starts_with('W')) && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A GitHub login: letters, digits and single hyphens inside, at most 39.
+pub fn is_github_login(text: &str) -> bool {
+    (1..=39).contains(&text.len())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !text.starts_with('-')
+        && !text.ends_with('-')
+        && !text.contains("--")
 }
 
 /// The routes of `slack_asks:` in `config.yaml`, in order. None when the
@@ -532,14 +550,22 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             continue;
         }
         let default = entry.get("default").and_then(|v| v.as_bool()) == Some(true) && !routes.iter().any(|r| r.default);
-        // Each `people:` name with its value, when that is text.
-        let listed: Vec<(String, Option<String>)> = entry
+        // Each `people:` name with its Slack id and GitHub login: the value
+        // is the id, or a mapping of `slack:` and `github:`.
+        let text = |v: Option<&serde_yaml::Value>| v.and_then(|v| v.as_str()).map(|t| t.trim().to_string());
+        let listed: Vec<(String, Option<String>, Option<String>)> = entry
             .get("people")
             .and_then(|v| v.as_mapping())
             .into_iter()
             .flatten()
-            .filter_map(|(name, id)| Some((name.as_str()?.trim().to_string(), id.as_str().map(|i| i.trim().to_string()))))
-            .filter(|(name, _)| !name.is_empty())
+            .filter_map(|(name, value)| {
+                let name = name.as_str()?.trim().to_string();
+                Some(match value.as_mapping() {
+                    Some(m) => (name, text(m.get("slack")), text(m.get("github")).filter(|g| is_github_login(g))),
+                    None => (name, text(Some(value)), None),
+                })
+            })
+            .filter(|(name, _, _)| !name.is_empty())
             .collect();
         routes.push(SlackRoute {
             workspace: field("workspace").unwrap_or_else(|| name.clone()),
@@ -566,8 +592,12 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             repos: patterns("repos"),
             directories: patterns("directories").into_iter().map(|d| expand_path(&d).to_string_lossy().to_string()).collect(),
             names: patterns("names"),
-            people: listed.iter().filter(|(_, id)| id.as_deref().is_some_and(is_slack_user)).map(|(name, id)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default() }).collect(),
-            invalid_people: listed.iter().filter(|(_, id)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _)| name.clone()).collect(),
+            people: listed
+                .iter()
+                .filter(|(_, id, _)| id.as_deref().is_some_and(is_slack_user))
+                .map(|(name, id, github)| SlackPerson { name: name.clone(), id: id.clone().unwrap_or_default(), github: github.clone() })
+                .collect(),
+            invalid_people: listed.iter().filter(|(_, id, _)| !id.as_deref().is_some_and(is_slack_user)).map(|(name, _, _)| name.clone()).collect(),
             remind: parse_remind(entry.get("remind"), section.get("remind")),
         });
     }
@@ -1079,7 +1109,7 @@ mod slack_routes_tests {
         let route = parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      people:\n        Dana: U0DANA0001\n        Sam Lee: ' W0SAM00001 '\n        nobody: someone\n        empty: ''\n").remove(0);
         assert_eq!(
             route.people,
-            vec![super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into() }, super::SlackPerson { name: "Sam Lee".into(), id: "W0SAM00001".into() }],
+            vec![super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: None }, super::SlackPerson { name: "Sam Lee".into(), id: "W0SAM00001".into(), github: None }],
             "an entry whose value is not a Slack user id is left out"
         );
         assert_eq!(route.person("dana").map(|p| p.id.as_str()), Some("U0DANA0001"), "a name in any case");
@@ -1088,6 +1118,23 @@ mod slack_routes_tests {
         assert_eq!(route.person("nobody"), None);
         assert_eq!(route.invalid_people, vec!["nobody", "empty"], "kept by name, so --ask can say why");
         assert!(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n")[0].people.is_empty());
+    }
+
+    #[test]
+    fn a_person_may_name_their_github_login() {
+        let route = parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      people:\n        Dana: { slack: U0DANA0001, github: ' Dana-GH ' }\n        Sam: U0SAM00001\n        Lee: { github: lee }\n        Kim: { slack: U0KIM00001, github: 'not a login' }\n").remove(0);
+        assert_eq!(
+            route.people,
+            vec![
+                super::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: Some("Dana-GH".into()) },
+                super::SlackPerson { name: "Sam".into(), id: "U0SAM00001".into(), github: None },
+                super::SlackPerson { name: "Kim".into(), id: "U0KIM00001".into(), github: None },
+            ],
+            "the short form stays valid, and a login GitHub could not hold is dropped"
+        );
+        assert_eq!(route.invalid_people, vec!["Lee"], "without a Slack id nobody can be asked");
+        assert_eq!(route.by_github("dana-gh").map(|p| p.name.as_str()), Some("Dana"), "GitHub logins ignore case");
+        assert_eq!(route.by_github("sam"), None);
     }
 
     #[test]

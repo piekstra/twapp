@@ -726,7 +726,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         repos: vec![],
         directories: vec![],
         names: vec![],
-        people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into() }],
+        people: vec![crate::cli::config::SlackPerson { name: "Dana".into(), id: "U0DANA0001".into(), github: None }],
         invalid_people: vec![],
         remind: None,
     }
