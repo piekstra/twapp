@@ -1454,8 +1454,7 @@ fn cmd_work(
         eprintln!("Error: {}", e);
         return 1;
     }
-    // A relay reads this line to find the session it started (skills/twapp/SKILL.md, Relays).
-    println!("Directory: {}", result.directory);
+    println!("{}", directory_line(&result.directory));
 
     // The session is open by now, so an effort that cannot be set is only said.
     let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
@@ -1468,6 +1467,13 @@ fn cmd_work(
     }
 
     0
+}
+
+/// The line `twapp work` prints for the session it opened. A relay reads it
+/// to find the session it started (skills/twapp/SKILL.md, Relays), so its
+/// form is fixed.
+fn directory_line(directory: &str) -> String {
+    format!("Directory: {}", directory)
 }
 
 fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
@@ -3452,6 +3458,11 @@ pub fn parse_cd_prefix(cmd: &str) -> Option<String> {
 #[cfg(test)]
 mod brief_tests {
     use super::*;
+
+    #[test]
+    fn work_prints_the_directory_in_the_form_a_relay_reads() {
+        assert_eq!(directory_line("/Users/a/work/x"), "Directory: /Users/a/work/x");
+    }
 
     #[test]
     fn a_brief_or_summary_may_start_with_a_dash() {
