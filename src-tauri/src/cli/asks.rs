@@ -1324,11 +1324,38 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_timeout_too_large_to_count_is_refused() {
-        assert_eq!(timeout_of(None), Ok(None));
+    fn add_tells_the_agent_to_wait_for_a_decision_and_for_an_action_it_needs() {
         assert!(wait_hint(AskKind::Decision, "ab12").unwrap().starts_with("Now run `twapp decision wait ab12` in the background"));
         assert!(wait_hint(AskKind::Action, "ab12").unwrap().starts_with("When your work waits on it, run `twapp action wait ab12`"));
         assert_eq!(wait_hint(AskKind::Followup, "ab12"), None);
+    }
+
+    #[test]
+    fn add_waits_only_when_asked_and_only_for_decisions_and_actions() {
+        use clap::Parser;
+        let parses = |args: &[&str]| crate::Cli::try_parse_from(["twapp"].iter().chain(args)).is_ok();
+        assert!(parses(&["decision", "add", "t", "--wait", "--timeout", "5"]));
+        assert!(parses(&["action", "add", "t", "--wait"]));
+        assert!(!parses(&["decision", "add", "t", "--timeout", "5"]), "--timeout needs --wait");
+        let followup = AskCommands::Add {
+            title: "t".into(),
+            context: None,
+            options: vec![],
+            command: None,
+            after: None,
+            reference: None,
+            attachments: vec![],
+            no_attach: false,
+            wait: true,
+            timeout: None,
+            dir: Some(dir().to_string_lossy().into_owned()),
+        };
+        assert_eq!(run_command(AskKind::Followup, followup), 1, "a follow-up has no answer to wait for");
+    }
+
+    #[test]
+    fn a_wait_timeout_too_large_to_count_is_refused() {
+        assert_eq!(timeout_of(None), Ok(None));
         assert_eq!(timeout_of(Some(90)), Ok(Some(Duration::from_secs(90 * 60))));
         assert_eq!(timeout_of(Some(u64::MAX)), Err("--timeout is too large".to_string()));
     }
