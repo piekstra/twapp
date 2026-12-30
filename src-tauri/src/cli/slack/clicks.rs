@@ -124,6 +124,10 @@ impl<S: Slack> Clicks<S> {
             let dir = Path::new(&post.session);
             let Ok(asks) = asks::load_for_update(dir) else { continue };
             let answer = asks.iter().find(|a| a.id == post.ask && a.is_open()).and_then(|ask| Some((ask, clicked(ask, &click.action, &click.value)?)));
+            // A choice that asks for words is the engine's: it waits for them.
+            if answer.as_ref().is_some_and(|(ask, answer)| ask.kind == AskKind::Decision && !denies(&click.action) && wants_words(answer)) {
+                continue;
+            }
             if let Some((ask, answer)) = answer {
                 let status = if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done };
                 if close_from_slack(dir, ask, status, &answer, &click.user, &post.owner, link).is_err() {
