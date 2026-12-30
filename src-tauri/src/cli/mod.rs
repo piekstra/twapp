@@ -1477,7 +1477,7 @@ fn cmd_work(
 /// its conversation.
 fn name_in_use(dir: &std::path::Path) -> Option<String> {
     dir.join(".twapp-session.json").exists().then(|| {
-        format!("a session already uses {} (start it again with `twapp wake --dir {}`, or choose another name)", dir.display(), dir.display())
+        format!("a session already uses {}, choose another name (or open that session: `twapp wake --dir {}`, after `twapp unarchive --dir {}` if it was archived)", dir.display(), dir.display(), dir.display())
     })
 }
 
