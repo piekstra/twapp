@@ -516,6 +516,9 @@ struct FakeSlack {
     posts_as: RefCell<Option<&'static str>>,
     /// What the listener holds; none means no listener runs.
     clicks: RefCell<Option<Vec<Click>>>,
+    /// The channel's top-level posts; none means the channel is never read
+    /// (a local answer, not one of the calls the tests count).
+    channel: RefCell<Option<Vec<Reply>>>,
 }
 
 impl FakeSlack {
@@ -593,6 +596,11 @@ impl Slack for &FakeSlack {
         self.call(format!("replies {} {}", to.channel, ts))?;
         // As Slack does: the parent, then the replies after `since`.
         Ok(self.replies.borrow().iter().filter(|r| r.ts == ts || since.is_none_or(|s| newer(&r.ts, s))).cloned().collect())
+    }
+    fn history(&self, to: &Target, oldest: &str) -> Result<Vec<Reply>, CallError> {
+        let Some(posts) = self.channel.borrow().clone() else { return Ok(Vec::new()) };
+        self.call(format!("history {} {}", to.channel, oldest))?;
+        Ok(posts.into_iter().filter(|p| newer(&p.ts, oldest)).collect())
     }
     fn reactions(&self, to: &Target, ts: &str) -> Result<Vec<(String, String)>, CallError> {
         self.call(format!("reactions {} {}", to.channel, ts))?;
@@ -1571,6 +1579,7 @@ fn a_reply_link_is_made_from_its_threads() {
         reminders: 0,
         reminded_at: None,
         reminded: Vec::new(),
+        held: None,
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -3527,4 +3536,156 @@ fn an_approval_by_someone_not_asked_or_not_listed_answers_nothing() {
     engine.routes[0].people[0].github = None;
     world.read_all(&mut engine);
     assert!(world.ask(&ask.id).is_open(), "a login the user did not list is nobody's");
+}
+
+#[test]
+fn an_option_that_asks_for_words_is_known_by_its_wording() {
+    for asks in ["Adjust (say what)", "Change it (say how)", "Other", "Other (explain)", "Something else", "Redo (describe the shape)"] {
+        assert!(wants_words(asks), "{}", asks);
+    }
+    for plain in ["Keep", "Approve", "Large", "Others can wait", "Say yes"] {
+        assert!(!wants_words(plain), "{}", plain);
+    }
+}
+
+/// A decision posted with buttons, and a click on one of its options.
+fn posted_with_buttons(world: &World, slack: &FakeSlack, engine: &mut Engine<&FakeSlack>, title: &str, options: &[&str]) -> (Ask, Post) {
+    let ask = world.add(AskKind::Decision, title, options);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts.into_iter().find(|p| p.ask == ask.id).unwrap();
+    let _ = slack;
+    (ask, post)
+}
+
+fn click_on(post: &Post, n: usize, option: &str) -> Click {
+    Click { at: "1790000100.000001".into(), channel: "C0TEST0001".into(), message: post.ts.clone(), user: OWNER.into(), action: format!("twapp_pick_{}", n), value: option_key(option) }
+}
+
+#[test]
+fn a_choice_that_asks_for_words_waits_for_them_in_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "held for the words");
+    assert!(slack.calls.borrow().iter().any(|c| c.starts_with(&format!("reply C0TEST0001 {} You chose \u{201c}Adjust (say what)\u{201d}: say what", post.ts))), "{:?}", slack.calls.borrow());
+    assert!(world.state().posts[0].held.is_some());
+
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000200.000001".into(), user: OWNER.into(), text: "make the border thinner".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("Adjust (say what): make the border thinner"));
+    assert!(world.state().posts[0].held.is_none());
+}
+
+#[test]
+fn a_choice_that_asks_for_words_goes_on_alone_when_none_come() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now() + chrono::Duration::minutes(5));
+    assert!(world.ask(&ask.id).is_open());
+    engine.tick(&world.host, chrono::Utc::now() + HOLD_FOR + chrono::Duration::minutes(1));
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Adjust (say what)"));
+    assert!(world.log().contains("no words came for"), "{}", world.log());
+}
+
+/// A top-level post by `user` in the route's channel, a few seconds from now.
+fn in_channel(slack: &FakeSlack, secs: i64, user: &str, text: &str) -> String {
+    let ts = format!("{}.000100", chrono::Utc::now().timestamp() + secs);
+    slack.channel.borrow_mut().get_or_insert_with(Vec::new).push(Reply { ts: ts.clone(), user: user.into(), text: text.into() });
+    ts
+}
+
+#[test]
+fn the_owners_post_in_the_channel_carries_the_words_of_a_held_choice() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    in_channel(&slack, 5, "U0OTHER001", "not the owner");
+    let ts = in_channel(&slack, 6, OWNER, "Is the border too thick? The title still sits too low");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Adjust (say what): Is the border too thick? The title still sits too low"));
+    assert!(slack.calls.borrow().iter().any(|c| c.starts_with(&format!("reply C0TEST0001 {} Taken as your answer to", ts))), "{:?}", slack.calls.borrow());
+}
+
+#[test]
+fn the_owners_post_in_the_channel_answers_the_one_open_card_or_follows_the_one_just_answered() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    in_channel(&slack, 5, OWNER, "2");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
+
+    // Answered a moment ago: a later post is a later reply on it.
+    in_channel(&slack, 10, OWNER, "and make it bold");
+    engine.channel_read.clear();
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    let sent: Vec<String> = world.host.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
+    assert!(sent.iter().any(|t| t.contains("and make it bold")), "{:?}", sent);
+    assert_eq!(world.ask(&ask.id).later_replies.len(), 1);
+}
+
+#[test]
+fn with_several_cards_near_the_posts_thread_asks_which_and_the_number_decides() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (first, _) = posted_with_buttons(&world, &slack, &mut engine, "Which font?", &["Small", "Large"]);
+    let (second, _) = posted_with_buttons(&world, &slack, &mut engine, "Which colour?", &["Red", "Blue"]);
+    let ts = in_channel(&slack, 5, OWNER, "Blue");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let asked = slack.calls.borrow().iter().find(|c| c.starts_with(&format!("reply C0TEST0001 {} Which card is this for?", ts))).cloned().expect("asked which");
+    assert!(asked.contains("*1.* clock work: Which colour?") && asked.contains("*2.* clock work: Which font?"), "{}", asked);
+    assert!(world.ask(&first.id).is_open() && world.ask(&second.id).is_open());
+    assert_eq!(world.state().loose.len(), 1);
+
+    *slack.replies.borrow_mut() = vec![Reply { ts: format!("{}.000200", chrono::Utc::now().timestamp() + 7), user: OWNER.into(), text: "1".into() }];
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&second.id).answer.as_deref(), Some("Blue"));
+    assert!(world.ask(&first.id).is_open());
+    assert!(world.state().loose.is_empty());
+}
+
+#[test]
+fn a_post_near_no_card_is_told_so_and_twapps_first_read_starts_from_now() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.channel.borrow_mut() = Some(vec![Reply { ts: "1790000000.000050".into(), user: OWNER.into(), text: "written before twapp read the channel".into() }]);
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ts = in_channel(&slack, 5, OWNER, "hello?");
+    engine.channel_read.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    let replies: Vec<String> = slack.calls.borrow().iter().filter(|c| c.starts_with("reply")).cloned().collect();
+    assert_eq!(replies.len(), 1, "{:?}", replies);
+    assert!(replies[0].starts_with(&format!("reply C0TEST0001 {} twapp could not tell which card this is for", ts)));
 }
