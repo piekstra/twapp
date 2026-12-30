@@ -397,16 +397,21 @@ const FOLLOW_UP_MINUTES: i64 = 60;
 /// follow it: the item's time and the close come from different clocks.
 const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
 
-/// The thread a new item from `session` on `route` goes in: that of the
-/// session's latest card there that closed at most `FOLLOW_UP_MINUTES` before
-/// the item was made, so a question asked again or the next step after an
-/// answer stays with what it follows.
-fn follows(state: &State, session: &str, route: &SlackRoute, created: &str) -> Option<String> {
+/// The thread a new approval request from `session` on `route` goes in:
+/// that of the session's latest approval card there that closed at most
+/// `FOLLOW_UP_MINUTES` before the request was made, so a command asked again
+/// after a denial, or the next try after one that failed, stays with what it
+/// follows. A decision is always a card of its own in the channel: a new
+/// question is new, and one in a thread is easily missed.
+fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, created: &str) -> Option<String> {
+    if kind != AskKind::Approval {
+        return None;
+    }
     let created = chrono::DateTime::parse_from_rfc3339(created).ok()?;
     state
         .posts
         .iter()
-        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone)
+        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && p.kind == AskKind::Approval && !p.gone)
         .filter(|p| {
             p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
                 let gap = created - c;
@@ -2534,7 +2539,7 @@ impl<S: Slack> Engine<S> {
             let card = open_card(ask, from, &route.owner, pressable, None);
             let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
             let sent = self.sendable(&card, &what);
-            let root = follows(state, session, route, &ask.created_at);
+            let root = follows(state, session, route, ask.kind, &ask.created_at);
             let send = |root: Option<&str>| {
                 let send = |card: &Card| match root {
                     Some(root) => self.slack.post_reply(&Target::from(route), root, card),

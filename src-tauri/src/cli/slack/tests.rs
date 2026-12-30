@@ -3097,12 +3097,12 @@ fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
 }
 
 #[test]
-fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_replies_after_it() {
+fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_replies_after_it() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    let first = world.approval("git push origin v1.2.0");
     engine.tick(&world.host, chrono::Utc::now());
     let parent = world.state().posts[0].ts.clone();
     *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "tell me more about the change?")];
@@ -3112,35 +3112,38 @@ fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_re
     assert!(world.state().posts[0].closed);
 
     // Asked again: in the first card's thread, not the channel.
-    let again = world.add(AskKind::Decision, "Merge it, now that you know more?", &["Yes", "No"]);
+    let again = world.approval("git push origin v1.2.0 --follow-tags");
     engine.tick(&world.host, chrono::Utc::now());
     let threaded = world.state().posts.iter().find(|p| p.ask == again.id).cloned().unwrap();
     assert_eq!(threaded.thread.as_deref(), Some(parent.as_str()));
-    assert!(slack.threads.borrow().iter().any(|(under, card)| *under == parent && card.text.contains("Merge it, now that you know more?")));
+    assert!(slack.threads.borrow().iter().any(|(under, card)| *under == parent && card.text.contains("Push the tag")));
 
     // A reply after it answers it, and is no later note on the first.
-    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "1"));
+    slack.replies.borrow_mut().push(said("1790000300.000001", OWNER, "not yet"));
     world.read_all(&mut engine);
     world.read_all(&mut engine);
-    assert_eq!(world.ask(&again.id).answer.as_deref(), Some("Yes"));
+    assert_eq!(world.ask(&again.id).answer.as_deref(), Some("not yet"));
     assert!(world.ask(&first.id).later_replies.is_empty(), "{:?}", world.ask(&first.id).later_replies);
 
-    // Long after the last answer, or before it, a new item goes to the channel.
+    // Long after the last answer, or before it, a new request goes to the channel.
     let state = world.state();
     let closed = chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap();
     let at = |minutes: i64| (closed + chrono::Duration::minutes(minutes)).to_rfc3339();
     let session = state.posts[0].session.clone();
     let route = engine.routes.iter().find(|r| r.name == state.posts[0].route).unwrap().clone();
     let moved = SlackRoute { channel: "C0OTHER001".into(), ..route.clone() };
-    assert_eq!(follows(&state, &session, &moved, &(chrono::DateTime::parse_from_rfc3339(state.posts[0].closed_at.as_deref().unwrap()).unwrap() + chrono::Duration::minutes(30)).to_rfc3339()), None, "a route moved to another channel");
-    assert_eq!(follows(&state, &session, &route, &at(30)).as_deref(), Some(parent.as_str()));
-    assert_eq!(follows(&state, &session, &route, &at(FOLLOW_UP_MINUTES + 120)), None);
-    assert_eq!(follows(&state, &session, &route, &at(-30)), None);
-    assert_eq!(follows(&state, "/elsewhere", &route, &at(30)), None, "another session's item");
+    let approval = AskKind::Approval;
+    assert_eq!(follows(&state, &session, &moved, approval, &at(30)), None, "a route moved to another channel");
+    assert_eq!(follows(&state, &session, &route, approval, &at(30)).as_deref(), Some(parent.as_str()));
+    assert_eq!(follows(&state, &session, &route, AskKind::Decision, &at(30)), None, "a decision is a card of its own");
+    assert_eq!(follows(&state, &session, &route, approval, &at(FOLLOW_UP_MINUTES + 120)), None);
+    assert_eq!(follows(&state, &session, &route, approval, &at(-30)), None);
+    assert_eq!(follows(&state, "/elsewhere", &route, approval, &at(30)), None, "another session's request");
 
-    // While a card in the thread waits for an answer, a new item goes to the channel.
-    let waiting = world.add(AskKind::Decision, "And release it?", &["Yes", "No"]);
-    let third = world.add(AskKind::Decision, "And tag it?", &["Yes", "No"]);
+    // While a card in the thread waits for an answer, a new request goes to the channel.
+    let waiting = world.approval("git push origin v1.2.1");
+    engine.tick(&world.host, chrono::Utc::now());
+    let third = world.approval("git push origin v1.2.2");
     engine.tick(&world.host, chrono::Utc::now());
     let state = world.state();
     let of = |id: &str| state.posts.iter().find(|p| p.ask == id).cloned().unwrap();
@@ -3149,21 +3152,41 @@ fn an_item_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_re
 }
 
 #[test]
+fn a_decision_asked_soon_after_one_was_answered_is_a_card_of_its_own() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add(AskKind::Decision, "Is the half-grown look right?", &["Yes", "Adjust (say what)"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "1")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(!world.ask(&first.id).is_open());
+
+    let next = world.add(AskKind::Decision, "Which body shape?", &["Rounder", "Leaner"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let posted = world.state().posts.into_iter().find(|p| p.ask == next.id).unwrap();
+    assert_eq!(posted.thread, None, "posted in the channel");
+    assert!(slack.threads.borrow().iter().all(|(_, card)| !card.text.contains("Which body shape?")));
+}
+
+#[test]
 fn a_follow_up_whose_card_was_deleted_goes_to_the_channel() {
     let world = World::new();
     let slack = FakeSlack::default();
     let mut engine = world.engine(&slack);
     engine.tick(&world.host, earlier());
-    let first = world.add(AskKind::Decision, "Merge it?", &["Yes", "No"]);
+    let first = world.approval("git push origin v1.2.0");
     engine.tick(&world.host, chrono::Utc::now());
-    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "2")];
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "not yet")];
     world.read_all(&mut engine);
     world.read_all(&mut engine);
     assert!(!world.ask(&first.id).is_open());
 
     *slack.fail_on.borrow_mut() = Some("thread ".into());
     *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: Error: thread_not_found".into()));
-    let again = world.add(AskKind::Decision, "Merge it now?", &["Yes", "No"]);
+    let again = world.approval("git push origin v1.2.0 --follow-tags");
     engine.tick(&world.host, chrono::Utc::now());
     let state = world.state();
     let posted = state.posts.iter().find(|p| p.ask == again.id).expect("posted");
