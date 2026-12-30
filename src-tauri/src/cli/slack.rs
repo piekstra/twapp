@@ -361,6 +361,11 @@ fn follows(state: &State, session: &str, route: &str, created: &str) -> Option<S
         .map(|p| p.root().to_string())
 }
 
+/// Whether Slack says the message a call names was deleted.
+fn is_gone(e: &CallError) -> bool {
+    matches!(e, CallError::Failed(m) if m.contains("thread_not_found") || m.contains("message_not_found"))
+}
+
 /// Whether two cards are in one Slack thread.
 fn same_thread(a: &Post, b: &Post) -> bool {
     a.channel == b.channel && a.root() == b.root()
@@ -2304,28 +2309,31 @@ impl<S: Slack> Engine<S> {
             let what = format!("{} {} from {}", ask.kind.noun(), ask.id, session);
             let sent = self.sendable(&card, &what);
             let root = follows(state, session, &route.name, &ask.created_at);
-            let send = |card: &Card| match root.as_deref() {
-                Some(root) => self.slack.post_reply(&Target::from(route), root, card),
-                None => self.slack.post(&Target::from(route), card),
-            };
-            let mut result = match send(&sent) {
-                Err(e) if refuses_card(&e) => {
-                    log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
-                    send(&sent.plain())
+            let send = |root: Option<&str>| {
+                let send = |card: &Card| match root {
+                    Some(root) => self.slack.post_reply(&Target::from(route), root, card),
+                    None => self.slack.post(&Target::from(route), card),
+                };
+                match send(&sent) {
+                    Err(e) if refuses_card(&e) => {
+                        log_line(&self.state_path, &format!("Slack refused the card for {}: {}; posting it as text", what, e.message()));
+                        send(&sent.plain())
+                    }
+                    other => other,
                 }
-                other => other,
             };
+            let mut result = send(root.as_deref());
             // The card it follows was deleted: its thread ends, and the item
             // goes to the channel.
             let mut root = root;
-            if let (Some(gone), Err(CallError::Failed(e))) = (root.clone(), &result) {
-                if e.contains("thread_not_found") || e.contains("message_not_found") {
+            if let (Some(gone), Err(e)) = (root.clone(), &result) {
+                if is_gone(e) {
                     log_line(&self.state_path, &format!("the card whose thread {} would follow is gone from Slack; posting it in the channel", what));
                     for p in state.posts.iter_mut().filter(|p| p.channel == route.channel && p.root() == gone) {
                         p.gone = true;
                     }
                     root = None;
-                    result = self.slack.post(&Target::from(route), &sent);
+                    result = send(None);
                 }
             }
             let unsure = matches!(result, Err(CallError::Hung(_) | CallError::Unsure(_)));
@@ -2692,7 +2700,7 @@ impl<S: Slack> Engine<S> {
         let mut replies = match self.slack.replies(to, post.root(), post.seen.as_deref()) {
             Ok(replies) => replies,
             // The card was deleted: its own end, not the route's failure.
-            Err(CallError::Failed(e)) if e.contains("thread_not_found") || e.contains("message_not_found") => {
+            Err(e) if is_gone(&e) => {
                 let whose = if post.thread.is_some() { "the card whose thread it is in" } else { "its message" };
                 log_line(&self.state_path, &format!("{} of {} is gone from Slack; its thread is not read again", whose, what));
                 state.posts[index].gone = true;
