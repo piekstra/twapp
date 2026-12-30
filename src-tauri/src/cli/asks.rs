@@ -132,6 +132,10 @@ pub struct Ask {
     /// For an approval: how its command ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// For an approval: the stages its command's programs report in status
+    /// feeds, as they stood when last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
     /// The user's replies in its Slack thread after it was answered, oldest
     /// first. They are notes: the answer stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -139,6 +143,18 @@ pub struct Ask {
     /// When its session last said that it still stands (`keep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands_at: Option<String>,
+}
+
+/// One stage an approved command's program reports: a run, or a step of
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    /// `idle`, `working`, `blocked`, `done` or `error`.
+    pub state: String,
+    pub text: String,
+    /// The URL the program gave for it; Slack links only an `https` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A reply given in Slack after the item was answered.
@@ -779,6 +795,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 expires_at: None,
                 dialog: false,
                 result: None,
+                stages: Vec::new(),
                 later_replies: Vec::new(),
                 stands_at: None,
             };
@@ -1385,6 +1402,7 @@ mod tests {
             expires_at: None,
             dialog: false,
             result: None,
+            stages: Vec::new(),
             later_replies: Vec::new(),
             stands_at: None,
         };
