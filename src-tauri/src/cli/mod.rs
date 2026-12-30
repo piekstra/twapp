@@ -1143,7 +1143,7 @@ pub fn create_session_core(
         if new.quick {
             quick::claim_dir(&global_config.work_directory, name).map_err(|e| format!("Error creating directory: {}", e))
         } else {
-            Ok(global_config.work_directory.join(name))
+            Ok(named_session_dir(&global_config.work_directory, name))
         }
     };
     let mut ticket_info: Option<ticket::TicketInfo> = None;
@@ -1176,14 +1176,11 @@ pub fn create_session_core(
         ticket_info = Some(ti);
     } else {
         let name = session_name.as_deref().unwrap();
-        let dir_name: String = name
-            .chars()
-            .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '-' || *c == '_')
-            .collect::<String>()
-            .trim()
-            .replace(|c: char| c.is_whitespace() || c == '_', "-");
-        work_dir = session_dir(&dir_name)?;
+        work_dir = session_dir(&name_slug(name))?;
         dir_already_existed = !new.quick && work_dir.exists();
+        if let Some(taken) = name_in_use(&work_dir) {
+            return Err(taken);
+        }
         std::fs::create_dir_all(&work_dir).map_err(|e| format!("Error creating directory: {}", e))?;
     }
 
@@ -1454,6 +1451,7 @@ fn cmd_work(
         eprintln!("Error: {}", e);
         return 1;
     }
+    println!("{}", directory_line(&result.directory));
 
     // The session is open by now, so an effort that cannot be set is only said.
     let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
@@ -1466,6 +1464,51 @@ fn cmd_work(
     }
 
     0
+}
+
+/// Why a new named session cannot have `dir`: another session already lives
+/// there, and writing a new session file over its own would cut it off from
+/// its conversation.
+fn name_in_use(dir: &std::path::Path) -> Option<String> {
+    dir.join(".twapp-session.json").exists().then(|| {
+        format!("a session already uses {}, choose another name (or open that session: `twapp wake --dir {}`, after `twapp unarchive --dir {}` if it was archived)", dir.display(), dir.display(), dir.display())
+    })
+}
+
+/// The directory name a `--name` session gets.
+fn name_slug(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '-' || *c == '_')
+        .collect::<String>()
+        .trim()
+        .replace(|c: char| c.is_whitespace() || c == '_', "-")
+}
+
+/// `name`, or `name 2`, `name 3` and on, the first no session uses: for a
+/// name the user did not type (a follow-up's title), which `create_session_core`
+/// would otherwise refuse.
+pub fn unused_session_name(name: &str) -> Result<String, String> {
+    let root = config::GlobalConfig::load()?.work_directory;
+    Ok(first_unused_name(name, |n| name_in_use(&named_session_dir(&root, &name_slug(n))).is_some()))
+}
+
+/// Where a session that is not a quick task lives, by its directory name.
+fn named_session_dir(root: &std::path::Path, dir_name: &str) -> std::path::PathBuf {
+    root.join(dir_name)
+}
+
+fn first_unused_name(name: &str, used: impl Fn(&str) -> bool) -> String {
+    std::iter::once(name.to_string())
+        .chain((2..).map(|n| format!("{} {}", name, n)))
+        .find(|n| !used(n))
+        .unwrap_or_default()
+}
+
+/// The line `twapp work` prints for the session it opened. A relay reads it
+/// to find the session it started (skills/twapp/SKILL.md, Relays), so its
+/// form is fixed.
+fn directory_line(directory: &str) -> String {
+    format!("Directory: {}", directory)
 }
 
 fn cmd_resume(fork: bool, fork_provider: Option<AgentProvider>) -> i32 {
@@ -3450,6 +3493,28 @@ pub fn parse_cd_prefix(cmd: &str) -> Option<String> {
 #[cfg(test)]
 mod brief_tests {
     use super::*;
+
+    #[test]
+    fn a_new_named_session_never_takes_another_sessions_directory() {
+        let dir = std::env::temp_dir().join(format!("twapp-name-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(name_in_use(&dir), None, "an empty directory is free");
+        std::fs::write(dir.join(".twapp-session.json"), "{}").unwrap();
+        assert!(name_in_use(&dir).unwrap().contains("already uses"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_in_use_gets_the_next_number() {
+        let used = ["Fix it", "Fix it 2"];
+        assert_eq!(first_unused_name("Fix it", |n| used.contains(&n)), "Fix it 3");
+        assert_eq!(first_unused_name("Other", |n| used.contains(&n)), "Other");
+    }
+
+    #[test]
+    fn the_directory_line_has_the_form_a_relay_reads() {
+        assert_eq!(directory_line("/Users/a/work/x"), "Directory: /Users/a/work/x");
+    }
 
     #[test]
     fn a_brief_or_summary_may_start_with_a_dash() {
