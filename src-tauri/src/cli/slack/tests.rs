@@ -3389,3 +3389,24 @@ fn only_a_mention_that_opens_the_reply_addresses_someone() {
     assert!(!addresses_someone("1, as @Some Teammate says"));
     assert!(!addresses_someone("no, ask me@example.com first"));
 }
+
+#[test]
+fn a_mention_first_reply_neither_denies_an_approval_nor_stops_a_teammates_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let approval = world.approval("make deploy");
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "@Some Teammate is uat ready for this?")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert!(world.ask(&approval.id).is_open(), "the owner asking someone does not deny it");
+
+    let asked = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said("1790000300.000001", DANA, "@Owner 1")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&asked.id).answer.as_deref(), Some("@Owner 1"), "a teammate's reply is not checked for a mention: it answers");
+}
