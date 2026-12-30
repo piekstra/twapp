@@ -456,6 +456,9 @@ pub struct SlackRoute {
     /// Which new items go into the thread of the session's card answered
     /// shortly before, instead of the channel (`follow_ups:`).
     pub follow_ups: SlackFollowUps,
+    /// A `follow_ups:` value that is none of the three, kept so `twapp slack
+    /// status` can say it was ignored.
+    pub invalid_follow_ups: Option<String>,
 }
 
 /// `follow_ups:` on a route, or for all of them under `slack_asks:`: where a
@@ -477,13 +480,24 @@ pub enum SlackFollowUps {
 }
 
 impl SlackFollowUps {
-    /// `separate` (or unset), `approvals` or `all`; anything else is
-    /// `separate`, the default.
-    fn parse(value: Option<&serde_yaml::Value>) -> Self {
-        match value.and_then(|v| v.as_str()).map(|v| v.trim().to_lowercase()).as_deref() {
-            Some("approvals") => Self::Approvals,
-            Some("all") => Self::All,
-            _ => Self::Separate,
+    /// `separate` (or unset), `approvals` or `all`. Anything else is an
+    /// error carrying the value as written, and the route takes `separate`.
+    fn parse(value: Option<&serde_yaml::Value>) -> Result<Self, String> {
+        let Some(value) = value else { return Ok(Self::Separate) };
+        match value.as_str().map(|v| v.trim().to_lowercase()).as_deref() {
+            Some("separate") => Ok(Self::Separate),
+            Some("approvals") => Ok(Self::Approvals),
+            Some("all") => Ok(Self::All),
+            _ => Err(serde_yaml::to_string(value).map(|s| s.trim().to_string()).unwrap_or_default()),
+        }
+    }
+
+    /// The value as `config.yaml` writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Separate => "separate",
+            Self::Approvals => "approvals",
+            Self::All => "all",
         }
     }
 }
@@ -674,7 +688,8 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             remind: parse_remind(entry.get("remind"), section.get("remind")),
             requests: parse_requests(entry.get("requests")).ok().flatten(),
             invalid_requests: parse_requests(entry.get("requests")).err(),
-            follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))),
+            follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))).unwrap_or_default(),
+            invalid_follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))).err(),
         });
     }
     routes
@@ -1189,6 +1204,11 @@ mod slack_routes_tests {
         assert_eq!(of("  follow_ups: all\n", ""), All);
         assert_eq!(of("  follow_ups: all\n", "      follow_ups: separate\n"), Separate);
         assert_eq!(of("", "      follow_ups: threads\n"), Separate, "anything else is the default");
+        let invalid = |route: &str| parse(&format!("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", route)).remove(0).invalid_follow_ups;
+        assert_eq!(invalid("      follow_ups: approval\n").as_deref(), Some("approval"));
+        assert_eq!(invalid("      follow_ups: true\n").as_deref(), Some("true"));
+        assert_eq!(invalid("      follow_ups: all\n"), None);
+        assert_eq!(invalid(""), None);
     }
 
     #[test]

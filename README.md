@@ -394,7 +394,7 @@ Every call goes through `slck --profile <profile>` (3.2.93 or later; 3.2.94 for 
 - a send may have posted without confirming it;
 - a credential, channel or permission error comes three times in a row.
 
-The window shows a note with **Try again** while a route is stopped. Other routes carry on. `twapp slack status [--json]` shows each route, its state, whether its cards carry buttons (and why not), its posts and its last error.
+The window shows a note with **Try again** while a route is stopped. Other routes carry on. `twapp slack status [--json]` shows each route, its state, whether its cards carry buttons (and why not), its `follow_ups:` setting (and a value it ignored), its posts and its last error.
 
 ### Files
 

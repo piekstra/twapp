@@ -192,6 +192,7 @@ fn route() -> SlackRoute {
         requests: Some(SlackRequests { channel: "C0REQ00001".into(), channel_name: Some("work-requests".into()), model: None }),
         invalid_requests: None,
         follow_ups: Default::default(),
+        invalid_follow_ups: None,
     }
 }
 

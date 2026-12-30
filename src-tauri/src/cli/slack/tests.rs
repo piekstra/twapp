@@ -746,6 +746,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         requests: None,
         invalid_requests: None,
         follow_ups: Default::default(),
+        invalid_follow_ups: None,
     }
 }
 

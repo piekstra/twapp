@@ -397,12 +397,18 @@ const FOLLOW_UP_MINUTES: i64 = 60;
 /// follow it: the item's time and the close come from different clocks.
 const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
 
-/// How `twapp slack status` names a route's `follow_ups:`.
-fn follow_ups_label(follow_ups: SlackFollowUps) -> &'static str {
-    match follow_ups {
-        SlackFollowUps::Separate => "separate posts",
-        SlackFollowUps::Approvals => "approvals in the earlier approval's thread",
-        SlackFollowUps::All => "in the earlier card's thread",
+/// How `twapp slack status` shows a route's `follow_ups:`: the value as
+/// `config.yaml` writes it, what it does, and a value it ignored.
+fn follow_ups_label(route: &SlackRoute) -> String {
+    let what = match route.follow_ups {
+        SlackFollowUps::Separate => "every item its own post",
+        SlackFollowUps::Approvals => "an approval asked again follows the earlier approval's thread",
+        SlackFollowUps::All => "any item follows the earlier card's thread",
+    };
+    let shown = format!("follow_ups: {} ({})", route.follow_ups.as_str(), what);
+    match &route.invalid_follow_ups {
+        Some(bad) => format!("{}; ignored '{}' (use separate, approvals or all)", shown, bad),
+        None => shown,
     }
 }
 
@@ -4126,7 +4132,7 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     continue;
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
-                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}; follow-ups {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons, follow_ups_label(route.follow_ups));
+                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}; {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons, follow_ups_label(route));
                 if let Some(when) = when_words(route) {
                     println!("  {}", when);
                 }
