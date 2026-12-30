@@ -132,3 +132,15 @@ export function pullMeta(markdown: string): PullMeta {
     rest: without(lines, taken),
   };
 }
+
+/** A value shaped `<name> (<a>, <b>) in <where>`, as a model line is, split so
+ * the view can show the name and dim the rest: `{ main: "Claude Opus 5.5",
+ * details: ["200K context", "medium effort", "Claude Code"] }`. Null for any
+ * other shape, or one with markup in it. */
+export function condensed(value: string): { main: string; details: string[] } | null {
+  const m = /^([^()[\]`<>]+?)\s*\(([^()[\]`<>]+)\)(?:\s+in\s+([^()[\]`<>.]+?))?\.?$/.exec(value.trim());
+  if (!m) return null;
+  const details = m[2].split(",").map((d) => d.trim()).filter(Boolean);
+  if (m[3]) details.push(m[3].trim());
+  return details.length ? { main: m[1].trim(), details } : null;
+}

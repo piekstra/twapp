@@ -95,8 +95,12 @@ try {
         'WEB-7',
         'Requires-Deployed: acme/api#41',
         'Rollback: -',
-        'Model: Some Model (1M context, high effort) in Some Harness',
+        'Model: Some Model 1M context · high effort · Some Harness',
       ]);
+      const model = fields.nth(3);
+      assert.equal(await model.getAttribute('title'), 'Some Model (1M context, high effort) in Some Harness', 'the whole line on hover');
+      const lines = await model.evaluate((e) => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)));
+      assert.ok(lines <= 1, `the model chip stays on one line where there is room (${lines})`);
       assert.equal(await fields.nth(1).locator('a').getAttribute('href'), 'https://github.com/acme/api/pull/41');
       assert.equal(await fields.nth(2).evaluate((e) => e.classList.contains('pull-field-none') && !e.querySelector('ul, ol, h1, h2, blockquote')), true, 'a dash is a dimmed value, not a list');
       const text = await dialog.locator('.pull-view-overview .pull-view-markdown').first().innerText();

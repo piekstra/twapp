@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isNoneValue, linkRefs as link, pullMeta } from "./pullMeta";
+import { condensed, isNoneValue, linkRefs as link, pullMeta } from "./pullMeta";
 
 const gh = (fullName: string, n: string) => `https://github.com/${fullName}/pull/${n}`;
 const linkRefs = (text: string, repo: string) => link(text, repo, gh);
@@ -104,5 +104,20 @@ describe("isNoneValue", () => {
   it("knows the words for nothing", () => {
     for (const v of ["none", "None.", "N/A", "-", "—", "[none](https://x)"]) expect(isNoneValue(v)).toBe(true);
     for (const v of ["o/r#3", "nonexistent", "none yet"]) expect(isNoneValue(v)).toBe(false);
+  });
+});
+
+describe("condensed", () => {
+  it("splits a value shaped like a model line", () => {
+    expect(condensed("Claude Opus 5.5 (200K context, medium effort) in Claude Code.")).toEqual({
+      main: "Claude Opus 5.5",
+      details: ["200K context", "medium effort", "Claude Code"],
+    });
+    expect(condensed("gpt-x (high)")).toEqual({ main: "gpt-x", details: ["high"] });
+  });
+  it("leaves any other value alone", () => {
+    expect(condensed("owner/repo#12")).toBeNull();
+    expect(condensed("[ABC-1](https://x/ABC-1) (see)")).toBeNull();
+    expect(condensed("none")).toBeNull();
   });
 });

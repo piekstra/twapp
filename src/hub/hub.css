@@ -6842,7 +6842,7 @@ button.pull-title:focus-visible,
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  max-width: min(420px, 100%);
+  max-width: 100%;
   height: auto;
   min-height: 22px;
   padding: 2px 8px;
@@ -6863,6 +6863,10 @@ button.pull-title:focus-visible,
 .pull-field-value {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.pull-field-details {
+  color: var(--text-2);
 }
 
 .pull-field-none .pull-field-value {
