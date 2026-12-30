@@ -1556,6 +1556,7 @@ fn a_reply_link_is_made_from_its_threads() {
         picture_failures: 0,
             taken: false,
             whole: None,
+            whole_context: None,
             late: Vec::new(),
             gone: false,
         asked: Vec::new(),
@@ -1958,6 +1959,66 @@ fn a_route_a_call_hung_starts_again_once_its_profile_works_elsewhere() {
     let mut other = world.state();
     engine.routes[1].profile = "other".into();
     assert!(!engine.restart_hung(&mut other, &works("home"), later + chrono::Duration::minutes(9)), "another profile proves nothing");
+}
+
+#[test]
+fn a_long_context_shows_its_first_paragraph_and_the_whole_in_the_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let context = format!(
+        "This is the second and last PR for the release work. It adds the service to the list.\n\nWhat you get: {}\n\nUndoing this takes a revert PR, see https://github.com/acme/api/pull/9.",
+        "approving it from the CLI. ".repeat(20)
+    );
+    let fields = asks::Fields { context: Some(context.clone()), ..Default::default() };
+    let ask = asks::add(Path::new(&world.session), AskKind::Decision, "Merge it?", fields).unwrap().0;
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    let shown = slack.text(&ts);
+    assert!(shown.contains("It adds the service to the list.\n_<https://example.slack.com/whole|More in this thread>_"), "{}", shown);
+    assert!(!shown.contains("What you get"), "{}", shown);
+    let (under, whole) = slack.threads.borrow()[0].clone();
+    let thread = whole.blocks.iter().filter_map(|b| b["text"]["text"].as_str()).collect::<Vec<_>>().join("\n");
+    assert_eq!(under, ts);
+    assert!(thread.contains("What you get") && thread.contains("<https://github.com/acme/api/pull/9|acme/api#9>"), "{}", thread);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(slack.threads.borrow().len(), 1, "posted once");
+
+    // A short context stays whole on the card.
+    let short = asks::Fields { context: Some("One line.\n\nAnd another.".into()), ..Default::default() };
+    asks::add(Path::new(&world.session), AskKind::Decision, "Ship it?", short).unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts2 = world.state().posts[1].ts.clone();
+    assert!(slack.text(&ts2).contains("One line.\n\nAnd another."), "{}", slack.text(&ts2));
+    assert_eq!(slack.threads.borrow().len(), 1);
+    let _ = ask;
+}
+
+#[test]
+fn the_whole_of_a_long_context_keeps_every_word_and_nothing_slack_must_not_show() {
+    let paragraph = (0..400).map(|i| format!("w{}", i)).collect::<Vec<_>>().join(" ");
+    let context = format!("First.\n\n\n\n{}\n\nLast.", paragraph);
+    let ask = Ask { context: Some(context.clone()), ..decision(&[]) };
+    let reply = context_reply(&ask).unwrap();
+    let text = reply.blocks.iter().map(|b| b["text"]["text"].as_str().unwrap().to_string()).collect::<Vec<_>>().join("\n\n");
+    assert!(reply.blocks.iter().all(|b| { let t = b["text"]["text"].as_str().unwrap(); !t.trim().is_empty() && t.chars().count() <= SECTION_CHARS }));
+    let words = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(words(&text), words(&context), "every word, in order");
+
+    // An approval Slack must not show the words of gets no thread reply.
+    let secret = Ask { kind: AskKind::Approval, command: Some("make release".into()), context: Some(format!("{}\n\ntoken=abcdef1234567890", paragraph)), ..decision(&[]) };
+    assert!(context_reply(&for_slack(&secret).0).is_none());
+}
+
+#[test]
+fn sections_cut_long_lines_at_a_space_and_keep_paragraphs_together_while_they_fit() {
+    assert_eq!(sections("one\n\n\n\ntwo", 20), vec!["one\n\ntwo"]);
+    assert_eq!(sections("aaaa bbbb cccc", 10), vec!["aaaa bbbb", "cccc"]);
+    assert_eq!(sections("see https://example.com/a/very/long/path ok", 20), vec!["see", "https://example.com/", "a/very/long/path ok"]);
+    assert_eq!(sections("line one\nline two", 12), vec!["line one", "line two"]);
+    assert_eq!(sections("ab\ncd", 5), vec!["ab\ncd"], "a line and its break fit exactly");
+    assert!(sections("", 10).is_empty());
 }
 
 #[test]

@@ -852,7 +852,7 @@ in `config.yaml` sets at least one route.
   - a header with the title;
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
-  - the context, cut at 2000 characters, with each `http(s)` address in it
+  - the context, cut at 2000 characters; one over 400 characters with more than one paragraph shows its first paragraph and "More in this thread", linked to a reply holding the whole of it split into sections (`folded`, `context_reply`, `Post::whole_context`), posted once the way a long command is but holding back no buttons (until it is posted the card says it is on its way; an unconfirmed send says it may be in the thread and is in the window, and `twapp slack resume` sends it again; one Slack refused, or an item closed first, points to the window), and never for an approval `kept_back` keeps the words of, with each `http(s)` address in it
     a link labeled by what it points at (`links.rs`: `owner/repo#12` for a
     pull request, `owner/repo 1.0…1.2` for a comparison, `KEY-1 (site)` for
     Jira, `project!12 (host)` for GitLab, else the whole host and the path

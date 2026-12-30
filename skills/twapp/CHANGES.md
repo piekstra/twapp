@@ -1,9 +1,14 @@
-<!-- instructions: 269df778a193 -->
+<!-- instructions: 1d9a015bc5ce -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-30: Slack cards
+- On a Slack card a long context shows only its first paragraph, with the rest in the card's thread: open the context with the point.
+- Name pull requests, tickets, compare and run URLs in full in `--changes` and context, since Slack shows each as a short link, and attach a picture to an approval with `approval run --attach` when it explains the change better than text.
+- While an approved command runs, the stages of programs that write a status feed show on its card: run such a command directly, not inside a script that drops `STATUS_FEED_DIR`.
 
 ## 2026-12-30: ask a teammate
 - `twapp decision add ... --ask <name>` asks a teammate listed under your Slack route's `people:` instead of the user, for a consent question in their area. Their answer covers only that question and is never the user's go-ahead; never ask a teammate for what the user's own instructions reserve to the user.
