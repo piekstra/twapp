@@ -643,7 +643,10 @@ item: the session may be told twice, never not at all.
   decision by name, otherwise counts), in the pressing color only for a
   command, an approval or a decision; the overview's For you section lists
   every session's items by kind and starts folded, with its head counting the
-  waiting programs, approvals and decisions (`hub/forYou.ts`); opened, it starts
+  waiting programs, approvals and decisions (`hub/forYou.ts`), with decisions
+  that ask a teammate counted apart as waiting on teammates, listed in their
+  own Waiting on teammates group and never popped up on the card
+  (`hub/cardItems.ts`); opened, it starts
   actions and follow-ups folded, and each kind folds on its own. Answering a decision (a choice or free text) records the
   answer and, when the session runs, pastes "Decision on: ... My answer: ..."
   into its input with a bracketed paste for the user to submit; to a Codex
@@ -833,7 +836,8 @@ in `config.yaml` sets at least one route.
   taken up in the middle of a turn has no mark, and then the idle limit
   decides. Should Claude Code drop the mark, only that sign is lost.
 
-  An item kept back is not recorded: `post_new` passes over it, and the first
+  A decision that asks teammates is not kept back, since it is for someone
+  other than the user at the Mac. An item kept back is not recorded: `post_new` passes over it, and the first
   pass that finds the user away posts it as new. `RouteShown.held` and
   `posted` tell the window which items were kept back and which have a card.
   The card's older group has no part in this: whatever its age, an ask that is
@@ -867,7 +871,9 @@ in `config.yaml` sets at least one route.
     uploaded, maybe there (an upload that did not confirm), or not there and
     to be seen in the twapp window (gone, refused, failed, or the item
     closed first), so the card never names files Slack lacks;
-  - a footer saying how to answer, mentioning the owner.
+  - a footer saying how to answer, mentioning the owner, or for a decision
+    that asks teammates (`Ask::asked`), mentioning them and saying that
+    their reply or click answers it.
 
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
@@ -889,7 +895,8 @@ in `config.yaml` sets at least one route.
   since slck 3.2.93 reads an edit's blocks no other way.
 - **Answers.** A post's thread is read every minute for a day, then every
   five minutes, from the newest reply already seen. Only a reply whose user
-  id is the owner of the route the item was posted on counts, read with that
+  id is the owner of the route the item was posted on, or one of the
+  teammates the post asks (`Post::asked`, `Post::may_answer`), counts, read with that
   route's profile in its channel; others are logged to `slack.log`. The
   owner's first reply with text answers a decision (a number or an option's
   words pick that option). On an approval request, a reply denies it and carries
@@ -897,7 +904,14 @@ in `config.yaml` sets at least one route.
   button. Actions are not posted; one posted by a release up to v0.6.233
   has no buttons and still closes on "done" or a check mark reaction. The
   answer is recorded with `closed_by: slack` and `source: slack:<user id>
-  <permalink>`, the thread gets "Recorded for <session>.", and `Ask::message`
+  <permalink>`, and a teammate's with `answered_by`, so `Ask::message` names
+  it as theirs and as covering only that question, never as the user's.
+  Whom a post asks is the item's `asked` filtered by the route's `people:`
+  on every pass (`as_route_allows`), and only a decision asks anyone: the
+  asks file is the session's to write, so an id the user did not list, or
+  one written into an approval request, is logged and neither mentioned nor
+  heard, and an approval with `answered_by` set approves nothing. Once an
+  answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended
   (agents it started may still work) and nothing is typed. What the terminal
@@ -916,7 +930,7 @@ in `config.yaml` sets at least one route.
   pass's five, after the open cards' reads, and never bring the next pass forward. The
   pass that finds the answer reads the thread too when it was due, and a
   thread whose approved command runs is read as an open one. Each reply by
-  the owner newer than `seen` goes on the post (`Post::late`), in one save
+  the owner or a teammate the post asks newer than `seen` goes on the post (`Post::late`), in one save
   with `seen`, so none is taken twice, also across a restart. The reply that
   was the answer is recognised by `Ask::source` should the window have quit
   before it saved `seen`. A reply found while the item closed elsewhere is
@@ -927,7 +941,8 @@ in `config.yaml` sets at least one route.
     line says that they are kept and sent once the session is opened;
   - sent to the session as an answer is, at most once and after the item's
     own answer (`late_message`): the title, the recorded answer, the words
-    and the link, and that the item stays as answered. Nothing in this path
+    and the link, and that the item stays as answered. A teammate's reply is
+    named as theirs (`LaterReply::user`). Nothing in this path
     can change an item's status or answer.
 
   Other people's replies are logged. twapp's own are known by their
@@ -946,8 +961,8 @@ in `config.yaml` sets at least one route.
   without options has none. When it fails (no listener runs for the
   profile, or slck predates clicks), the cards carry none, and the next
   pass edits them to match; `slack.log` records each change, and `twapp
-  slack status` shows each route's state. The owner's first click that
-  answers the item is recorded like a reply, with the card's permalink as
+  slack status` shows each route's state. The first click by the owner or
+  a teammate the post asks that answers the item is recorded like a reply, with the card's permalink as
   its source. A pick counts only while option `n` is still the option the
   button showed (its value), so a click on a card not yet edited to the
   item's new options answers nothing. Other people's clicks and clicks that

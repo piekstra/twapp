@@ -213,7 +213,7 @@ export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text
   if (!slack?.route) return { text: "Asked only in this window" };
   const label = slack.label ?? slack.route;
   const link = slack.posted?.[ask.id];
-  if (link !== undefined) return { text: `Also in Slack: ${label}`, link: link ?? undefined };
+  if (link !== undefined) return { text: `${isAskedOfTeammate(ask) ? "In Slack" : "Also in Slack"}: ${label}`, link: link ?? undefined };
   if (slack.held?.includes(ask.id)) return { text: `Asked only here for now; goes to Slack (${label}) when you are away` };
   return null;
 }
@@ -368,6 +368,19 @@ export interface Ask {
   stands_at?: string | null;
   /** For an approval: a permission dialog the session shows itself. */
   dialog?: boolean;
+  /** For a decision: the teammates it asks in Slack (`--ask`), whose answer closes it. */
+  asked?: { id: string; name: string }[];
+}
+
+/** Whether a decision asks a teammate rather than the user. */
+export function isAskedOfTeammate(ask: Ask): boolean {
+  return ask.kind === "decision" && (ask.asked?.length ?? 0) > 0;
+}
+
+/** "Dana", "Sam and Dana", "Sam, Dana and Lee". */
+export function askedNames(ask: Ask): string {
+  const names = (ask.asked ?? []).map((p) => p.name);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 export interface Blocker {
