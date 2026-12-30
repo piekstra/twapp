@@ -1223,20 +1223,17 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                         None => names.push(given.clone()),
                     }
                 }
-                let mut asked = resolve_asked(route.as_ref(), &names)?;
-                if !sources.is_empty() {
+                let named = resolve_asked(route.as_ref(), &names)?;
+                if sources.is_empty() {
+                    named
+                } else {
                     let route = route.as_ref().ok_or("this session has no Slack route (`twapp slack route` says none), so no teammate can be asked; ask the user instead")?;
-                    let (found, unmapped) = super::reviewers::resolve(route, &sources, &super::reviewers::GhGithub)?;
-                    for person in found {
-                        if !asked.iter().any(|a| a.id == person.id) {
-                            asked.push(person);
-                        }
-                    }
+                    let (asked, unmapped) = super::reviewers::resolve(route, &sources, &named, &super::reviewers::GhGithub)?;
                     if !unmapped.is_empty() {
                         eprintln!("Not asked, since route {}'s people: maps no Slack id to them: {}", route.name, unmapped.join(", "));
                     }
+                    asked
                 }
-                asked
             };
             let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked })?;
             super::hub_link::notify_changed();

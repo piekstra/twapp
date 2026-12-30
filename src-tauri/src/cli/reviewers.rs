@@ -10,7 +10,7 @@
 //! reported, never guessed.
 
 use super::asks::Asked;
-use super::config::SlackRoute;
+use super::config::{is_github_login, SlackRoute};
 
 /// Where `--ask` takes its people from, when it names no one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl Source {
 pub fn parse_source(given: &str) -> Option<Result<Source, String>> {
     let given = given.trim();
     if let Some(url) = given.strip_prefix("codeowners:") {
-        return Some(pull_url(url.trim()).map(|(owner, repo, number)| Source::Codeowners { owner, repo, number }).ok_or_else(|| {
+        return Some(crate::gui::pull_view::github::parse_url(url.trim()).map(|(owner, repo, number)| Source::Codeowners { owner, repo, number }).ok_or_else(|| {
             format!("codeowners: takes a pull request URL (https://github.com/<owner>/<repo>/pull/<n>), not {}", url.trim())
         }));
     }
@@ -54,23 +54,29 @@ fn is_repo_part(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn pull_url(url: &str) -> Option<(String, String, u64)> {
-    let rest = url.strip_prefix("https://github.com/")?;
-    let mut parts = rest.trim_end_matches('/').split('/');
-    let (owner, repo) = (parts.next()?, parts.next()?);
-    if parts.next()? != "pull" {
-        return None;
-    }
-    let number = parts.next()?.parse().ok()?;
-    (is_repo_part(owner) && is_repo_part(repo) && parts.next().is_none()).then(|| (owner.to_string(), repo.to_string(), number))
-}
-
 /// A login or a team, as CODEOWNERS and environments name them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reviewer {
     User(String),
     /// `org/team-slug`.
     Team(String, String),
+}
+
+/// Why a read of GitHub failed: not found (or hidden, which GitHub answers
+/// the same way), or anything else, which is not taken for an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GhError {
+    NotFound,
+    Other(String),
+}
+
+impl GhError {
+    fn message(self, what: &str) -> String {
+        match self {
+            GhError::NotFound => format!("{what}: not found"),
+            GhError::Other(e) => format!("{what}: {e}"),
+        }
+    }
 }
 
 /// What a source needs from GitHub. `GhGithub` asks `gh`; tests use a fake.
@@ -83,7 +89,7 @@ pub trait Github {
     /// The CODEOWNERS file GitHub would use on that branch, if there is one.
     fn codeowners(&self, owner: &str, repo: &str, branch: &str) -> Result<Option<String>, String>;
     fn environment_reviewers(&self, owner: &str, repo: &str, name: &str) -> Result<Vec<Reviewer>, String>;
-    fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, String>;
+    fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, GhError>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -123,11 +129,13 @@ impl Codeowners {
             let owners = words
                 .take_while(|w| !w.starts_with('#'))
                 .filter_map(|w| {
+                    // The file is the repository's, so any owner GitHub could
+                    // not hold is left out before it reaches a request.
                     let w = w.strip_prefix('@')?;
-                    Some(match w.split_once('/') {
-                        Some((org, team)) => Reviewer::Team(org.to_string(), team.to_string()),
-                        None => Reviewer::User(w.to_string()),
-                    })
+                    match w.split_once('/') {
+                        Some((org, team)) => (is_github_login(org) && is_team_slug(team)).then(|| Reviewer::Team(org.to_string(), team.to_string())),
+                        None => is_github_login(w).then(|| Reviewer::User(w.to_string())),
+                    }
                 })
                 .collect();
             rules.push(Rule { pattern, owners });
@@ -139,6 +147,10 @@ impl Codeowners {
     pub fn owners_of(&self, path: &str) -> &[Reviewer] {
         self.rules.iter().rev().find(|r| r.pattern.is_match(path)).map_or(&[], |r| &r.owners)
     }
+}
+
+fn is_team_slug(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 100 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// A CODEOWNERS pattern as a regex over a repository path, with the
@@ -189,14 +201,23 @@ fn pattern_regex(pattern: &str) -> Option<regex::Regex> {
             }
         }
     }
-    re.push_str(if dir_only { "/.*$" } else { "(?:/.*)?$" });
+    // A last segment of a lone `*` matches files in that directory only;
+    // a pattern of `*` alone is the default for every path.
+    let lone_star = body.ends_with("/*") && !body.ends_with("**");
+    re.push_str(if dir_only {
+        "/.*$"
+    } else if lone_star {
+        "$"
+    } else {
+        "(?:/.*)?$"
+    });
     regex::Regex::new(&re).ok()
 }
 
 /// The people the sources name that the route lists, each once, and the
 /// logins it does not map. Refused when nobody maps, so a decision is never
 /// posted to no one.
-pub fn resolve(route: &SlackRoute, sources: &[Source], github: &dyn Github) -> Result<(Vec<Asked>, Vec<String>), String> {
+pub fn resolve(route: &SlackRoute, sources: &[Source], named: &[Asked], github: &dyn Github) -> Result<(Vec<Asked>, Vec<String>), String> {
     let me = github.me()?;
     let mut logins: Vec<String> = Vec::new();
     // Teams whose members the user cannot read (GitHub answers 404 outside
@@ -238,10 +259,13 @@ pub fn resolve(route: &SlackRoute, sources: &[Source], github: &dyn Github) -> R
                 Reviewer::User(login) => vec![login],
                 Reviewer::Team(org, slug) => match github.team_members(&org, &slug) {
                     Ok(members) => members,
-                    Err(_) => {
+                    // GitHub answers not found for a team outside the user's
+                    // view.
+                    Err(GhError::NotFound) => {
                         unreadable.push(format!("@{org}/{slug} (team members not readable)"));
                         continue;
                     }
+                    Err(e) => return Err(e.message(&format!("reading the members of @{org}/{slug}"))),
                 },
             };
             for login in members {
@@ -252,7 +276,7 @@ pub fn resolve(route: &SlackRoute, sources: &[Source], github: &dyn Github) -> R
             }
         }
     }
-    let mut asked: Vec<Asked> = Vec::new();
+    let mut asked: Vec<Asked> = named.to_vec();
     let mut unmapped = unreadable;
     for login in logins {
         match route.by_github(&login) {
@@ -279,13 +303,21 @@ pub fn resolve(route: &SlackRoute, sources: &[Source], github: &dyn Github) -> R
 pub struct GhGithub;
 
 impl GhGithub {
-    fn api(&self, path: &str, jq: &str) -> Result<String, String> {
-        let out = crate::gui::shell_env::run_tool_sync(&crate::gui::shell_env::TOOL_GH, &["api", "--paginate", path, "--jq", jq])?;
+    fn call(&self, args: &[&str]) -> Result<String, GhError> {
+        let out = crate::gui::shell_env::run_tool_sync(&crate::gui::shell_env::TOOL_GH, args).map_err(GhError::Other)?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("gh api {path}: {}", err.lines().next().unwrap_or("failed").chars().take(200).collect::<String>()));
+            // gh ends the message of a failed request with its status.
+            if err.contains("(HTTP 404)") {
+                return Err(GhError::NotFound);
+            }
+            return Err(GhError::Other(err.lines().next().unwrap_or("failed").chars().take(200).collect()));
         }
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    fn api(&self, path: &str, jq: &str) -> Result<String, String> {
+        self.call(&["api", "--paginate", path, "--jq", jq]).map_err(|e| e.message(&format!("gh api {path}")))
     }
 
     fn lines(&self, path: &str, jq: &str) -> Result<Vec<String>, String> {
@@ -293,10 +325,16 @@ impl GhGithub {
     }
 }
 
+/// A path segment or query value, percent-encoded: a branch or environment
+/// name may hold `/`, `?`, `#` or spaces.
+fn encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn reviewer_of(line: &str) -> Option<Reviewer> {
     let (kind, name) = line.split_once(' ')?;
     match kind {
-        "User" => Some(Reviewer::User(name.to_string())),
+        "User" => is_github_login(name).then(|| Reviewer::User(name.to_string())),
         "Team" => name.split_once('/').map(|(o, t)| Reviewer::Team(o.to_string(), t.to_string())),
         _ => None,
     }
@@ -324,23 +362,19 @@ impl Github for GhGithub {
 
     fn codeowners(&self, owner: &str, repo: &str, branch: &str) -> Result<Option<String>, String> {
         // GitHub reads the first of these that exists.
+        let branch = encode(branch);
         for path in [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"] {
-            let out = crate::gui::shell_env::run_tool_sync(
-                &crate::gui::shell_env::TOOL_GH,
-                &["api", "-H", "Accept: application/vnd.github.raw", &format!("repos/{owner}/{repo}/contents/{path}?ref={branch}")],
-            )?;
-            if out.status.success() {
-                return Ok(Some(String::from_utf8_lossy(&out.stdout).to_string()));
-            }
-            if !String::from_utf8_lossy(&out.stderr).contains("404") {
-                return Err(format!("reading {path}: {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("failed")));
+            match self.call(&["api", "-H", "Accept: application/vnd.github.raw", &format!("repos/{owner}/{repo}/contents/{path}?ref={branch}")]) {
+                Ok(text) => return Ok(Some(text)),
+                Err(GhError::NotFound) => continue,
+                Err(e) => return Err(e.message(&format!("reading {path}"))),
             }
         }
         Ok(None)
     }
 
     fn environment_reviewers(&self, owner: &str, repo: &str, name: &str) -> Result<Vec<Reviewer>, String> {
-        let name: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let name = encode(name);
         let lines = self.lines(
             &format!("repos/{owner}/{repo}/environments/{name}"),
             r#".protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | if .type == "Team" then "Team \(.reviewer.slug)" else "User \(.reviewer.login)" end"#,
@@ -354,8 +388,9 @@ impl Github for GhGithub {
             .collect())
     }
 
-    fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, String> {
-        self.lines(&format!("orgs/{org}/teams/{slug}/members?per_page=100"), ".[].login")
+    fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, GhError> {
+        let out = self.call(&["api", "--paginate", &format!("orgs/{org}/teams/{slug}/members?per_page=100"), "--jq", ".[].login"])?;
+        Ok(out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
     }
 }
 
@@ -375,7 +410,11 @@ mod tests {
             Some(Ok(Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() }))
         );
         assert!(matches!(parse_source("codeowners:owner/app#12"), Some(Err(_))), "only a full pull request URL");
-        assert!(matches!(parse_source("codeowners:https://github.com/owner/app/pull/12/files"), Some(Err(_))));
+        assert_eq!(
+            parse_source("codeowners:https://github.com/owner/app/pull/12/files#diff-1"),
+            Some(Ok(Source::Codeowners { owner: "owner".into(), repo: "app".into(), number: 12 })),
+            "a link to a tab or an anchor of the pull request, as the review view takes it"
+        );
         assert!(matches!(parse_source("environment:owner/app"), Some(Err(_))), "the environment is required");
         assert_eq!(parse_source("Dana"), None);
         assert_eq!(parse_source("U0DANA0001"), None);
@@ -411,6 +450,22 @@ README.md           @readme # trailing comment
         assert_eq!(users("pkg/README.md"), vec![u("readme")]);
     }
 
+    #[test]
+    fn a_trailing_star_stays_in_its_directory() {
+        let c = Codeowners::parse("/docs/build-app/ @builder\ndocs/* @docs\n");
+        let u = |l: &str| vec![Reviewer::User(l.into())];
+        assert_eq!(c.owners_of("docs/getting-started.md"), u("docs"));
+        assert_eq!(c.owners_of("docs/build-app/troubleshooting.md"), u("builder"), "docs/* does not take nested files from their owners");
+        let all = Codeowners::parse("* @everyone\n");
+        assert_eq!(all.owners_of("a/b/c.txt"), u("everyone"), "a lone * is the default for every path");
+    }
+
+    #[test]
+    fn owners_github_could_not_hold_are_left_out() {
+        let c = Codeowners::parse("* @good @x/../../user @bad?query @org/team#x @-dash @org/ok_team-1\n");
+        assert_eq!(c.owners_of("a"), vec![Reviewer::User("good".into()), Reviewer::Team("org".into(), "ok_team-1".into())]);
+    }
+
     struct Fake {
         pull: Pull,
         codeowners: Option<String>,
@@ -432,8 +487,11 @@ README.md           @readme # trailing comment
         fn environment_reviewers(&self, _: &str, _: &str, _: &str) -> Result<Vec<Reviewer>, String> {
             Ok(self.environment.clone())
         }
-        fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, String> {
-            self.teams.get(&format!("{org}/{slug}")).cloned().ok_or_else(|| "no such team".into())
+        fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>, GhError> {
+            if slug == "broken" {
+                return Err(GhError::Other("API rate limit exceeded".into()));
+            }
+            self.teams.get(&format!("{org}/{slug}")).cloned().ok_or(GhError::NotFound)
         }
     }
 
@@ -465,7 +523,7 @@ README.md           @readme # trailing comment
     #[test]
     fn code_owners_map_to_people_without_the_author_or_the_user() {
         let source = Source::Codeowners { owner: "owner".into(), repo: "app".into(), number: 12 };
-        let (asked, unmapped) = resolve(&route(), &[source], &fake()).unwrap();
+        let (asked, unmapped) = resolve(&route(), &[source], &[], &fake()).unwrap();
         assert_eq!(names(&asked), vec!["Dana"], "sam wrote it and the user is not asked; dana once though named twice");
         assert_eq!(unmapped, vec!["pat", "lee"], "team members and requested reviewers nobody mapped are reported");
     }
@@ -473,7 +531,7 @@ README.md           @readme # trailing comment
     #[test]
     fn environment_reviewers_expand_teams() {
         let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
-        let (asked, unmapped) = resolve(&route(), &[source], &fake()).unwrap();
+        let (asked, unmapped) = resolve(&route(), &[source], &[], &fake()).unwrap();
         assert_eq!(names(&asked), vec!["Dana", "Sam"]);
         assert!(unmapped.is_empty());
     }
@@ -483,9 +541,29 @@ README.md           @readme # trailing comment
         let mut f = fake();
         f.environment = vec![Reviewer::User("dana".into()), Reviewer::Team("other".into(), "secret".into())];
         let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
-        let (asked, unmapped) = resolve(&route(), &[source], &f).unwrap();
+        let (asked, unmapped) = resolve(&route(), &[source], &[], &f).unwrap();
         assert_eq!(names(&asked), vec!["Dana"]);
         assert_eq!(unmapped, vec!["@other/secret (team members not readable)"]);
+    }
+
+    #[test]
+    fn a_named_person_is_enough_when_github_maps_nobody() {
+        let mut f = fake();
+        f.environment = vec![Reviewer::User("pat".into())];
+        let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
+        let named = vec![Asked { id: "U0KIM00001".into(), name: "Kim".into() }];
+        let (asked, unmapped) = resolve(&route(), &[source], &named, &f).unwrap();
+        assert_eq!(names(&asked), vec!["Kim"]);
+        assert_eq!(unmapped, vec!["pat"]);
+    }
+
+    #[test]
+    fn only_a_team_github_hides_is_unreadable() {
+        let mut f = fake();
+        f.environment = vec![Reviewer::Team("owner".into(), "broken".into())];
+        let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
+        let err = resolve(&route(), &[source], &[], &f).unwrap_err();
+        assert!(err.contains("rate limit"), "an error other than not found is not taken for a hidden team: {err}");
     }
 
     #[test]
@@ -493,10 +571,10 @@ README.md           @readme # trailing comment
         let mut f = fake();
         f.environment = vec![Reviewer::User("pat".into())];
         let source = Source::Environment { owner: "owner".into(), repo: "app".into(), name: "production".into() };
-        let err = resolve(&route(), std::slice::from_ref(&source), &f).unwrap_err();
+        let err = resolve(&route(), std::slice::from_ref(&source), &[], &f).unwrap_err();
         assert!(err.contains("pat") && err.contains("github: <login>"), "{err}");
         f.environment = vec![];
-        let err = resolve(&route(), &[source], &f).unwrap_err();
+        let err = resolve(&route(), &[source], &[], &f).unwrap_err();
         assert!(err.contains("names nobody"), "{err}");
     }
 }
