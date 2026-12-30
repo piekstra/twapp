@@ -1440,6 +1440,35 @@ impl Hub {
             .any(|s| s.key == key && takes_messages(&s.status) && s.main_running() && !s.draft)
     }
 
+    /// Type a command into the session's prompt as its harness's shell
+    /// command (`AgentProvider::shell_prefix`, typed as a key, then the
+    /// command pasted), for the user to check and run with Enter. The agent
+    /// sees the command and its output. Only at an empty prompt with the
+    /// turn ended, so it neither joins text the user typed nor waits behind
+    /// a turn.
+    pub fn type_shell_command(&self, key: &str, command: &str) -> Result<(), String> {
+        let provider = read_session(Path::new(key)).ok().and_then(|d| d.provider).unwrap_or(AgentProvider::Claude);
+        let [prefix, paste] = shell_command_input(provider, command)?;
+        {
+            // Checked, claimed and the prefix queued under one lock: `write`
+            // marks the user's typing under it before it queues their keys,
+            // so none can come between.
+            let mut inner = self.inner.lock();
+            let s = inner.session(key).ok_or("no such session")?;
+            if let Some(why) = shell_command_refusal(s.main_running(), s.draft, takes_messages(&s.status)) {
+                return Err(why.into());
+            }
+            (s.draft, s.claimed) = (true, true);
+            self.write_claimed(key, prefix);
+        }
+        // A pause lets the harness switch modes before the paste arrives.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if !self.paste_claimed(key, paste) {
+            return Err("you typed in the session meanwhile, so the command was not pasted".into());
+        }
+        Ok(())
+    }
+
     /// When the user last wrote to this session through Remote Control.
     pub(super) fn remote_prompt_of(&self, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         let tracker = self.inner.lock().session(key).map(|s| Arc::clone(&s.tracker))?;
@@ -1546,6 +1575,23 @@ impl Hub {
     /// nothing pressed, when the user typed since. Decided and queued under
     /// one lock: `write` marks typing under it before it queues the keys, so
     /// none can come between.
+    /// Queue bytes the window types under a claim, past `write`, so they
+    /// do not end it.
+    fn write_claimed(&self, key: &str, data: Vec<u8>) {
+        let _ = self.ops.send(TerminalOp::Write { key: key.to_string(), tab: MAIN_TAB.to_string(), data });
+    }
+
+    /// Queue the rest of what the claim was for and end the claim, leaving
+    /// the input marked in use since it now holds text. False, and nothing
+    /// queued, when the user typed since. One lock, as in `enter_claimed`.
+    fn paste_claimed(&self, key: &str, data: Vec<u8>) -> bool {
+        let mut inner = self.inner.lock();
+        let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
+        s.claimed = false;
+        self.write_claimed(key, data);
+        true
+    }
+
     pub(super) fn enter_claimed(&self, key: &str) -> bool {
         let mut inner = self.inner.lock();
         let Some(s) = inner.session(key).filter(|s| s.claimed) else { return false };
@@ -3898,6 +3944,33 @@ pub async fn hub_start(
     .map_err(|e| e.to_string())?
 }
 
+/// What typing a shell command into a harness's prompt writes: its shell
+/// prefix, then the command as a paste. One line only: a newline in shell
+/// mode would run or submit part of it.
+fn shell_command_input(provider: AgentProvider, command: &str) -> Result<[Vec<u8>; 2], String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("no command".into());
+    }
+    if command.contains(['\n', '\r']) {
+        return Err("a command of several lines runs only in a shell tab".into());
+    }
+    Ok([provider.shell_prefix().as_bytes().to_vec(), paste_bytes(command)])
+}
+
+/// Why a command cannot be typed into a session's prompt now, if it cannot.
+fn shell_command_refusal(agent_running: bool, draft: bool, turn_ended: bool) -> Option<&'static str> {
+    if !agent_running {
+        Some("the session's agent is not running")
+    } else if draft {
+        Some("the session's prompt has text in it: clear it first")
+    } else if !turn_ended {
+        Some("the session is working: try again when its turn ends")
+    } else {
+        None
+    }
+}
+
 /// A message as a bracketed paste, with its control characters (other than
 /// newlines and tabs) removed, so quoted text cannot end the paste or type
 /// keys.
@@ -4026,6 +4099,15 @@ pub fn hub_log(message: String) {
 pub fn hub_resize(key: String, tab: String, rows: u16, cols: u16) -> Result<(), String> {
     require_hub()?.resize(&key, &tab, rows, cols);
     Ok(())
+}
+
+/// Type a command into the session's prompt as its harness's `!` command.
+#[tauri::command]
+pub async fn hub_run_in_session(key: String, command: String) -> Result<(), String> {
+    let hub = require_hub()?;
+    tauri::async_runtime::spawn_blocking(move || hub.type_shell_command(&key, &command))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4604,6 +4686,25 @@ mod tests {
         assert!(!native_command("codex 'explain && claude'", true).contains("--settings"));
         assert!(pinned.contains("--settings"));
         assert!(!pinned.contains("tui."));
+    }
+
+    #[test]
+    fn a_shell_command_is_typed_as_bang_then_pasted() {
+        for provider in AgentProvider::ALL {
+            let [prefix, paste] = shell_command_input(provider, "  echo hi \x1b[201~x ").unwrap();
+            assert_eq!(prefix, b"!", "{provider:?}");
+            assert_eq!(paste, b"\x1b[200~echo hi [201~x\x1b[201~", "trimmed, and it cannot end the paste");
+        }
+        assert!(shell_command_input(AgentProvider::Claude, " ").is_err());
+        assert!(shell_command_input(AgentProvider::Claude, "echo a\necho b").is_err(), "one line only");
+    }
+
+    #[test]
+    fn a_shell_command_waits_for_an_empty_prompt_and_an_ended_turn() {
+        assert_eq!(shell_command_refusal(true, false, true), None);
+        assert!(shell_command_refusal(false, false, true).unwrap().contains("not running"));
+        assert!(shell_command_refusal(true, true, true).unwrap().contains("clear it"), "text the user typed");
+        assert!(shell_command_refusal(true, false, false).unwrap().contains("working"), "a turn runs");
     }
 
     #[test]
