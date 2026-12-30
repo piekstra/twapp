@@ -470,8 +470,8 @@ export default function SessionPanel({
       {session.stale_context && !laterContext.has(session.key) && (
         <div className="panel-notice">
           <span className="panel-notice-text">
-            This agent started before the latest twapp instructions, so its decisions and follow-ups may not show
-            here. Restart resumes the conversation with them.
+            This agent started without twapp's instructions, so its decisions and follow-ups may not show here.
+            Restart resumes the conversation with them.
           </span>
           <button className="button small" onClick={onRestart}>
             Restart

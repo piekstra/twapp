@@ -328,6 +328,12 @@ fn name_suggestion(name: &str, summary: Option<&Summary>, dismissed: &[String]) 
 /// Told to every harness twapp starts, so the agent knows its session is
 /// one of the user's twapp sessions and where the conventions are. No double
 /// quotes or backslashes, since Codex reads it inside a TOML string.
+/// How every version of `SESSION_CONTEXT` opens: an agent whose command line
+/// lacks it was started without twapp's instructions. One started with an
+/// older version hears what changed from `instructions.rs`, so a wording
+/// change asks for no restart.
+const CONTEXT_OPENING: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user.";
+
 pub const SESSION_CONTEXT: &str = "This session runs in twapp, the window that hosts every coding-agent session of this user. \
 When the work waits on someone outside the session (a support case, a ticket, an email, a review, a reply to a chat message), record \
 it with twapp blocker; when it needs the user to decide something or do something only they can, record it with \
@@ -2886,7 +2892,7 @@ impl Hub {
             let context_check = match (harness, w.context_check) {
                 (Some(pid), Some((checked, _))) if pid == checked => w.context_check,
                 (Some(pid), _) => crate::status::proctree::args(pid)
-                    .map(|args| (pid, !args.contains(SESSION_CONTEXT)))
+                    .map(|args| (pid, !args.contains(CONTEXT_OPENING)))
                     .or(w.context_check),
                 (None, _) => w.context_check,
             };
@@ -4724,6 +4730,7 @@ mod tests {
         );
         assert!(!native_command("codex resume t1", true).contains("--settings"));
         assert!(!SESSION_CONTEXT.contains('"') && !SESSION_CONTEXT.contains('\\'));
+        assert!(SESSION_CONTEXT.starts_with(CONTEXT_OPENING), "an agent started with the current context counts as having twapp's instructions");
     }
 
     #[test]
