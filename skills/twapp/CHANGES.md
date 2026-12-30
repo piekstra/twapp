@@ -1,4 +1,4 @@
-<!-- instructions: 71518b8ffeea -->
+<!-- instructions: 7c2af040b625 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
@@ -7,6 +7,9 @@ Add an entry, one line under a dated heading, for every change an agent should a
 
 ## 2026-12-30: follow-up sizes
 - Give every follow-up a size when you record it, `twapp followup add ... --size quick|regular|effort`, and start one with `twapp work --followup <id>`, which starts it as its size says and marks it done; read Follow-up in the twapp skill again.
+
+## 2026-12-30: decisions are cards of their own
+- Only an approval request asked within an hour of your previous approval card's answer goes into that card's thread; every decision is now posted as its own card in the channel.
 
 ## 2026-12-30: options that ask for words
 - A decision option ending in "(say what)", "(say how)", "(explain)", "(describe ...)", "(tell me ...)", "(say which)", "(say why)", "(say more)" or "(specify ...)", or "Other" or "Something else", waits after its button is pressed, and its answer arrives as "<option>: <the user's words>" (or the option alone after 10 minutes). Word an option that needs the user's words that way. A message the user writes in the decisions channel outside every thread can also answer your open decision, as free text, or reach you as a later reply on one answered within the hour.
