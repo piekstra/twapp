@@ -537,7 +537,8 @@ agents when to use each. A follow-up's title is refused past
 `FOLLOWUP_TITLE_CHARS` (the session-name limit), since it names the session
 started for it; the detail goes in `--context`.
 
-`--attach <file>` (decisions and actions, repeatable) records files the user
+`--attach <file>` (decisions and actions, and `approval run`, repeatable;
+an approval's are staged under the id `add_approval` gives it) records files the user
 needs to see: `attachment_paths` resolves each from the current directory and
 refuses a missing path, a directory, more than `ATTACH_MOST` (10) files, one
 past `ATTACH_BYTES` (20 MB), and anything that is not a picture or a video.
@@ -841,9 +842,19 @@ in `config.yaml` sets at least one route.
   - a header with the title;
   - a context line with the kind, the session, its effort and when it was
     raised, as Slack's date token, shown in the reader's time zone;
-  - the context, cut at 2000 characters;
+  - the context, cut at 2000 characters, with each `http(s)` address in it
+    a link labeled by what it points at (`links.rs`: `owner/repo#12` for a
+    pull request, `owner/repo 1.0…1.2` for a comparison, `KEY-1 (site)` for
+    Jira, `project!12 (host)` for GitLab, else the whole host and the path
+    cut). A label never hides where the link goes: only `github.com` drops
+    out, and an address with a user name before its host or a path segment
+    a browser would resolve (`..`, `%2e`) is not given a short label. The
+    rest stays escaped, so only an address twapp found becomes a link;
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
+  - the After and Ref notes, linked the same way, and a line linking the
+    addresses in the title and the command, which Slack shows as plain text
+    (at most eight, each once);
   - the item's pictures (PNG, JPEG, GIF) as image blocks, each titled with
     its file's name (`pictures`); a GIF animates in place;
   - its other files by where they stand (`files_line`): in the thread, being
@@ -854,7 +865,8 @@ in `config.yaml` sets at least one route.
 
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
-  (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
+  (`&`, `<`, `>`), so it cannot mention anyone or form a link of its own
+  (only an address `links.rs` found becomes one, with twapp's label), and every
   field is cut to Block Kit's limits after escaping, never inside an escape;
   an option's room leaves out its number, its answer mark and the "and N
   more" after the thirtieth. `Card::over_limits` checks the assembled card

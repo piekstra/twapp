@@ -113,6 +113,35 @@ fn from(session: &str) -> Origin<'_> {
 }
 
 #[test]
+fn a_card_links_the_addresses_it_carries() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.title = "Deploy api 10.1.869 (https://github.com/acme/ingester/pull/967)".into();
+    ask.context = Some("Diff: https://github.com/acme/api/compare/10.1.860...10.1.869.".into());
+    ask.command = Some("mdep release api --evidence https://github.com/acme/ingester/pull/967 --ticket https://acme.atlassian.net/browse/WEB-9441".into());
+    ask.reference = Some("https://github.com/acme/api/pull/12".into());
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains("Diff: <https://github.com/acme/api/compare/10.1.860...10.1.869|acme/api 10.1.860…10.1.869>."), "{}", text);
+    assert!(text.contains("*Ref*\n<https://github.com/acme/api/pull/12|acme/api#12>"), "{}", text);
+    assert!(
+        text.contains(":link: <https://github.com/acme/ingester/pull/967|acme/ingester#967>  ·  <https://acme.atlassian.net/browse/WEB-9441|WEB-9441 (acme)>\n"),
+        "the title's and the command's, each once: {}",
+        text
+    );
+    assert_eq!(text.matches("ingester/pull/967|").count(), 1);
+}
+
+#[test]
+fn an_address_the_context_cut_off_is_still_linked_under_the_item() {
+    let mut ask = decision(&[]);
+    ask.kind = AskKind::Approval;
+    ask.command = Some("deploy --evidence https://github.com/acme/api/pull/7".into());
+    ask.context = Some(format!("{} https://github.com/acme/api/pull/7", "word ".repeat(500)));
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|acme/api#7>"), "{}", text);
+}
+
+#[test]
 fn a_card_names_the_session_and_cannot_mention_anyone_else() {
     let mut ask = decision(&["Small", "<!channel> Large"]);
     ask.context = Some("Fonts & sizes".into());
@@ -1765,7 +1794,7 @@ fn slck_round_trip() {
 impl World {
     /// An approval request held by this process.
     fn approval(&self, command: &str) -> Ask {
-        asks::add_approval(Path::new(&self.session), |id| Ask {
+        asks::add_approval(Path::new(&self.session), |id| Ok(Ask {
             id,
             kind: AskKind::Approval,
             title: "Push the tag".into(),
@@ -1776,7 +1805,7 @@ impl World {
             created_at: chrono::Utc::now().to_rfc3339(),
             expires_at: Some((chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()),
             ..decision(&[])
-        })
+        }))
         .unwrap()
     }
     fn change(&self, id: &str, change: impl FnOnce(&mut Ask)) {

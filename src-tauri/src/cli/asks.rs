@@ -348,11 +348,11 @@ pub fn save(dir: &Path, asks: &[Ask]) -> Result<(), String> {
 
 /// Add an approval request, made by `of` with the id it gets. Unlike the
 /// other kinds, one with the same title is another request.
-pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Ask) -> Result<Ask, String> {
+pub(super) fn add_approval(dir: &Path, of: impl FnOnce(String) -> Result<Ask, String>) -> Result<Ask, String> {
     with_lock(|| {
         let mut asks = load_for_update(dir)?;
         close_stale(&mut asks);
-        let ask = of(uuid::Uuid::new_v4().to_string());
+        let ask = of(uuid::Uuid::new_v4().to_string())?;
         asks.push(ask.clone());
         save(dir, &asks)?;
         Ok(ask)
