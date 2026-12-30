@@ -3784,21 +3784,21 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
     }
     let send = send && hub.is_hosted_running(&key);
     if send && ask.waited_on() {
-        // The agent's `twapp ... wait` reads the file every two seconds and
-        // gives it the answer, so pasting it too would leave a second copy
-        // at the prompt. It is pasted only if that wait ends without taking
-        // it, or does not take it within ANSWER_WAIT_FIRST.
+        // The agent's `twapp ... wait` gives it the answer, so pasting it too
+        // would leave a second copy at the prompt. It is pasted only once the
+        // answer is no longer left to the wait (`Ask::left_to_wait`) and the
+        // wait has not taken it. A window that quits meanwhile pastes nothing;
+        // the wait still gives it unless it ends first.
         let (dir, id) = (key.clone(), ask.id.clone());
         std::thread::spawn(move || {
             let pasted = paste_unless_taken(
                 || crate::cli::asks::load(Path::new(&dir)).into_iter().find(|a| a.id == id),
                 || {
                     if let Some(hub) = self::hub().filter(|h| h.is_hosted_running(&dir)) {
-                        hub.write(&dir, MAIN_TAB, format!("\x1b[200~{}\x1b[201~", text).into_bytes());
+                        hub.write(&dir, MAIN_TAB, paste_bytes(&text));
                     }
                 },
                 std::time::Duration::from_secs(1),
-                ANSWER_WAIT_FIRST,
             );
             if pasted {
                 log::info!("{}: the session's wait did not take the answer to {}; pasted it", dir, id);
@@ -3808,34 +3808,23 @@ pub fn hub_ask_close(key: String, id: String, outcome: String, answer: Option<St
         return Ok(false);
     }
     if send {
-        let paste = format!("\x1b[200~{}\x1b[201~", text);
-        hub.write(&key, MAIN_TAB, paste.into_bytes());
+        hub.write(&key, MAIN_TAB, paste_bytes(&text));
     }
     hub.emit_changed();
     Ok(send)
 }
 
-/// How long a running wait gets to take an answer given in the window
-/// before the window pastes it; the Slack engine's `WAIT_FIRST` likewise.
-const ANSWER_WAIT_FIRST: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Check the item every `every` until a wait took it (`delivered_at`), it
-/// was removed, or the wait ended or `limit` passed without taking it, in
+/// Check the item every `every` until a wait took it (`delivered_at`) or it
+/// was removed, or it is no longer left to the wait (`Ask::left_to_wait`), in
 /// which case `paste` runs. Returns whether it pasted.
-fn paste_unless_taken(
-    load: impl Fn() -> Option<crate::cli::asks::Ask>,
-    paste: impl FnOnce(),
-    every: std::time::Duration,
-    limit: std::time::Duration,
-) -> bool {
-    let started = std::time::Instant::now();
+fn paste_unless_taken(load: impl Fn() -> Option<crate::cli::asks::Ask>, paste: impl FnOnce(), every: std::time::Duration) -> bool {
     loop {
         std::thread::sleep(every);
         let Some(ask) = load() else { return false };
         if ask.delivered_at.is_some() {
             return false;
         }
-        if !ask.waited_on() || started.elapsed() >= limit {
+        if !ask.left_to_wait(chrono::Utc::now()) {
             paste();
             return true;
         }
@@ -4390,9 +4379,10 @@ pub async fn hub_triage() -> Result<crate::summary::Triage, String> {
 #[cfg(test)]
 mod tests {
 
-    fn answered(waiter: Option<u32>, delivered: bool) -> crate::cli::asks::Ask {
+    fn answered(waiter: Option<u32>, delivered: bool, closed_ago: i64) -> crate::cli::asks::Ask {
+        let closed = (chrono::Utc::now() - chrono::TimeDelta::seconds(closed_ago)).to_rfc3339();
         serde_json::from_value(serde_json::json!({
-            "id": "a", "kind": "decision", "title": "t", "status": "done", "created_at": "",
+            "id": "a", "kind": "decision", "title": "t", "status": "done", "created_at": "", "closed_at": closed,
             "waiter": waiter, "delivered_at": if delivered { Some("2030-01-01T00:00:00Z") } else { None },
         }))
         .unwrap()
@@ -4407,20 +4397,20 @@ mod tests {
         let mut pasted = false;
         let load = || {
             reads.set(reads.get() + 1);
-            Some(answered(Some(me), reads.get() > 2))
+            Some(answered(Some(me), reads.get() > 2, 0))
         };
-        assert!(!super::paste_unless_taken(load, || pasted = true, tick, std::time::Duration::from_secs(5)));
+        assert!(!super::paste_unless_taken(load, || pasted = true, tick));
         assert!(!pasted);
         // The wait ends without taking it: pasted.
         let mut pasted = false;
-        assert!(super::paste_unless_taken(|| Some(answered(None, false)), || pasted = true, tick, std::time::Duration::from_secs(5)));
+        assert!(super::paste_unless_taken(|| Some(answered(None, false, 0)), || pasted = true, tick));
         assert!(pasted);
-        // The wait runs but never takes it: pasted once the limit passes.
+        // The wait runs but has not taken it within WAIT_FIRST of the answer: pasted.
         let mut pasted = false;
-        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false)), || pasted = true, tick, std::time::Duration::from_millis(20)));
+        assert!(super::paste_unless_taken(|| Some(answered(Some(me), false, 11)), || pasted = true, tick));
         assert!(pasted);
         // Removed meanwhile: nothing to paste.
-        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick, std::time::Duration::from_secs(5)));
+        assert!(!super::paste_unless_taken(|| None, || panic!("pasted a removed item"), tick));
     }
 
     #[test]

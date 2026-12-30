@@ -735,11 +735,6 @@ pub fn permalinks(session: &str) -> HashMap<String, String> {
 
 /// How long an answer is left to a session's running `wait` before the
 /// window sends it anyway.
-const WAIT_FIRST: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
-
-fn waited_out(ask: &Ask, now: chrono::DateTime<chrono::Utc>) -> bool {
-    ask.closed_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= WAIT_FIRST)
-}
 
 /// A file as uploaded: its path, size and modification time, or None when
 /// it cannot be read.
@@ -2794,10 +2789,10 @@ impl<S: Slack> Engine<S> {
                     // Tried again on the next pass.
                     Err(e) => log_line(&self.state_path, &format!("{} {} in {}: {}", post.kind.noun(), post.ask, post.session, e)),
                 }
-            } else if answer && current.as_ref().is_some_and(|a| a.waited_on() && !waited_out(a, now)) {
+            } else if answer && current.as_ref().is_some_and(|a| a.left_to_wait(now)) {
                 // A running wait reads the file every two seconds: it gets
                 // the first chance, so the session is not told twice. Past
-                // `WAIT_FIRST`, or once the wait has ended, the window sends
+                // `asks::WAIT_FIRST`, or once the wait has ended, the window sends
                 // it: told twice rather than not at all.
             } else if host.waits_for_input(&post.session) {
                 // Taken off the list first: an answer is better sent once
@@ -2807,7 +2802,7 @@ impl<S: Slack> Engine<S> {
                 // take a turn for each.
                 let before = state.posts.clone();
                 let current = asks::load(dir);
-                let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || (a.waited_on() && !waited_out(a, now))));
+                let taken = |p: &Post| current.iter().any(|a| a.id == p.ask && (a.delivered_at.is_some() || a.left_to_wait(now)));
                 let mut messages = Vec::new();
                 let mut replies = false;
                 for p in state.posts.iter_mut().filter(|p| p.session == post.session) {
