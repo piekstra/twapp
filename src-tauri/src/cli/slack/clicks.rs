@@ -100,7 +100,8 @@ impl<S: Slack> Clicks<S> {
         Self { route, slack, state_path, shared, handled: Mutex::default(), due: Mutex::default(), held: Mutex::default() }
     }
 
-    /// Record the owner's clicks on open cards. Returns whether any was. A
+    /// Record the clicks of the owner, or of a teammate a decision asks, on
+    /// open cards. Returns whether any was. A
     /// click that answers nothing is the engine's to log, and one that could
     /// not be recorded is tried again here and by the engine, which keeps the
     /// error.
@@ -114,7 +115,7 @@ impl<S: Slack> Clicks<S> {
         clicks.sort_by_key(|c| ts_key(&c.at));
         let mut recorded = false;
         for click in clicks {
-            let Some(post) = open.get(click.message.as_str()).filter(|p| p.channel == click.channel && p.owner == click.user) else { continue };
+            let Some(post) = open.get(click.message.as_str()).filter(|p| p.channel == click.channel && p.may_answer(&click.user)) else { continue };
             let key = (click.message.clone(), click.at.clone());
             if post.clicks_seen.as_deref().is_some_and(|seen| !newer(&click.at, seen)) || self.handled.lock().contains(&key) {
                 continue;
@@ -125,7 +126,7 @@ impl<S: Slack> Clicks<S> {
             let answer = asks.iter().find(|a| a.id == post.ask && a.is_open()).and_then(|ask| Some((ask, clicked(ask, &click.action, &click.value)?)));
             if let Some((ask, answer)) = answer {
                 let status = if denies(&click.action) { AskStatus::Dropped } else { AskStatus::Done };
-                if close_from_slack(dir, ask, status, &answer, &post.owner, link).is_err() {
+                if close_from_slack(dir, ask, status, &answer, &click.user, link).is_err() {
                     continue;
                 }
                 log_line(&self.state_path, &format!("recorded {} {} in {} from {}", ask.kind.noun(), ask.id, post.session, link));

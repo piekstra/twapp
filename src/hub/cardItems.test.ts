@@ -98,3 +98,14 @@ it("keeps what was put off, and starts afresh from anything unreadable", () => {
     expect(loadAside()).toEqual(new Set());
   }
 });
+
+it("leaves a decision asked of a teammate out of the card", () => {
+  const asked = ask("teammate", "decision", 5, { asked: [{ id: "U0DANA0001", name: "Dana" }] });
+  expect(ids([session("a", [asked, ask("mine", "decision", 1)])])).toEqual(["a:mine"]);
+});
+
+it("says a decision asked of a teammate is in Slack, not also there", () => {
+  const asked = ask("teammate", "decision", 5, { asked: [{ id: "U0DANA0001", name: "Dana" }] });
+  const route = { route: "team", label: "Team #decisions", state: "ok", error: null, posted: { teammate: "https://example.slack.com/p1" } };
+  expect(askWhere(asked, route as never)).toEqual({ text: "In Slack: Team #decisions", link: "https://example.slack.com/p1" });
+});

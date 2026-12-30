@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isImageFile } from "../utils/file";
 import CopyButton from "./CopyButton";
 import Linkify, { ExternalLink, FeedLink } from "./Linkify";
-import { RUN_IN_SHELL_EVENT, askWhere, hubApi, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
+import { RUN_IN_SHELL_EVENT, askWhere, askedNames, hubApi, isAskedOfTeammate, sinceLabel, type Ask, type AskKind, type SessionView } from "./api";
 import type { FeedWait } from "./feedWaits";
 import { readImageFile } from "./pictures";
 
@@ -14,12 +14,19 @@ interface Item {
   session: SessionView;
 }
 
-const GROUPS: { kind: AskKind; label: string; hint: string }[] = [
-  { kind: "decision", label: "Decisions", hint: "The session's work waits on your answer" },
-  { kind: "approval", label: "Approvals", hint: "Commands the session runs once you approve them" },
-  { kind: "action", label: "Actions", hint: "Things only you can do" },
-  { kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
+type GroupKey = AskKind | "asked";
+
+const GROUPS: { key: GroupKey; kind: AskKind; label: string; hint: string }[] = [
+  { key: "decision", kind: "decision", label: "Decisions", hint: "The session's work waits on your answer" },
+  { key: "approval", kind: "approval", label: "Approvals", hint: "Commands the session runs once you approve them" },
+  { key: "action", kind: "action", label: "Actions", hint: "Things only you can do" },
+  { key: "followup", kind: "followup", label: "Follow-ups", hint: "Work noticed outside the session's scope" },
+  { key: "asked", kind: "decision", label: "Waiting on teammates", hint: "Decisions a session asked a teammate in Slack. Their answer goes to the session; you can still answer or drop one here" },
 ];
+
+function inGroup(ask: Ask, key: GroupKey): boolean {
+  return key === "asked" ? isAskedOfTeammate(ask) : ask.kind === key && !isAskedOfTeammate(ask);
+}
 
 /** What one item of each kind is called. */
 export const KIND_NAMES: Record<AskKind, string> = { decision: "Decision", approval: "Approval", action: "Action", followup: "Follow-up" };
@@ -139,7 +146,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
     });
   const link = ask.reference && /^https?:\/\//.test(ask.reference) ? ask.reference : null;
   return (
-    <div className={`ask-row ask-${ask.kind}`}>
+    <div className={`ask-row ask-${isAskedOfTeammate(ask) ? "asked" : ask.kind}`}>
       <div className="ask-top">
         <span className="ask-title"><Linkify text={ask.title} /></span>
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
@@ -251,6 +258,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
         )}
         {ask.kind !== "approval" && <button className="button ghost small" disabled={busy} onClick={() => close("dropped", null, false)} title="No longer needed">Drop</button>}
       </div>
+      {isAskedOfTeammate(ask) && <div className="ask-note">Asked of {askedNames(ask)} in Slack; waiting on their answer. You can still answer or drop it.</div>}
       {ask.kind === "decision" && !running && <div className="ask-note">The session is not running; the answer is recorded for its agent to read.</div>}
       {where && (
         <div className="ask-note">
@@ -295,7 +303,7 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
   /** Kinds whose group starts folded. */
   folded?: AskKind[];
 }) {
-  const [open, setOpen] = useState<Partial<Record<AskKind, boolean>>>({});
+  const [open, setOpen] = useState<Partial<Record<GroupKey, boolean>>>({});
   return (
     <div className="ask-list">
       {waits.length > 0 && (
@@ -309,12 +317,12 @@ export default function AskList({ items, waits = [], now, showSession, onSelect,
         </div>
       )}
       {GROUPS.map((g) => {
-        const rows = items.filter((i) => i.ask.kind === g.kind).sort((a, b) => a.ask.created_at.localeCompare(b.ask.created_at));
+        const rows = items.filter((i) => inGroup(i.ask, g.key)).sort((a, b) => a.ask.created_at.localeCompare(b.ask.created_at));
         if (rows.length === 0) return null;
-        const isOpen = open[g.kind] ?? !folded.includes(g.kind);
+        const isOpen = open[g.key] ?? !folded.includes(g.kind);
         return (
-          <div key={g.kind} className="ask-group">
-            <button className="ask-group-head" title={g.hint} aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [g.kind]: !isOpen }))}>
+          <div key={g.key} className="ask-group">
+            <button className="ask-group-head" title={g.hint} aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [g.key]: !isOpen }))}>
               <svg className={`section-chevron${isOpen ? " open" : ""}`} width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 2l3 3-3 3" /></svg>
               {g.label}<span className="count">{rows.length}</span>
             </button>

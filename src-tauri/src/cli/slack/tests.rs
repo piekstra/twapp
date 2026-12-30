@@ -33,6 +33,7 @@ fn decision(options: &[&str]) -> Ask {
         result: None,
         later_replies: Vec::new(),
         stands_at: None,
+        asked: Vec::new(),
     }
 }
 
@@ -691,6 +692,7 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         repos: vec![],
         directories: vec![],
         names: vec![],
+        people: vec![],
     }
 }
 
@@ -1524,6 +1526,7 @@ fn a_reply_link_is_made_from_its_threads() {
             whole: None,
             late: Vec::new(),
             gone: false,
+        asked: Vec::new(),
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -1738,6 +1741,7 @@ fn slck_round_trip() {
         result: None,
         later_replies: Vec::new(),
         stands_at: None,
+        asked: Vec::new(),
     };
     let from = Origin { session: "twapp check", effort: Some("Slack cards") };
     let owner = std::env::var("TWAPP_SLACK_OWNER").unwrap_or_else(|_| "U0OWNER001".into());
@@ -2317,7 +2321,7 @@ fn a_reply_after_a_button_answer_reaches_the_session_as_a_note() {
     );
     assert_eq!(told(&slack), vec!["Picked up this reply for clock work. The decision stays as answered."]);
     let after = world.ask(&ask.id);
-    assert_eq!(after.later_replies, vec![LaterReply { ts: "1790000120.000001".into(), text: "yes, once A & B are in".into(), link: link_of("1790000120.000001") }]);
+    assert_eq!(after.later_replies, vec![LaterReply { ts: "1790000120.000001".into(), text: "yes, once A & B are in".into(), link: link_of("1790000120.000001"), user: None }]);
     assert_eq!(Ask { later_replies: Vec::new(), ..after }, before, "the item stays as answered");
     assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
 
@@ -2485,7 +2489,7 @@ fn every_line_twapp_writes_about_later_replies_is_known_as_its_own() {
     let world = World::new();
     let slack = FakeSlack::default();
     let (_, _, post) = world.answered_by_button(&slack);
-    let late = |text: &str| Late { reply: LaterReply { ts: "1.1".into(), text: text.into(), link: String::new() }, kept: false, told: false, told_kept: false, sent: false };
+    let late = |text: &str| Late { reply: LaterReply { ts: "1.1".into(), text: text.into(), link: String::new(), user: None }, kept: false, told: false, told_kept: false, sent: false };
     let (words, file) = (late("words"), late(""));
     for replies in [vec![&words], vec![&file], vec![&words, &file]] {
         for kind in [AskKind::Decision, AskKind::Approval] {
@@ -2730,4 +2734,133 @@ fn an_ask_held_for_over_a_week_is_still_posted_when_the_user_leaves() {
     *world.host.signals.borrow_mut() = Signals { locked: true, ..at_the_mac(3) };
     engine.tick(&world.host, later);
     assert_eq!(world.state().posts.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), vec![ask.id]);
+}
+
+// --- Decisions asked of a teammate ---------------------------------------------
+
+const DANA: &str = "U0DANA0001";
+
+impl World {
+    /// A decision asked of Dana, as `twapp decision add --ask Dana` records it.
+    fn add_asked(&self, title: &str, options: &[&str]) -> Ask {
+        let fields = asks::Fields {
+            options: options.iter().map(|o| o.to_string()).collect(),
+            asked: vec![asks::Asked { id: DANA.into(), name: "Dana".into() }],
+            ..Default::default()
+        };
+        asks::add(Path::new(&self.session), AskKind::Decision, title, fields).unwrap().0
+    }
+}
+
+#[test]
+fn an_asked_decision_posts_at_once_and_mentions_the_people_asked() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![away_route()], &slack, world.dir.join("state/state.json"));
+    engine.tick(&world.host, earlier());
+    *world.host.signals.borrow_mut() = at_the_mac(3);
+    let mine = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    let asked = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(posts(&slack), 1, "the user's own decision waits for them to leave; the teammate's does not");
+    assert_eq!(world.host.shown.borrow()[&world.session].held, vec![mine.id]);
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.ask.as_str(), post.asked.clone()), (asked.id.as_str(), vec![DANA.to_string()]));
+    let card = slack.cards.borrow()[&post.ts].clone();
+    let text = shown(&card);
+    assert!(text.ends_with(&format!("<@{}> you are asked this. Reply in this thread to answer, with a number to pick that option; your reply answers it, for this question only.", DANA)), "{}", text);
+    assert!(!text.contains(OWNER) && !card.text.contains(OWNER), "the owner is not mentioned: {}", card.text);
+    assert!(card.text.contains(&format!("<@{}>", DANA)));
+
+    // With buttons, the click is theirs too.
+    let mut ask = world.ask(&asked.id);
+    ask.asked = vec![asks::Asked { id: DANA.into(), name: "Dana".into() }, asks::Asked { id: "U0SAM00001".into(), name: "Sam".into() }];
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.ends_with("<@U0DANA0001> <@U0SAM00001> you are asked this. Pick an option, or reply in this thread (a number picks that option); your click or reply answers it, for this question only."), "{}", text);
+}
+
+#[test]
+fn an_asked_persons_reply_answers_and_reaches_the_session_as_theirs() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let ts = world.state().posts[0].ts.clone();
+    *slack.replies.borrow_mut() = vec![said("1790000100.000001", "U0OTHER001", "1"), said("1790000200.000001", DANA, "2")];
+    world.host.waits.set(true);
+    world.read_all(&mut engine);
+    engine.tick(&world.host, chrono::Utc::now());
+
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("Revert"), "the person asked answers; anyone else is passed over");
+    let link = "https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001";
+    assert_eq!(answered.source, Some(format!("slack:{} {}", DANA, link)));
+    assert!(slack.text(&ts).contains(&format!("Answered by <@{}> in Slack", DANA)), "{}", slack.text(&ts));
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "Decision on: Keep your hand edit?\nDana's answer (Slack user {}), whom you asked: Revert\n\nThis answers only this question, from Dana. It is not the user's answer, and not their go-ahead for anything else. (From slack:{} {}; recorded with `twapp decision`.)",
+            DANA, DANA, link
+        )]
+    );
+    assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
+}
+
+#[test]
+fn an_asked_persons_click_answers_and_the_owner_can_still_answer() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let first = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    let second = world.add_asked("Ship with your flag on?", &["Yes", "No"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let posts = world.state().posts;
+    *slack.clicks.borrow_mut() = Some(vec![
+        world.press(&posts[0], "1790000100.000001", "U0OTHER001", "twapp_pick_1", &option_key("Keep")),
+        world.press(&posts[0], "1790000200.000001", DANA, "twapp_pick_2", &option_key("Revert")),
+        world.press(&posts[1], "1790000300.000001", OWNER, "twapp_pick_1", &option_key("Yes")),
+    ]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let (first, second) = (world.ask(&first.id), world.ask(&second.id));
+    assert_eq!((first.answer.as_deref(), second.answer.as_deref()), (Some("Revert"), Some("Yes")));
+    assert!(first.source.as_deref().unwrap().starts_with(&format!("slack:{} ", DANA)));
+    assert!(second.source.as_deref().unwrap().starts_with(&format!("slack:{} ", OWNER)));
+    assert!(first.message().contains("Dana's answer"));
+    assert!(second.message().contains("\nMy answer: Yes\n"), "the owner's answer is the user's own: {}", second.message());
+    assert!(world.log().contains("ignored a click on twapp_pick_1 by U0OTHER001"), "{}", world.log());
+}
+
+#[test]
+fn a_later_reply_from_the_person_asked_reaches_the_session_as_their_note() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add_asked("Keep your hand edit?", &["Keep", "Revert"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    *slack.clicks.borrow_mut() = Some(vec![world.press(&post, "1790000100.000001", DANA, "twapp_pick_1", &option_key("Keep"))]);
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    world.host.sent.borrow_mut().clear();
+
+    *slack.replies.borrow_mut() = vec![said("1790000110.000001", "U0OTHER001", "revert it"), said("1790000120.000001", DANA, "keep it until Friday")];
+    world.read_all(&mut engine);
+    assert_eq!(
+        world.sent(),
+        vec![format!(
+            "A later reply in Slack on the decision: Keep your hand edit?\nRecorded answer: Keep\n\nReply from Dana (Slack user {}), whom you asked: keep it until Friday\n(From slack:{} {})\n\nThis is a note on that item, which stays as answered: nothing is reopened, changed or approved. A reply from someone you asked is theirs, not the user's, and covers only this question.",
+            DANA,
+            DANA,
+            link_of("1790000120.000001")
+        )]
+    );
+    let kept = world.ask(&ask.id).later_replies;
+    assert_eq!((kept.len(), kept[0].user.as_deref()), (1, Some(DANA)));
+    assert!(world.log().contains("ignored a reply from U0OTHER001 on decision"), "{}", world.log());
 }

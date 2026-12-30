@@ -139,6 +139,19 @@ pub struct Ask {
     /// When its session last said that it still stands (`keep`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands_at: Option<String>,
+    /// For a decision: the teammates it asks (`--ask`), from its route's
+    /// `people:`. Their reply or click in Slack answers it, as the owner's
+    /// does, and answers only this question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
+}
+
+/// A teammate a decision asks: their Slack user id, and the name the route
+/// lists them by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    pub id: String,
+    pub name: String,
 }
 
 /// A reply given in Slack after the item was answered.
@@ -148,6 +161,10 @@ pub struct LaterReply {
     /// Empty for a reply without text, such as a file.
     pub text: String,
     pub link: String,
+    /// Who wrote it, when it was not the route's owner: a teammate the
+    /// decision asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 impl Ask {
@@ -197,12 +214,34 @@ impl Ask {
             && self.answer.as_deref() == Some(HANDED_BACK)
     }
 
+    /// The teammate whose answer in Slack closed it, when that was one it
+    /// asked rather than the user.
+    pub fn answered_by(&self) -> Option<&Asked> {
+        if self.closed_by.as_deref() != Some("slack") {
+            return None;
+        }
+        let user = self.source.as_deref()?.strip_prefix("slack:")?.split(' ').next()?;
+        self.asked.iter().find(|a| a.id == user)
+    }
+
     /// The text sent to the session when the user answers or finishes it
     /// from the window, for the user to review and submit.
     pub fn message(&self) -> String {
         let from = self.source.as_deref().map(|s| format!("From {}; ", s)).unwrap_or_default();
         let note = self.answer.as_deref().map(|n| format!("\nNote: {}", n)).unwrap_or_default();
         match (self.kind, self.status) {
+            (AskKind::Decision, AskStatus::Done) if self.answered_by().is_some() => {
+                let by = self.answered_by().unwrap();
+                format!(
+                    "Decision on: {}\n{}'s answer (Slack user {}), whom you asked: {}\n\nThis answers only this question, from {}. It is not the user's answer, and not their go-ahead for anything else. ({}recorded with `twapp decision`.)",
+                    self.title,
+                    by.name,
+                    by.id,
+                    self.answer.as_deref().unwrap_or(""),
+                    by.name,
+                    from
+                )
+            }
             (AskKind::Decision, AskStatus::Dropped) => format!("Dropped the decision: {}{}", self.title, note),
             (AskKind::Action, AskStatus::Dropped) => format!("Dropped the action: {}{}", self.title, note),
             (AskKind::Decision, _) => format!(
@@ -423,6 +462,34 @@ pub struct Fields {
     pub attachments: Vec<String>,
     /// Remove the item's files.
     pub clear_attachments: bool,
+    /// For a decision: the teammates it asks, from `resolve_asked`. None
+    /// keep whom the item asked.
+    pub asked: Vec<Asked>,
+}
+
+/// The people `--ask` names, from the session's route's `people:`, by name or
+/// by the user id listed there; each once. Refused without a route, for
+/// anyone the route does not list, and for its owner, who answers every item
+/// already.
+pub fn resolve_asked(route: Option<&super::config::SlackRoute>, given: &[String]) -> Result<Vec<Asked>, String> {
+    let Some(route) = route else {
+        return Err("this session has no Slack route (`twapp slack route` says none), so no teammate can be asked; ask the user instead".into());
+    };
+    let mut asked: Vec<Asked> = Vec::new();
+    for name in given {
+        let Some(person) = route.person(name) else {
+            let known: Vec<&str> = route.people.iter().map(|p| p.name.as_str()).collect();
+            let listed = if known.is_empty() { "none listed".to_string() } else { known.join(", ") };
+            return Err(format!("{} is not one of route {}'s people ({}); only the user can add someone, under `people:` in slack_asks in config.yaml", name.trim(), route.name, listed));
+        };
+        if person.id == route.owner {
+            return Err(format!("{} is the route's owner, who answers every item already; leave out --ask", person.name));
+        }
+        if !asked.iter().any(|a| a.id == person.id) {
+            asked.push(Asked { id: person.id.clone(), name: person.name.clone() });
+        }
+    }
+    Ok(asked)
 }
 
 /// What a file is, from its first bytes: only pictures and videos can be
@@ -728,6 +795,9 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options;
             }
+            if !fields.asked.is_empty() {
+                existing.asked = fields.asked;
+            }
             if fields.clear_attachments {
                 stage(dir, &existing.id, &[])?;
                 existing.attachments = Vec::new();
@@ -781,6 +851,7 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                 result: None,
                 later_replies: Vec::new(),
                 stands_at: None,
+                asked: fields.asked,
             };
             asks.push(ask.clone());
             (ask, true)
@@ -939,6 +1010,12 @@ pub enum AskCommands {
         /// Remove the item's files (when adding it again)
         #[arg(long, conflicts_with = "attachments")]
         no_attach: bool,
+        /// Ask a teammate instead of the user (decisions; repeat for each):
+        /// a name, or user id, from the `people:` of the session's Slack
+        /// route. The decision is posted to the route at once, mentioning
+        /// them, and their reply or click answers it, for this question only.
+        #[arg(long = "ask", value_name = "PERSON")]
+        ask: Vec<String>,
         /// Print the id, then wait as `wait <id>` does (decisions and
         /// actions). Run it in the background: it exits with the answer or
         /// outcome once the user gives it, in the window or in Slack.
@@ -1051,8 +1128,15 @@ pub(super) fn print_ask(a: &Ask) {
     if let Some(result) = &a.result {
         println!("          result: {}", result);
     }
+    if !a.asked.is_empty() {
+        let who: Vec<String> = a.asked.iter().map(|p| format!("{} ({})", p.name, p.id)).collect();
+        println!("          asked: {}", who.join(", "));
+    }
     if let Some(source) = &a.source {
-        println!("          from: {}", source);
+        match a.answered_by() {
+            Some(by) => println!("          from: {} {}", by.name, source),
+            None => println!("          from: {}", source),
+        }
     }
     for reply in &a.later_replies {
         println!("          later reply: {} ({})", if reply.text.is_empty() { "(without text)" } else { &reply.text }, reply.link);
@@ -1061,7 +1145,10 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, wait: wait_after, timeout, dir } => {
+            if kind != AskKind::Decision && !ask_people.is_empty() {
+                return Err(format!("--ask is for decisions: only the user can do an {}, and only the user approves a command", if kind == AskKind::Action { "action" } else { "item like this" }));
+            }
             if kind != AskKind::Decision && !options.is_empty() {
                 return Err("--option is for decisions".into());
             }
@@ -1077,7 +1164,14 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             let timeout = timeout_of(timeout)?;
             let attachments = attachment_paths(&attachments, &std::env::current_dir().map_err(|e| e.to_string())?)?;
             let dir = resolve_dir(dir.as_deref());
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach })?;
+            let asked = if ask_people.is_empty() {
+                Vec::new()
+            } else {
+                let routes = super::config::get_slack_routes();
+                let effort = super::hosted_effort(&dir);
+                resolve_asked(super::slack::route_of_dir(&routes, &dir, effort.as_deref()).0.as_ref(), &ask_people)?
+            };
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1323,6 +1417,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn route_with_people() -> super::super::config::SlackRoute {
+        let yaml = "slack_asks:\n  routes:\n    - name: team\n      profile: p\n      channel: C1\n      owner: U0OWNER001\n      people:\n        Dana: U0DANA0001\n        Sam: U0SAM00001\n        Me: U0OWNER001\n";
+        super::super::config::parse_slack_routes(&serde_yaml::from_str(yaml).unwrap()).remove(0)
+    }
+
+    #[test]
+    fn ask_takes_people_from_the_sessions_route_only() {
+        let route = route_with_people();
+        let given = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_asked(Some(&route), &given(&["dana", "U0SAM00001", "Dana"])).unwrap(),
+            vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }, Asked { id: "U0SAM00001".into(), name: "Sam".into() }],
+            "by name or listed id, each once"
+        );
+        let err = resolve_asked(None, &given(&["Dana"])).unwrap_err();
+        assert!(err.contains("no Slack route"), "{}", err);
+        let err = resolve_asked(Some(&route), &given(&["Alex"])).unwrap_err();
+        assert!(err.contains("Alex is not one of route team's people (Dana, Sam, Me)"), "{}", err);
+        let err = resolve_asked(Some(&route), &given(&["U0OTHER001"])).unwrap_err();
+        assert!(err.contains("U0OTHER001 is not one of route team's people"), "an id not listed is refused: {}", err);
+        let err = resolve_asked(Some(&route), &given(&["Me"])).unwrap_err();
+        assert!(err.contains("the route's owner"), "{}", err);
+    }
+
+    #[test]
+    fn ask_is_for_decisions_only() {
+        for kind in [AskKind::Action, AskKind::Followup] {
+            let code = run_command(
+                kind,
+                AskCommands::Add {
+                    title: "Do it".into(),
+                    context: None,
+                    options: Vec::new(),
+                    command: None,
+                    after: None,
+                    reference: None,
+                    attachments: Vec::new(),
+                    no_attach: false,
+                    ask: vec!["Dana".into()],
+                    wait: false,
+                    timeout: None,
+                    dir: Some(dir().to_string_lossy().to_string()),
+                },
+            );
+            assert_eq!(code, 1, "{:?}", kind);
+        }
+    }
+
+    #[test]
+    fn a_teammates_answer_says_whose_it_is_and_what_it_covers() {
+        let d = dir();
+        let asked = vec![Asked { id: "U0DANA0001".into(), name: "Dana".into() }];
+        let (ask, _) = add(&d, AskKind::Decision, "Take your change to prd in my release?", Fields { options: vec!["Yes".into(), "No".into()], asked: asked.clone(), ..Default::default() }).unwrap();
+        assert_eq!(ask.asked, asked);
+        let (again, new) = add(&d, AskKind::Decision, "Take your change to prd in my release?", Fields::default()).unwrap();
+        assert!(!new);
+        assert_eq!(again.asked, asked, "adding it again without --ask keeps who was asked");
+        let answered = update(&d, &ask.id, |a| {
+            a.close(AskStatus::Done, Some("Yes"), "slack");
+            a.source = Some("slack:U0DANA0001 https://example.slack.com/p1".into());
+            Ok(())
+        })
+        .unwrap();
+        let message = answered.message();
+        assert_eq!(
+            message,
+            "Decision on: Take your change to prd in my release?\nDana's answer (Slack user U0DANA0001), whom you asked: Yes\n\nThis answers only this question, from Dana. It is not the user's answer, and not their go-ahead for anything else. (From slack:U0DANA0001 https://example.slack.com/p1; recorded with `twapp decision`.)"
+        );
+        assert!(!message.contains("My answer"));
+        assert_eq!(answered.answered_by().map(|a| a.name.as_str()), Some("Dana"));
+
+        // The owner's answer on the same item is the user's own.
+        let mut owners = answered.clone();
+        owners.source = Some("slack:U0OWNER001 https://example.slack.com/p2".into());
+        assert!(owners.message().contains("\nMy answer: Yes\n"), "{}", owners.message());
+        assert_eq!(owners.answered_by(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn add_tells_the_agent_to_wait_for_a_decision_and_for_an_action_it_needs() {
         assert!(wait_hint(AskKind::Decision, "ab12").unwrap().starts_with("Now run `twapp decision wait ab12` in the background"));
@@ -1346,6 +1519,7 @@ mod tests {
             reference: None,
             attachments: vec![],
             no_attach: false,
+            ask: vec![],
             wait: true,
             timeout: None,
             dir: Some(dir().to_string_lossy().into_owned()),
@@ -1387,6 +1561,7 @@ mod tests {
             result: None,
             later_replies: Vec::new(),
             stands_at: None,
+            asked: Vec::new(),
         };
         assert!(ask.waited_on());
         let mut gone = std::process::Command::new("true").spawn().unwrap();

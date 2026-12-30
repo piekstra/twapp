@@ -383,7 +383,7 @@ export default function Overview({
                 <span className="count">{yours.total}</span>
                 {forYouParts(yours, ["wait", "approval", "decision"]).map((part) => <span key={part} className="ask-badge">{part}</span>)}
                 {!asksOpen && (
-                  <span className="overview-waiting-parties">{forYouParts(yours, ["action", "followup"]).join(" · ")}</span>
+                  <span className="overview-waiting-parties">{forYouParts(yours, ["action", "followup", "asked"]).join(" · ")}</span>
                 )}
               </button>
               {asksOpen && <AskList items={yours.asks} waits={yours.waits} now={now} showSession onSelect={onSelect} onPreview={onPreview} folded={["action", "followup"]} />}
