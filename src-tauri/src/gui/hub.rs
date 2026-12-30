@@ -4389,6 +4389,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_pasted_as_written() {
+        let ask = answered(None, false, 0);
+        let mut ask = ask;
+        ask.answer = Some("Leave it with Aaron.\n\tThen check the widgets.".into());
+        let text = ask.message();
+        assert_eq!(super::paste_bytes(&text), format!("\x1b[200~{}\x1b[201~", text).into_bytes(), "a decision's message has no control characters to drop");
+        assert_eq!(super::paste_bytes("a\x1b[201~b"), b"\x1b[200~a[201~b\x1b[201~".to_vec(), "text cannot end the paste");
+    }
+
+    #[test]
     fn an_answer_a_wait_takes_is_not_pasted_too() {
         let tick = std::time::Duration::from_millis(1);
         let me = std::process::id();

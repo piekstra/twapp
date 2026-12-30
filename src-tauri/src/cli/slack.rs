@@ -733,9 +733,6 @@ pub fn permalinks(session: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// How long an answer is left to a session's running `wait` before the
-/// window sends it anyway.
-
 /// A file as uploaded: its path, size and modification time, or None when
 /// it cannot be read.
 fn attachment_key(path: &str) -> Option<String> {
