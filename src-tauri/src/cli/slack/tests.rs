@@ -1563,6 +1563,7 @@ fn a_reply_link_is_made_from_its_threads() {
         asked: Vec::new(),
         reminders: 0,
         reminded_at: None,
+        reminded: Vec::new(),
     };
     assert_eq!(
         reply_link(&post, "1790000005.000200").as_deref(),
@@ -3166,13 +3167,81 @@ fn a_bump_reminds_at_once_mentions_whom_it_asks_and_counts_toward_no_limit() {
 
 #[test]
 fn twapps_reminders_are_its_own_and_not_answers() {
-    let post = Post { from: Some(PostedFrom { session: "clock work".into(), effort: None }), ..world_post() };
-    for own in ["<@U0OWNER001> Still waiting on this one: Which font?", "<@U0OWNER001> <@U0DANA0001> Still waiting on your approval: Deploy"] {
-        assert!(twapps_own(&post, own), "{}", own);
+    let mut post = Post { from: Some(PostedFrom { session: "clock work".into(), effort: None }), ..world_post() };
+    post.reminded = vec!["<@U0OWNER001> Still waiting on this one: Which &lt;font&gt;?".into()];
+    assert!(twapps_own(&post, "<@U0OWNER001> Still waiting on this one: Which &lt;font&gt;?"));
+    assert!(twapps_own(&post, " <@U0OWNER001> Still waiting on this one: Which <font>? "), "as Slack may give it back");
+    for theirs in ["<@U0OWNER001> Still waiting on this one: Which colour?", "Still waiting on this one: Which <font>?", "<@U0OWNER001> 2", "Large"] {
+        assert!(!twapps_own(&post, theirs), "only what twapp posted: {}", theirs);
     }
-    for theirs in ["Still waiting on this one: mine", "<@U0OWNER001> 2", "Large"] {
-        assert!(!twapps_own(&post, theirs), "{}", theirs);
-    }
+}
+
+#[test]
+fn a_reminder_that_failed_is_sent_again_and_one_that_may_have_gone_is_not() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![reminding_route()], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let start = chrono::Utc::now();
+    world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, start);
+    let at = |h: i64| start + chrono::Duration::hours(h);
+
+    *slack.fail_on.borrow_mut() = Some("reply".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.tick(&world.host, at(4));
+    assert_eq!(reminders(&slack).len(), 1, "tried");
+    let post = world.state().posts[0].clone();
+    assert_eq!((post.reminders, post.reminded_at.clone(), post.reminded.len()), (0, None, 0), "put back");
+
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, at(5));
+    assert_eq!(reminders(&slack).len(), 2, "sent once the route's calls go again");
+    assert_eq!(world.state().posts[0].reminders, 1);
+
+    *slack.fail.borrow_mut() = Some(CallError::Unsure("slck messages send printed no ts".into()));
+    engine.tick(&world.host, at(30));
+    assert_eq!(world.state().posts[0].reminders, 2, "kept: it may be in the thread");
+    assert!(world.log().contains("may be in its thread (reminder 2 of 3)"), "{}", world.log());
+    *slack.fail.borrow_mut() = None;
+    engine.retry_at.clear();
+    engine.tick(&world.host, at(31));
+    assert_eq!(reminders(&slack).len(), 3, "not sent again");
+}
+
+#[test]
+fn a_bump_request_stays_until_its_reminder_is_posted() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = Engine::new(vec![route("studio", "C0TEST0001", OWNER)], &slack, world.dir.join("state/state.json"));
+    engine.local_time = noon;
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &[]);
+    engine.tick(&world.host, chrono::Utc::now());
+    let state_path = world.dir.join("state/state.json");
+    let requests = || std::fs::read_dir(world.dir.join("state/bump")).map(|d| d.count()).unwrap_or(0);
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    request_bump_at(&state_path, &world.session, &ask.id).unwrap();
+    assert_eq!(requests(), 2, "one file each, so none overwrites another");
+
+    *slack.fail_on.borrow_mut() = Some("reply".into());
+    *slack.fail.borrow_mut() = Some(CallError::Failed("slck messages send exited with 1: ratelimited".into()));
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(requests(), 2, "kept after a failure");
+    // A window started again finds them.
+    let mut engine = Engine::new(vec![route("studio", "C0TEST0001", OWNER)], &slack, state_path.clone());
+    *slack.fail.borrow_mut() = None;
+    engine.tick(&world.host, chrono::Utc::now());
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(reminders(&slack).len(), 2, "the failed try, then one for both requests");
+    assert_eq!(requests(), 0);
+
+    std::fs::write(world.dir.join("state/bump/broken.json"), "{").unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(requests(), 0, "one that does not parse is dropped");
+    assert!(world.log().contains("ignored a bump request that does not parse"));
 }
 
 fn world_post() -> Post {

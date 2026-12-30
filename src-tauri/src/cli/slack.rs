@@ -54,7 +54,8 @@
 //! (each route's start and last error, the posts, and sends not yet
 //! confirmed), `slack.log` (every post, answer and ignored reply), and
 //! `resume.json`, where `twapp slack resume` leaves its request for the
-//! window, which alone writes `state.json`.
+//! window, which alone writes `state.json`, and `bump/`, one file for each
+//! `twapp decision bump` until its reminder is posted.
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -321,6 +322,10 @@ pub struct Post {
     /// When the last reminder, the route's or `decision bump`'s, was posted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminded_at: Option<String>,
+    /// The text of each reminder posted in its thread, so twapp knows them
+    /// there as its own and not as an answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminded: Vec<String>,
 }
 
 /// A later reply on its way to the session.
@@ -460,8 +465,8 @@ fn log_path_for(state: &Path) -> PathBuf {
     state.with_file_name("slack.log")
 }
 
-fn bump_path_for(state: &Path) -> PathBuf {
-    state.with_file_name("bump.json")
+fn bumps_dir_for(state: &Path) -> PathBuf {
+    state.with_file_name("bump")
 }
 
 /// One `twapp decision bump`: the item to remind the user of now.
@@ -478,6 +483,9 @@ pub fn request_bump(session: &str, ask: &str) -> Result<Option<String>, String> 
     request_bump_at(&state_path(), session, ask)
 }
 
+/// Each request is a file of its own, so two never overwrite each other,
+/// and it stays until the window has posted its reminder (or the item
+/// closed), so a window that quits first posts it once it is back.
 fn request_bump_at(state: &Path, session: &str, ask: &str) -> Result<Option<String>, String> {
     let posts = read_state(state)?.posts;
     let Some(post) = posts.iter().find(|p| p.session == session && p.ask == ask) else {
@@ -486,33 +494,43 @@ fn request_bump_at(state: &Path, session: &str, ask: &str) -> Result<Option<Stri
     if post.closed {
         return Err(format!("{} is closed in Slack already", ask));
     }
-    let path = bump_path_for(state);
-    let mut wanted: Vec<Bump> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let bump = Bump { session: session.to_string(), ask: ask.to_string() };
-    if !wanted.contains(&bump) {
-        wanted.push(bump);
+    let dir = bumps_dir_for(state);
+    if let Some(parent) = dir.parent() {
+        private_dir(parent).map_err(|e| format!("making {}: {}", parent.display(), e))?;
     }
-    let dir = path.parent().unwrap_or(Path::new("."));
-    private_dir(dir).map_err(|e| format!("making {}: {}", dir.display(), e))?;
-    super::fsutil::write_atomic_private(&path, serde_json::to_string(&wanted).unwrap_or_default()).map_err(|e| format!("saving {}: {}", path.display(), e))?;
+    private_dir(&dir).map_err(|e| format!("making {}: {}", dir.display(), e))?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    let bump = Bump { session: session.to_string(), ask: ask.to_string() };
+    super::fsutil::write_atomic_private(&path, serde_json::to_string(&bump).unwrap_or_default()).map_err(|e| format!("saving {}: {}", path.display(), e))?;
     Ok(post.permalink.clone())
 }
 
-/// The items `twapp decision bump` asked to remind of, taken once.
-fn take_bumps(state: &Path) -> Vec<Bump> {
-    let path = bump_path_for(state);
-    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-    let _ = std::fs::remove_file(&path);
-    serde_json::from_str(&text).unwrap_or_else(|e| {
-        log_line(state, &format!("ignored a bump request that does not parse ({}): {}", e, crate::summary::truncate_chars(text.trim(), 200)));
-        Vec::new()
-    })
+/// The bump requests waiting, each item with its request files. A file that
+/// does not parse is logged and removed.
+fn pending_bumps(state: &Path) -> HashMap<(String, String), Vec<PathBuf>> {
+    let mut pending: HashMap<(String, String), Vec<PathBuf>> = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(bumps_dir_for(state)) else { return pending };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")) {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        match serde_json::from_str::<Bump>(&text) {
+            Ok(bump) => pending.entry((bump.session, bump.ask)).or_default().push(path),
+            Err(e) => {
+                log_line(state, &format!("ignored a bump request that does not parse ({}): {}", e, crate::summary::truncate_chars(text.trim(), 200)));
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    pending
 }
 
 /// How old a post may be for the route to remind of it: one older is left to
 /// the window's older group (the card's "Check these"), so a route turned on
 /// over old items does not mention the user about each at once.
 pub const REMIND_WITHIN: chrono::Duration = chrono::Duration::days(7);
+
+/// How many reminder texts a post keeps to know them in its thread: more
+/// than a route posts (`times` is at most 20) and bumps besides.
+const REMINDERS_KEPT: usize = 30;
 
 /// Whether the route's own reminder of this open post is due: past `after`
 /// since the post and `every` since the last reminder, fewer than `times`
@@ -537,15 +555,6 @@ fn reminder(ask: &Ask, post: &Post) -> String {
     let mentions: Vec<String> = people.iter().map(|p| format!("<@{}>", p)).collect();
     let what = if ask.kind == AskKind::Approval { "Still waiting on your approval" } else { "Still waiting on this one" };
     format!("{} {}: {}", mentions.join(" "), what, escape(&crate::summary::truncate_chars(ask.title.trim(), 300)))
-}
-
-/// Whether a reply in the thread is one of twapp's reminders.
-fn is_reminder(text: &str) -> bool {
-    let mut rest = text.trim();
-    while let Some(after) = rest.strip_prefix("<@").and_then(|r| r.split_once('>')).map(|(_, r)| r.trim_start()) {
-        rest = after;
-    }
-    rest.len() < text.trim().len() && (rest.starts_with("Still waiting on this one: ") || rest.starts_with("Still waiting on your approval: "))
 }
 
 fn resume_path_for(state: &Path) -> PathBuf {
@@ -1837,8 +1846,9 @@ pub struct Engine<S: Slack> {
     pub behind: bool,
     /// What the threads taking clicks did with the cards (`clicks`).
     pub shared: std::sync::Arc<clicks::Shared>,
-    /// Items `twapp decision bump` asked to remind of, until reminded.
-    bumps: BTreeSet<(String, String)>,
+    /// Items `twapp decision bump` asked to remind of, with the request
+    /// files, as of this pass.
+    bumps: HashMap<(String, String), Vec<PathBuf>>,
     /// The local time of day at an instant, for the quiet hours.
     pub local_time: fn(chrono::DateTime<chrono::Utc>) -> chrono::NaiveTime,
 }
@@ -1852,7 +1862,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: BTreeSet::new(), local_time: |at| at.with_timezone(&chrono::Local).time() }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time() }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -1884,9 +1894,7 @@ impl<S: Slack> Engine<S> {
             log_line(&self.state_path, &format!("route {} resumed", name));
             changed = true;
         }
-        for bump in take_bumps(&self.state_path) {
-            self.bumps.insert((bump.session, bump.ask));
-        }
+        self.bumps = pending_bumps(&self.state_path);
         for route in &self.routes {
             let settings = route.settings();
             let entry = state.routes.entry(route.name.clone()).or_insert_with(|| {
@@ -2390,6 +2398,7 @@ impl<S: Slack> Engine<S> {
                         asked: Post::asked_ids(ask),
                         reminders: 0,
                         reminded_at: None,
+                        reminded: Vec::new(),
                     });
                     // Its thread is empty: the first read can wait its turn.
                     self.polled.insert((session.to_string(), ask.id.clone()), Instant::now());
@@ -2599,29 +2608,53 @@ impl<S: Slack> Engine<S> {
             let still_open = ask.as_ref().filter(|a| a.is_open() && !state.posts[index].closed);
             match (route, still_open) {
                 (Some(route), Some(open)) => {
-                    let bumped = self.bumps.contains(&post.key());
+                    let bumped = self.bumps.contains_key(&post.key());
                     let due = !self.holds(route) && route.remind.as_ref().is_some_and(|r| remind_due(&state.posts[index], r, now, (self.local_time)(now)));
                     if bumped || due {
                         called = true;
-                        let before = (state.posts[index].reminders, state.posts[index].reminded_at.clone());
-                        if !bumped {
-                            state.posts[index].reminders += 1;
+                        let text = reminder(open, &state.posts[index]);
+                        let before = state.posts[index].clone();
+                        {
+                            let entry = &mut state.posts[index];
+                            if !bumped {
+                                entry.reminders += 1;
+                            }
+                            entry.reminded_at = Some(now.to_rfc3339());
+                            entry.reminded.push(text.clone());
+                            let over = entry.reminded.len().saturating_sub(REMINDERS_KEPT);
+                            entry.reminded.drain(..over);
                         }
-                        state.posts[index].reminded_at = Some(now.to_rfc3339());
                         self.save(state)?;
-                        if let Err(e) = self.slack.reply(&to, &post.ts, &reminder(open, &state.posts[index])) {
-                            // Tried again once the route's calls go again.
-                            (state.posts[index].reminders, state.posts[index].reminded_at) = before;
-                            let _ = self.save(state);
-                            return Err(e);
-                        }
-                        self.bumps.remove(&post.key());
                         let why = if bumped { "asked with `twapp decision bump`".to_string() } else { format!("reminder {} of {}", state.posts[index].reminders, route.remind.map(|r| r.times).unwrap_or_default()) };
-                        log_line(&self.state_path, &format!("reminded the owner of {} {} from {} in its thread ({})", post.kind.noun(), post.ask, post.session, why));
+                        let what = format!("{} {} from {}", post.kind.noun(), post.ask, post.session);
+                        match self.slack.reply(&to, &post.ts, &text) {
+                            Ok(()) => log_line(&self.state_path, &format!("reminded the owner of {} in its thread ({})", what, why)),
+                            // It may be in the thread: a reminder is posted at
+                            // most once, as the whole of a command is.
+                            Err(e @ (CallError::Hung(_) | CallError::Unsure(_))) => {
+                                log_line(&self.state_path, &format!("the reminder of {} may be in its thread ({}): {}; not sent again", what, why, e.message()))
+                            }
+                            Err(e) => {
+                                // Not posted: tried again once the route's
+                                // calls go again, the request kept.
+                                state.posts[index].reminders = before.reminders;
+                                state.posts[index].reminded_at = before.reminded_at;
+                                state.posts[index].reminded = before.reminded;
+                                if let Err(local) = self.save(state) {
+                                    log_line(&self.state_path, &format!("the reminder of {} failed and its count could not be put back: {}", what, local.message()));
+                                }
+                                return Err(e);
+                            }
+                        }
+                        for file in self.bumps.remove(&post.key()).unwrap_or_default() {
+                            let _ = std::fs::remove_file(file);
+                        }
                     }
                 }
                 (_, None) => {
-                    self.bumps.remove(&post.key());
+                    for file in self.bumps.remove(&post.key()).unwrap_or_default() {
+                        let _ = std::fs::remove_file(file);
+                    }
                 }
                 _ => {}
             }
@@ -3205,7 +3238,7 @@ const STAYS: &str = " stays as answered.";
 fn twapps_own(post: &Post, text: &str) -> bool {
     let text = text.trim();
     let late = text.ends_with(STAYS) && (text.starts_with(PICKED_UP) || text.contains(NOT_RUNNING) || text.contains(NOT_THERE));
-    late || text == NOT_APPROVED || is_reminder(text) || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
+    late || text == NOT_APPROVED || post.reminded.iter().any(|r| unescape(r.trim()) == unescape(text)) || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
 }
 
 /// What the thread is told about these later replies. `kept` when the

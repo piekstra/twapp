@@ -363,7 +363,7 @@ impl Default for SlackRemind {
             after_minutes: 3 * 60,
             every_minutes: 24 * 60,
             times: 3,
-            quiet: Some((chrono::NaiveTime::from_hms_opt(22, 0, 0).unwrap_or_default(), chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap_or_default())),
+            quiet: Some((chrono::NaiveTime::from_hms_opt(22, 0, 0).expect("22:00 is a time"), chrono::NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is a time"))),
         }
     }
 }
