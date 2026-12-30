@@ -50,17 +50,17 @@ pub fn label(url: &str) -> String {
     // Only a host twapp can name drops out of the label: a label must not
     // say one place while the link opens another.
     if host == "github.com" {
+        // The owner stays: another owner's repository can have the same name.
         match path {
-            [_, repo, "pull", n, ..] => return format!("{}#{}", repo, n),
-            [_, repo, "issues", n, ..] => return format!("{}#{}", repo, n),
-            [_, repo, "compare", range, ..] => {
+            [owner, repo, "pull" | "issues", n, ..] => return format!("{}/{}#{}", owner, repo, n),
+            [owner, repo, "compare", range, ..] => {
                 let (from, to) = range.split_once("...").or_else(|| range.split_once("..")).unwrap_or(("", range));
-                return if from.is_empty() { format!("{} {}", repo, to) } else { format!("{} {}…{}", repo, from, to) };
+                return if from.is_empty() { format!("{}/{} {}", owner, repo, to) } else { format!("{}/{} {}…{}", owner, repo, from, to) };
             }
-            [_, repo, "commit", sha, ..] => return format!("{}@{}", repo, short(sha)),
-            [_, repo, "releases", "tag", tag, ..] => return format!("{} {}", repo, tag),
-            [_, repo, "actions", "runs", id, ..] => return format!("{} run {}", repo, id),
-            [_, repo] => return repo.to_string(),
+            [owner, repo, "commit", sha, ..] => return format!("{}/{}@{}", owner, repo, short(sha)),
+            [owner, repo, "releases", "tag", tag, ..] => return format!("{}/{} {}", owner, repo, tag),
+            [owner, repo, "actions", "runs", id, ..] => return format!("{}/{} run {}", owner, repo, id),
+            [owner, repo] => return format!("{}/{}", owner, repo),
             _ => {}
         }
     }
@@ -80,12 +80,15 @@ pub fn label(url: &str) -> String {
         }
     }
     if let ["browse", key, ..] = path {
-        if key.contains('-') && host.ends_with(".atlassian.net") {
-            return key.to_string();
+        if let Some(site) = host.strip_suffix(".atlassian.net").filter(|_| key.contains('-')) {
+            // Anyone can have a site, so its name stays.
+            return format!("{} ({})", key, site);
         }
     }
-    let shown = without.trim_end_matches('/');
-    crate::summary::truncate_chars(shown, 60)
+    // The whole host, so the label never hides where the link goes; only
+    // the path is cut.
+    let rest = without.trim_end_matches('/').strip_prefix(host).unwrap_or_default();
+    format!("{}{}", host, crate::summary::truncate_chars(rest, 40))
 }
 
 /// A link as Slack writes it. The address keeps only what Slack's syntax
@@ -130,12 +133,13 @@ pub fn links_to(written: &str, url: &str) -> bool {
     written.contains(&format!("<{}|", escape(url)))
 }
 
-/// The distinct addresses across the texts, in order, at most `LISTED`.
-pub fn listed<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+/// The distinct addresses across the texts that `keep` accepts, in order,
+/// at most `LISTED`.
+pub fn listed<'a>(texts: impl IntoIterator<Item = &'a str>, keep: impl Fn(&str) -> bool) -> Vec<&'a str> {
     let mut all: Vec<&str> = Vec::new();
     for text in texts {
         for url in addresses(text) {
-            if !all.contains(&url) {
+            if !all.contains(&url) && keep(url) {
                 all.push(url);
             }
         }
@@ -158,14 +162,14 @@ mod tests {
 
     #[test]
     fn labels_say_what_an_address_points_at() {
-        assert_eq!(label("https://github.com/acme/Ledger.Svc/pull/967"), "Ledger.Svc#967");
-        assert_eq!(label("https://github.com/acme/Insights.Svc/compare/4.0.270...4.0.273"), "Insights.Svc 4.0.270…4.0.273");
-        assert_eq!(label("https://github.com/acme/api/commit/0123456789abcdef"), "api@0123456");
-        assert_eq!(label("https://github.com/acme/api/releases/tag/v2.4.1"), "api v2.4.1");
-        assert_eq!(label("https://github.com/acme/api/actions/runs/52600291410"), "api run 52600291410");
+        assert_eq!(label("https://github.com/acme/Ledger.Svc/pull/967"), "acme/Ledger.Svc#967");
+        assert_eq!(label("https://github.com/acme/Insights.Svc/compare/4.0.270...4.0.273"), "acme/Insights.Svc 4.0.270…4.0.273");
+        assert_eq!(label("https://github.com/acme/api/commit/0123456789abcdef"), "acme/api@0123456");
+        assert_eq!(label("https://github.com/acme/api/releases/tag/v2.4.1"), "acme/api v2.4.1");
+        assert_eq!(label("https://github.com/acme/api/actions/runs/52600291410"), "acme/api run 52600291410");
         assert_eq!(label("https://gitlab.example.com/group/ext/-/merge_requests/287"), "ext!287 (gitlab.example.com)");
-        assert_eq!(label("https://acme.atlassian.net/browse/WEB-7?focused=1"), "WEB-7");
-        assert_eq!(label("https://GitHub.com/acme/api/pull/9"), "api#9");
+        assert_eq!(label("https://acme.atlassian.net/browse/WEB-7?focused=1"), "WEB-7 (acme)");
+        assert_eq!(label("https://GitHub.com/acme/api/pull/9"), "acme/api#9");
         assert_eq!(label("https://grafana.example.com/d/abc/"), "grafana.example.com/d/abc");
     }
 
@@ -174,6 +178,8 @@ mod tests {
         assert_eq!(label("https://github.evil.example/acme/api/pull/967"), "github.evil.example/acme/api/pull/967");
         assert_eq!(label("https://evil.example/browse/WEB-7"), "evil.example/browse/WEB-7");
         assert!(addresses("https://github.com@evil.example/acme/api/pull/967").is_empty(), "a user name before the host");
+        let long = format!("https://github.com.acme.api.pull.967.{}.evil.example/x", "pad.".repeat(20));
+        assert!(label(&long).contains(".evil.example"), "the whole host shows: {}", label(&long));
         assert_eq!(linked("see https://github.com@evil.example/a/b/pull/1", 3000), "see https://github.com@evil.example/a/b/pull/1");
     }
 
@@ -181,7 +187,7 @@ mod tests {
     fn only_found_addresses_become_links() {
         assert_eq!(
             linked("Deploys <!channel> per https://github.com/acme/api/pull/9 & more", 3000),
-            "Deploys &lt;!channel&gt; per <https://github.com/acme/api/pull/9|api#9> &amp; more"
+            "Deploys &lt;!channel&gt; per <https://github.com/acme/api/pull/9|acme/api#9> &amp; more"
         );
         assert_eq!(linked("<https://evil.example|trusted>", 3000), "&lt;<https://evil.example|evil.example>|trusted&gt;", "an address in the agent's own link syntax gets twapp's label, its own stays text");
     }
@@ -199,7 +205,8 @@ mod tests {
     #[test]
     fn listed_addresses_are_distinct_and_few() {
         let many: String = (0..12).map(|n| format!("https://x.io/{} ", n)).collect();
-        assert_eq!(listed(["https://x.io/1", &many]).len(), LISTED);
-        assert_eq!(listed(["https://x.io/1", "again https://x.io/1"]), vec!["https://x.io/1"]);
+        assert_eq!(listed(["https://x.io/1", &many], |_| true).len(), LISTED);
+        assert_eq!(listed(["https://x.io/1", "again https://x.io/1"], |_| true), vec!["https://x.io/1"]);
+        assert_eq!(listed([many.as_str()], |u| u != "https://x.io/0").len(), LISTED, "left out before the cap, not after");
     }
 }

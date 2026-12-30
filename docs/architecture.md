@@ -861,7 +861,8 @@ in `config.yaml` sets at least one route.
 
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
-  (`&`, `<`, `>`), so it cannot mention anyone or form a link, and every
+  (`&`, `<`, `>`), so it cannot mention anyone or form a link of its own
+  (only an address `links.rs` found becomes one, with twapp's label), and every
   field is cut to Block Kit's limits after escaping, never inside an escape;
   an option's room leaves out its number, its answer mark and the "and N
   more" after the thirtieth. `Card::over_limits` checks the assembled card

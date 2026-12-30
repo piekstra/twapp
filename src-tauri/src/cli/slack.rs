@@ -1064,9 +1064,8 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
 /// the card already links (in `shown`, its written context and notes) are
 /// left out; one the context mentions only past its cut is listed.
 fn links_line(ask: &Ask, shown: &[&str]) -> Option<serde_json::Value> {
-    let listed: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()])
+    let listed: Vec<String> = links::listed([ask.title.as_str(), ask.command.as_deref().unwrap_or_default()], |u| !shown.iter().any(|t| links::links_to(t, u)))
         .into_iter()
-        .filter(|u| !shown.iter().any(|t| links::links_to(t, u)))
         .map(links::link)
         .collect();
     (!listed.is_empty()).then(|| context(&[format!(":link: {}", listed.join("  ·  "))]))

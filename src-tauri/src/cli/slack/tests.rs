@@ -121,10 +121,10 @@ fn a_card_links_the_addresses_it_carries() {
     ask.command = Some("mdep release api --evidence https://github.com/acme/ingester/pull/967 --ticket https://acme.atlassian.net/browse/WEB-9441".into());
     ask.reference = Some("https://github.com/acme/api/pull/12".into());
     let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
-    assert!(text.contains("Diff: <https://github.com/acme/api/compare/10.1.860...10.1.869|api 10.1.860…10.1.869>."), "{}", text);
-    assert!(text.contains("*Ref*\n<https://github.com/acme/api/pull/12|api#12>"), "{}", text);
+    assert!(text.contains("Diff: <https://github.com/acme/api/compare/10.1.860...10.1.869|acme/api 10.1.860…10.1.869>."), "{}", text);
+    assert!(text.contains("*Ref*\n<https://github.com/acme/api/pull/12|acme/api#12>"), "{}", text);
     assert!(
-        text.contains(":link: <https://github.com/acme/ingester/pull/967|ingester#967>  ·  <https://acme.atlassian.net/browse/WEB-9441|WEB-9441>\n"),
+        text.contains(":link: <https://github.com/acme/ingester/pull/967|acme/ingester#967>  ·  <https://acme.atlassian.net/browse/WEB-9441|WEB-9441 (acme)>\n"),
         "the title's and the command's, each once: {}",
         text
     );
@@ -138,7 +138,7 @@ fn an_address_the_context_cut_off_is_still_linked_under_the_item() {
     ask.command = Some("deploy --evidence https://github.com/acme/api/pull/7".into());
     ask.context = Some(format!("{} https://github.com/acme/api/pull/7", "word ".repeat(500)));
     let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
-    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|api#7>"), "{}", text);
+    assert!(text.contains(":link: <https://github.com/acme/api/pull/7|acme/api#7>"), "{}", text);
 }
 
 #[test]
