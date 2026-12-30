@@ -1143,7 +1143,7 @@ pub fn create_session_core(
         if new.quick {
             quick::claim_dir(&global_config.work_directory, name).map_err(|e| format!("Error creating directory: {}", e))
         } else {
-            Ok(global_config.work_directory.join(name))
+            Ok(named_session_dir(&global_config.work_directory, name))
         }
     };
     let mut ticket_info: Option<ticket::TicketInfo> = None;
@@ -1489,7 +1489,12 @@ fn name_slug(name: &str) -> String {
 /// would otherwise refuse.
 pub fn unused_session_name(name: &str) -> Result<String, String> {
     let root = config::GlobalConfig::load()?.work_directory;
-    Ok(first_unused_name(name, |n| name_in_use(&root.join(name_slug(n))).is_some()))
+    Ok(first_unused_name(name, |n| name_in_use(&named_session_dir(&root, &name_slug(n))).is_some()))
+}
+
+/// Where a session that is not a quick task lives, by its directory name.
+fn named_session_dir(root: &std::path::Path, dir_name: &str) -> std::path::PathBuf {
+    root.join(dir_name)
 }
 
 fn first_unused_name(name: &str, used: impl Fn(&str) -> bool) -> String {
