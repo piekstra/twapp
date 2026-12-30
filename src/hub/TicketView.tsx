@@ -118,7 +118,8 @@ export default function TicketView({ url, onClose }: Props) {
             </div>
           )}
         </div>
-        <div className="ticket-view-body">
+        {/* Focusable, so the keyboard can scroll a long description. */}
+        <div className="ticket-view-body" tabIndex={0} role="region" aria-label="Ticket details">
           {error && <div className="inline-error">{error}</div>}
           {ticket && (
             <>

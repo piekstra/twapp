@@ -25,11 +25,15 @@ describe("ticketUrl", () => {
     expect(ticketUrl("https://www.github.com/o/r/issues/12")).toBe(true);
     expect(ticketUrl("https://EXAMPLE.atlassian.net/jira/software/c/projects/ABC/boards/1?selectedIssue=ABC-9")).toBe(true);
     expect(ticketUrl("https://example.atlassian.net/browse/ABC-7")).toBe(true);
+    // Every link ticket::preview_ref takes, from its test.
+    expect(ticketUrl("https://example.atlassian.net/browse/abc-7?x=1")).toBe(true);
+    expect(ticketUrl("https://other.atlassian.net/browse/ABC-7")).toBe(true);
     expect(ticketUrl("https://jira.example.com/jira/browse/abc-7?focusedCommentId=1")).toBe(true);
     expect(ticketUrl("https://example.atlassian.net/jira/software/c/projects/ABC/boards/1?selectedIssue=ABC-9")).toBe(true);
   });
   it("leaves other links to the browser", () => {
     expect(ticketUrl("https://github.com/o/r/pull/12")).toBe(false);
+    expect(ticketUrl("https://github.com/o/issues/pull/5")).toBe(false);
     expect(ticketUrl("https://github.com/o/r/issues")).toBe(false);
     expect(ticketUrl("https://example.com/browse/catalog")).toBe(false);
     expect(ticketUrl("https://example.atlassian.net/jira/software/c/projects/ABC/boards/1")).toBe(false);

@@ -6115,6 +6115,11 @@ button.pull-title:hover {
   gap: 14px;
 }
 
+.ticket-view-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .ticket-view-facts {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
