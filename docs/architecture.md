@@ -1033,8 +1033,17 @@ in `config.yaml` sets at least one route.
   `answered_by`, so `Ask::message` names it as that person's act on GitHub
   and as no go-ahead from the user. A failed GitHub read is logged and leaves
   the route alone. The teammate needs no twapp: nothing runs under their
-  identity except what they do on GitHub themselves. Once an
-  answer is recorded, the thread gets "Recorded for <session>.", and `Ask::message`
+  identity except what they do on GitHub themselves. A decision's answer
+  from its thread is every reply of the owner's written within
+  `GATHER_FOR` (90 seconds) of the one before, recorded once the newest is
+  that old (`Engine::gathering` reads the thread every `GATHER_POLL` until
+  then), joined by blank lines after the first, which still picks an
+  option by its number; a reply after a longer pause is a later reply.
+  Answered threads are read after the open ones, those answered in the
+  last hour first, with all of a pass's free reads (`LATE_READS_PER_PASS`).
+  A picture Slack does not take yet (one still being processed) brings the
+  next pass forward once. Once an answer is recorded, the thread gets
+  "Recorded for <session>. Replies after this reach it too.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended
   (agents it started may still work) and nothing is typed. What the terminal

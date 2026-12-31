@@ -107,7 +107,12 @@ const POLL_LATE_FIRST: Duration = Duration::from_secs(2 * 60);
 const POLL_LATE: Duration = Duration::from_secs(10 * 60);
 /// How many of a pass's reads go to answered items at most, after the open
 /// ones; they never bring the next pass forward.
-const LATE_READS_PER_PASS: usize = 2;
+const LATE_READS_PER_PASS: usize = READS_PER_PASS;
+/// How long a decision's answer waits after the owner's newest reply in its
+/// thread, so a thought written in two or three replies goes as one answer.
+const GATHER_FOR: chrono::Duration = chrono::Duration::seconds(90);
+/// How often a thread whose answer is being gathered is read.
+const GATHER_POLL: Duration = Duration::from_secs(15);
 /// How long a route's clicks may be unreadable before its cards lose their
 /// buttons: a listener that reconnects, or a window that started before
 /// `slck` could be found, does not edit every open card twice.
@@ -2026,6 +2031,9 @@ pub struct Engine<S: Slack> {
     /// Whether an approval request in Slack waits, or its command runs, so
     /// the next pass should come soon.
     pub urgent: bool,
+    /// Decisions whose answer waits for the owner's next reply
+    /// (`GATHER_FOR`): their threads are read every `GATHER_POLL`.
+    gathering: BTreeSet<(String, String)>,
     /// When each post's upload last failed.
     attach_failed: HashMap<(String, String), Instant>,
     /// Whether this pass made its upload: one file per pass, so a slow
@@ -2072,7 +2080,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -2086,6 +2094,7 @@ impl<S: Slack> Engine<S> {
         let mut state = load_state(&self.state_path);
         let mut changed = false;
         self.uploaded = false;
+        self.urgent = false;
         self.cards_left = CARDS_PER_PASS;
         self.behind = false;
         self.look_for_user(host, now);
@@ -2177,7 +2186,9 @@ impl<S: Slack> Engine<S> {
                 log::warn!("slack asks: {}", e);
             }
         }
-        self.urgent = state.posts.iter().any(|p| p.kind == AskKind::Approval && !p.closed);
+        self.gathering.retain(|key| state.posts.iter().any(|p| p.key() == *key && !p.closed));
+        // Set during the pass by a picture Slack did not take yet.
+        self.urgent |= state.posts.iter().any(|p| p.kind == AskKind::Approval && !p.closed) || !self.gathering.is_empty();
         host.show_routes(
             route_of
                 .into_iter()
@@ -2334,11 +2345,15 @@ impl<S: Slack> Engine<S> {
     /// Pick the threads this pass reads: of those due, the longest unread,
     /// open items before answered ones.
     fn plan_reads(&mut self, state: &State, calls: &Calls, now: chrono::DateTime<chrono::Utc>) {
-        let mut due: Vec<(bool, Option<Instant>, (String, String))> = state
+        // Open or answered, answered over an hour ago, last read, which.
+        type Due = (bool, bool, Option<Instant>, (String, String));
+        let mut due: Vec<Due> = state
             .posts
             .iter()
             .filter(|p| (!p.closed || p.watched(now)) && p.route_in(&self.routes).is_some() && !self.waits(state, &p.route, calls) && self.is_due(p, now))
-            .map(|p| (p.closed, self.polled.get(&p.key()).copied(), p.key()))
+            // Answered items: those answered in the last hour first, when
+            // more of the owner's thoughts tend to follow.
+            .map(|p| (p.closed, p.closed_for(now).is_some_and(|age| age >= LATE_FIRST), self.polled.get(&p.key()).copied(), p.key()))
             .collect();
         due.sort();
         let late = due.split_off(due.partition_point(|(closed, ..)| !closed));
@@ -2733,7 +2748,7 @@ impl<S: Slack> Engine<S> {
             if let Some(open) = ask.as_ref().filter(|a| a.is_open() && !post.closed) {
                 if self.due(&post, now) {
                     called = true;
-                    let mut answered = self.read_thread(state, index, dir, open, &to)?;
+                    let mut answered = self.read_thread(state, index, dir, open, &to, now)?;
                     if answered.is_none() {
                         if let Some(route) = route {
                             answered = self.read_github(state, index, dir, open, route)?;
@@ -2826,7 +2841,13 @@ impl<S: Slack> Engine<S> {
                                     entry.shown_pictures = kept;
                                     entry.picture_refusals = 0;
                                 } else {
-                                    log_line(&self.state_path, &format!("Slack refused {} of the pictures on the card for {}: {}; the card is shown without them for now", out.len(), what, e.message()));
+                                    // Most often a picture just uploaded that
+                                    // Slack is still processing: the next
+                                    // pass comes soon after the first refusal.
+                                    if entry.picture_refusals == 1 {
+                                        self.urgent = true;
+                                    }
+                                    log_line(&self.state_path, &format!("Slack did not take {} of the pictures on the card for {} yet ({}; one just uploaded may still be processing); the card shows without them until the next pass", out.len(), what, e.message()));
                                 }
                                 // The card shown, so the full one is sent
                                 // again on the next pass.
@@ -3357,6 +3378,9 @@ impl<S: Slack> Engine<S> {
     }
 
     fn is_due(&self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if !post.closed && self.gathering.contains(&post.key()) {
+            return self.polled.get(&post.key()).is_none_or(|at| at.elapsed() >= GATHER_POLL);
+        }
         if let Some(age) = post.closed_for(now) {
             let every = if age < LATE_FIRST { POLL_LATE_FIRST } else { POLL_LATE };
             return self.polled.get(&post.key()).is_none_or(|at| at.elapsed() >= every);
@@ -3370,7 +3394,7 @@ impl<S: Slack> Engine<S> {
     /// Returns the item as recorded. The newest reply seen moves past a
     /// reply only once it is handled, so a call that fails on the way leaves
     /// it to be read again.
-    fn read_thread(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, to: &Target) -> Result<Option<Ask>, CallError> {
+    fn read_thread(&mut self, state: &mut State, index: usize, dir: &Path, ask: &Ask, to: &Target, now: chrono::DateTime<chrono::Utc>) -> Result<Option<Ask>, CallError> {
         let post = state.posts[index].clone();
         let until = next_in_thread(state, &post);
         let mut replies: Vec<Reply> = self
@@ -3380,6 +3404,7 @@ impl<S: Slack> Engine<S> {
             .filter(|r| owns_reply(&post, until.as_deref(), &r.ts) && !twapps_own(&post, &r.text))
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
+        let later = replies.clone();
         for reply in replies {
             let skip = if !post.may_answer(&reply.user) {
                 Some(format!("ignored a reply from {}", reply.user))
@@ -3404,10 +3429,35 @@ impl<S: Slack> Engine<S> {
                 state.posts[index].seen = Some(reply.ts.clone());
                 continue;
             }
+            // A decision takes every reply the owner writes until
+            // `GATHER_FOR` passes without another, as one answer.
+            let mut more: Vec<Reply> = Vec::new();
+            if ask.kind == AskKind::Decision {
+                // Each within `GATHER_FOR` of the one before; a reply
+                // after a longer pause is a later note.
+                let mut last = ts_key(&reply.ts).0;
+                for r in later.iter().filter(|r| newer(&r.ts, &reply.ts) && post.may_answer(&r.user) && !r.text.trim().is_empty() && !(r.user == post.owner && addresses_someone(&r.text))) {
+                    let at = ts_key(&r.ts).0;
+                    if at.saturating_sub(last) as i64 > GATHER_FOR.num_seconds() {
+                        break;
+                    }
+                    last = at;
+                    more.push(r.clone());
+                }
+                let newest = more.last().map_or(reply.ts.as_str(), |r| r.ts.as_str());
+                let at = chrono::DateTime::from_timestamp(ts_key(newest).0 as i64, 0);
+                if at.is_some_and(|at| now - at < GATHER_FOR) {
+                    self.gathering.insert(post.key());
+                    self.urgent = true;
+                    return Ok(None);
+                }
+            }
+            self.gathering.remove(&post.key());
+            let words = std::iter::once(&reply).chain(more.iter()).map(|r| unescape(&r.text).trim().to_string()).collect::<Vec<_>>();
             let held = state.posts[index].held.as_ref().map(|h| h.answer.clone());
             let (status, answer) = match (ask.kind, held) {
-                (AskKind::Decision, Some(held)) => (AskStatus::Done, with_words(&held, &reply.text)),
-                (AskKind::Decision, None) => (AskStatus::Done, pick(ask, &reply.text)),
+                (AskKind::Decision, Some(held)) => (AskStatus::Done, with_words(&held, &words.join("\n\n"))),
+                (AskKind::Decision, None) => (AskStatus::Done, std::iter::once(pick(ask, &reply.text)).chain(words[1..].iter().cloned()).collect::<Vec<_>>().join("\n\n")),
                 (AskKind::Approval, _) => (AskStatus::Dropped, if says_no(&reply.text) { String::new() } else { unescape(&reply.text).trim().to_string() }),
                 _ => (AskStatus::Done, String::new()),
             };
@@ -3419,7 +3469,7 @@ impl<S: Slack> Engine<S> {
             let recorded = self.record(state, index, dir, ask, status, &answer, &reply.user, &link, true)?;
             // One the item closed before is left for `read_late`.
             if recorded.is_some() {
-                state.posts[index].seen = Some(reply.ts.clone());
+                state.posts[index].seen = Some(more.last().map_or(&reply.ts, |r| &r.ts).clone());
                 state.posts[index].held = None;
             }
             return Ok(recorded);
@@ -3560,7 +3610,7 @@ impl Late {
 const NOT_APPROVED: &str = "A reply cannot approve this. Press Approve on the card, or approve it in the twapp window.";
 
 fn recorded_for(session: &str) -> String {
-    format!("Recorded for {}.", escape(session))
+    format!("Recorded for {}. Replies after this reach it too.", escape(session))
 }
 
 // How `late_told` words its lines.
@@ -3577,7 +3627,7 @@ const STAYS: &str = " stays as answered.";
 fn twapps_own(post: &Post, text: &str) -> bool {
     let text = text.trim();
     let late = text.ends_with(STAYS) && (text.starts_with(PICKED_UP) || text.contains(NOT_RUNNING) || text.contains(NOT_THERE));
-    late || text == NOT_APPROVED || post.reminded.iter().any(|r| unescape(r.trim()) == unescape(text)) || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)))
+    late || text == NOT_APPROVED || post.reminded.iter().any(|r| unescape(r.trim()) == unescape(text)) || post.from.as_ref().is_some_and(|f| unescape(text) == unescape(&recorded_for(&f.session)) || unescape(text) == format!("Recorded for {}.", f.session))
 }
 
 /// What the thread is told about these later replies. `kept` when the
