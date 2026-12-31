@@ -798,7 +798,7 @@ fn the_owners_reply_is_recorded_acknowledged_and_sent_to_the_session_once_it_wai
     let answered = world.ask(&ask.id);
     assert_eq!((answered.status, answered.answer.as_deref(), answered.closed_by.as_deref()), (AskStatus::Done, Some("Large"), Some("slack")));
     assert_eq!(answered.source.as_deref(), Some("slack:U0OWNER001 https://example.slack.com/p1790000200000001?thread_ts=1790000000.000001&cid=C0TEST0001"));
-    assert!(slack.calls.borrow().contains(&format!("reply C0TEST0001 {} Recorded for clock work.", ts)));
+    assert!(slack.calls.borrow().contains(&format!("reply C0TEST0001 {} Recorded for clock work. Replies after this reach it too.", ts)));
     assert!(slack.text(&ts).contains("*Answer:* Large\nAnswered by <@U0OWNER001> in Slack"), "{}", slack.text(&ts));
     assert!(world.host.sent.borrow().is_empty(), "nothing is sent while the session works");
 
@@ -1068,11 +1068,13 @@ fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
     let ts = world.state().posts[0].ts.clone();
     let card = || slack.cards.borrow().get(&ts).cloned().unwrap();
     assert!(card_pictures(&card()).is_empty());
+    assert!(engine.urgent, "the first refusal brings the next pass forward");
     engine.tick(&world.host, chrono::Utc::now());
     assert!(card_pictures(&card()).is_empty());
+    assert!(!engine.urgent, "only the first");
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"]);
-    assert_eq!(world.log().matches("the card is shown without them for now").count(), 2, "{}", world.log());
+    assert_eq!(world.log().matches("the card shows without them until the next pass").count(), 2, "{}", world.log());
 
     // A second picture Slack refuses every time: the card keeps showing the
     // first meanwhile, and after three passes the second goes into the
@@ -2705,7 +2707,7 @@ fn a_reply_the_item_closed_before_is_left_as_a_later_reply() {
     world.change(&ask.id, |a| a.close(AskStatus::Done, Some("Small"), "user"));
     *slack.replies.borrow_mut() = vec![said("1790000200.000001", OWNER, "large, for the kiosk")];
     let to = state.posts[0].target();
-    assert_eq!(engine.read_thread(&mut state, 0, Path::new(&world.session), &open, &to), Ok(None));
+    assert_eq!(engine.read_thread(&mut state, 0, Path::new(&world.session), &open, &to, chrono::Utc::now()), Ok(None));
     world.host.waits.set(true);
     world.read_all(&mut engine);
     assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Small"));
@@ -2733,9 +2735,7 @@ fn answered_threads_are_read_slower_for_two_days_and_after_the_open_ones() {
     };
     reads();
     world.read_all(&mut engine);
-    assert_eq!((reads(), engine.behind), (2, false), "two a pass, and no pass sooner for the rest");
-    engine.tick(&world.host, chrono::Utc::now());
-    assert_eq!(reads(), 2);
+    assert_eq!((reads(), engine.behind), (4, false), "the pass's free room, and no pass sooner");
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(reads(), 0, "each once");
 
@@ -3903,4 +3903,70 @@ fn a_question_whose_post_is_gone_is_dropped_and_the_next_is_still_read() {
     engine.tick(&world.host, chrono::Utc::now());
     assert!(world.state().loose.is_empty());
     assert_eq!(world.ask(&colour.id).answer.as_deref(), Some("Blue"));
+}
+
+fn ago(seconds: i64) -> String {
+    format!("{}.000001", chrono::Utc::now().timestamp() - seconds)
+}
+
+#[test]
+fn replies_written_close_together_are_one_answer_once_the_owner_pauses() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Final for the first three stories?", &["Yes", "Adjust (say what)"]);
+    engine.tick(&world.host, chrono::Utc::now());
+
+    // Still writing: nothing is recorded, and the thread is read again soon.
+    *slack.replies.borrow_mut() = vec![said(&ago(50), OWNER, "His ears are not quite right"), said(&ago(5), OWNER, "And more fur at the sides")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open());
+    assert!(engine.urgent, "the next pass comes soon");
+    assert!(!slack.calls.borrow().iter().any(|c| c.contains("Recorded for")));
+
+    // A pause: both go as one answer, and a reply after a longer pause is a later note.
+    *slack.replies.borrow_mut() = vec![said(&ago(400), OWNER, "His ears are not quite right"), said(&ago(340), OWNER, "And more fur at the sides"), said(&ago(200), OWNER, "Use the newer model")];
+    world.read_all(&mut engine);
+    world.read_all(&mut engine);
+    let answered = world.ask(&ask.id);
+    assert_eq!(answered.answer.as_deref(), Some("His ears are not quite right\n\nAnd more fur at the sides"));
+    assert_eq!(answered.later_replies.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Use the newer model"]);
+}
+
+#[test]
+fn a_number_and_words_written_together_are_the_option_and_the_words() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said(&ago(300), OWNER, "2"), said(&ago(280), OWNER, "bolder too")];
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large\n\nbolder too"));
+}
+
+#[test]
+fn a_choice_that_asks_for_words_takes_every_reply_written_together() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "held for the words");
+
+    *slack.replies.borrow_mut() = vec![said(&ago(10), OWNER, "thinner border")];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "gathering");
+    assert!(world.log().contains("waiting for more replies on decision"), "{}", world.log());
+
+    *slack.replies.borrow_mut() = vec![said(&ago(300), OWNER, "thinner border"), said(&ago(250), OWNER, "and a warmer red")];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Adjust (say what): thinner border\n\nand a warmer red"));
 }
