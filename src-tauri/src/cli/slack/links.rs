@@ -138,7 +138,7 @@ fn is_project_key(key: &str) -> bool {
 }
 
 /// The issue keys in `text` of `jira`'s projects, with where each starts:
-/// a word of its own (`MON-12`, `MON-12:`), not part of a longer one.
+/// a word of its own (`OPS-12`, `OPS-12:`), not part of a longer one.
 fn keys<'a>(text: &'a str, jira: &Jira) -> Vec<(usize, &'a str)> {
     let bytes = text.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.');
@@ -265,29 +265,29 @@ mod tests {
     use super::*;
 
     fn site() -> Jira {
-        Jira { base: "https://acme.atlassian.net".into(), projects: vec!["MON".into(), "INT".into()] }
+        Jira { base: "https://acme.atlassian.net".into(), projects: vec!["OPS".into(), "WEB".into()] }
     }
 
     #[test]
     fn a_bare_key_of_a_known_project_links_to_its_issue() {
-        let out = linked_with("Ships MON-9433 (and INT-7), not UTF-8, SHA-256, XMON-1, MON-12a or MON-0.", 400, Some(&site()));
-        assert!(out.contains("<https://acme.atlassian.net/browse/MON-9433|MON-9433>"), "{}", out);
-        assert!(out.contains("<https://acme.atlassian.net/browse/INT-7|INT-7>"), "{}", out);
-        for plain in ["UTF-8", "SHA-256", "XMON-1", "MON-12a", "MON-0"] {
+        let out = linked_with("Ships OPS-9433 (and WEB-7), not UTF-8, SHA-256, XOPS-1, OPS-12a or OPS-0.", 400, Some(&site()));
+        assert!(out.contains("<https://acme.atlassian.net/browse/OPS-9433|OPS-9433>"), "{}", out);
+        assert!(out.contains("<https://acme.atlassian.net/browse/WEB-7|WEB-7>"), "{}", out);
+        for plain in ["UTF-8", "SHA-256", "XOPS-1", "OPS-12a", "OPS-0"] {
             assert!(!out.contains(&format!("|{}>", plain)), "{} linked in {}", plain, out);
         }
     }
 
     #[test]
     fn a_key_inside_an_address_or_cut_short_is_not_linked_again() {
-        let out = linked_with("See https://acme.atlassian.net/browse/MON-5 and MON-5", 400, Some(&site()));
-        assert_eq!(out.matches("/browse/MON-5|").count(), 2, "{}", out);
-        assert!(out.contains("|MON-5 (acme)>"), "{}", out);
-        // A cut that shortens MON-9433 to MON-94 must not link MON-94.
-        let cut = write("Ships MON-94", &[], Some((&site(), &["MON-9433"])));
-        assert_eq!(cut, "Ships MON-94");
+        let out = linked_with("See https://acme.atlassian.net/browse/OPS-5 and OPS-5", 400, Some(&site()));
+        assert_eq!(out.matches("/browse/OPS-5|").count(), 2, "{}", out);
+        assert!(out.contains("|OPS-5 (acme)>"), "{}", out);
+        // A cut that shortens OPS-9433 to OPS-94 must not link OPS-94.
+        let cut = write("Ships OPS-94", &[], Some((&site(), &["OPS-9433"])));
+        assert_eq!(cut, "Ships OPS-94");
         // No site: keys stay text.
-        assert_eq!(linked_with("MON-5", 100, None), "MON-5");
+        assert_eq!(linked_with("OPS-5", 100, None), "OPS-5");
     }
 
     #[test]
