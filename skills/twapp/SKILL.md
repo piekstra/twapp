@@ -83,7 +83,9 @@ Run it as a background command (in Claude Code, Bash with `run_in_background`), 
 
 A blocker is someone outside the session. What the session needs from the user goes here instead, so it shows in the window's For you list rather than being repeated at the end of message after message:
 
-- **Decision**: a choice only the user can make, which the work waits on or that shapes it. `twapp decision add "<the question>" --option "<choice>" --option "<choice>" --context "<what they need to know to decide>"`. Phrase the title as a question.
+- **Decision**: a choice only the user can make, which the work waits on or that shapes it. `twapp decision add "<the question>" --option "<choice>" --option "<choice>" --fact "<label>=<value>" --recommend <option number> --why "<reason>" --context "<what else they need to know>"`. Phrase the title as a question.
+  - **Always recommend.** Give the option you would pick with `--recommend <number or text>` (with no options, the answer in words), and `--why` with the reason in a sentence or two, grounded in the user's rules and instructions and what you found. The window and the Slack card show it, mark the option, and make its button the primary one. The command reminds you when one is missing.
+  - **Facts, not paragraphs.** Put each number, date, cost, limit, rule or trade-off the user weighs in a `--fact "Label=value"` row (repeatable, at most 20; a value up to 400 characters): they show as a table above the context. Adding the decision again with `--fact` replaces them, and `--no-fact` or `--no-recommend` removes them. Keep `--context` to a few short paragraphs. Markdown in it shows in Slack as Slack's own: `## headings` and `**bold**` in bold, `-` items as bullets, and a Markdown table as aligned columns.
 - **Approval**: a command you could run yourself but should not without the user's OK: push a tag, publish, release, merge, install, send, delete. Run it as a background command (in Claude Code, Bash with `run_in_background`), from the directory the command belongs in:
 
   ```bash

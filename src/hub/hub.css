@@ -4167,6 +4167,59 @@ html:not(.dark) .menu-item.danger {
   color: var(--text-3);
 }
 
+.ask-facts {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+.ask-fact {
+  display: contents;
+}
+.ask-fact dt,
+.ask-fact dd {
+  margin: 0;
+  padding: 3px 8px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.ask-fact:first-child dt,
+.ask-fact:first-child dd {
+  border-top: none;
+}
+.ask-fact dt {
+  color: var(--text-3);
+  background: var(--surface-1);
+  max-width: 14em;
+}
+.ask-fact dd {
+  color: var(--text-1);
+}
+.ask-recommend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-left: 2px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ask-recommend-label {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.ask-recommend-why {
+  color: var(--text-2);
+}
+.ask-option.recommended {
+  border-color: var(--accent);
+}
 .ask-files {
   display: flex;
   flex-wrap: wrap;
