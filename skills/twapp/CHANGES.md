@@ -1,9 +1,12 @@
-<!-- instructions: 54d656501bef -->
+<!-- instructions: 65cfc55eade0 -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-31: a question for another brand's Slack
+- A session working for several brands can send one decision or approval request to another route with `--route <name>`, and move itself to another route with `twapp slack route --pin <name>`; read In Slack in the twapp skill again.
 
 ## 2026-12-31: decisions carry a recommendation and facts
 - The user asked that every decision carries your recommendation, by their rules, and a table rather than a long paragraph: add `--recommend <option> --why "<reason>"` and `--fact "Label=value"` rows to every `twapp decision add`; read Decision in the twapp skill again.

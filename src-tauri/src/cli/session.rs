@@ -616,6 +616,18 @@ pub fn ungroup(work_dir: &Path) -> Result<bool, String> {
     Ok(was_grouped)
 }
 
+/// Pin the session to a Slack route by name, or with none take its pin off
+/// (`twapp slack route --pin|--unpin`). Returns the pin it had.
+pub fn pin_slack_route(work_dir: &Path, route: Option<&str>) -> Result<Option<String>, String> {
+    let mut data = read_session(work_dir)?;
+    let before = data.slack_route.clone();
+    if before.as_deref() != route {
+        data.slack_route = route.map(str::to_string);
+        write_session(work_dir, &data)?;
+    }
+    Ok(before)
+}
+
 /// List a session under `starter` only if it still has no starter and was
 /// not taken out of a group: what `twapp group --backfill` found may be
 /// minutes old by the time it writes. Returns whether it changed.

@@ -41,6 +41,8 @@ const snapshot = {
     status: { ...base.status, state: s.state, runs: (s.runs ?? []).map((r) => ({ ...r, started_at: ago(4), ended_at: null })) },
     tabs: [{ tab: 'main', title: 'Claude', started: true, alive: true }],
     asks: [decision],
+    // The session's route is Brioche's; this decision names Leaping Crane's (`--route`).
+    slack: { route: 'brioche', label: 'Brioche #decisions', state: 'ok', error: null, posted: { r1: 'https://example.slack.com/archives/C0TEST/p1' }, labels: { r1: 'Leaping Crane #decisions' } },
   })),
 };
 
@@ -124,6 +126,7 @@ async function check(theme, sidebarWidth) {
   assert.equal(await marked.count(), 1);
   assert.equal(await marked.textContent(), '★ Both on the same day (recommended)');
   assert.equal(await marked.locator('[aria-hidden="true"]').textContent(), '★ ', 'a screen reader hears "recommended", not the star');
+  assert.match(await card.innerText(), /Also in Slack: Leaping Crane #decisions/, 'an item sent to another route names that route');
   const wide = await page.evaluate(() => {
     const out = [];
     const cardBox = document.querySelector('.ask-card').getBoundingClientRect();

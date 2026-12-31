@@ -823,8 +823,15 @@ in `config.yaml` sets at least one route.
   workspace), a channel id and its owner's user id, and matches sessions by
   effort, repository, directory or name patterns (`*` matches anything,
   case-insensitive; a repository pattern without `/` matches the name alone).
-  `route_for` takes the first route that matches, else the `default: true`
-  route, else none. Repositories come from the git config of the session
+  `route_for` takes the route the session is pinned to
+  (`SessionData::slack_route`, set by a requests channel that started it or
+  by `twapp slack route --pin`), else the first route that matches, else
+  the `default: true` route, else none. An item can name its own route
+  (`Ask::route`, from `--route`): `item_route` sends it there while
+  config.yaml has that route, else to its session's. The engine posts each
+  session's items grouped by route, the post keeps its route (so only that
+  route's owner answers it), and `RouteShown::labels` tells the window
+  where such an item went. Repositories come from the git config of the session
   directory and of each directory directly inside it (a worktree's `.git`
   file is followed), read again every ten minutes. The window keeps each
   session's route (`SessionView.slack`) for the panel, which shows it only

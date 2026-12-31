@@ -189,6 +189,8 @@ struct Request {
     dialog: bool,
     /// Pictures checked by `asks::attachment_paths`, copied for the request.
     attachments: Vec<String>,
+    /// The Slack route to ask in, in place of the session's.
+    route: Option<String>,
 }
 
 /// Record the request, held by this process: it ends when the process does.
@@ -208,6 +210,7 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         attachments,
         facts: Vec::new(),
         recommendation: None,
+        route: request.route,
         status: AskStatus::Open,
         created_at: now.to_rfc3339(),
         updated_at: None,
@@ -327,6 +330,11 @@ pub enum ApprovalCommands {
         /// The window and the Slack card show it with the command.
         #[arg(long = "attach")]
         attachments: Vec<String>,
+        /// The Slack route to ask in, by its name in config.yaml, in place
+        /// of the session's own; the Approve button of that route's owner
+        /// approves it.
+        #[arg(long)]
+        route: Option<String>,
         /// The session to ask for (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -357,8 +365,9 @@ pub fn run_command(command: ApprovalCommands) -> i32 {
             changes,
             expires,
             attachments,
+            route,
             dir,
-        } => run(&session_dir(dir), &title, &command, &changes, expires, &attachments).unwrap_or_else(|e| {
+        } => run(&session_dir(dir), &title, &command, &changes, expires, &attachments, route.as_deref()).unwrap_or_else(|e| {
             eprintln!("Error: {}", e);
             NOT_RUN
         }),
@@ -383,7 +392,7 @@ fn list(dir: &Path, all: bool, json: bool) {
     }
 }
 
-fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, attachments: &[String]) -> Result<i32, String> {
+fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, attachments: &[String], route: Option<&str>) -> Result<i32, String> {
     let (title, command, changes) = (title.trim(), command.trim(), changes.trim());
     if title.is_empty() || command.is_empty() || changes.is_empty() {
         return Err("an approval request needs a title, a --command and the --changes it makes".into());
@@ -392,7 +401,8 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
         return Err(format!("--expires is between 1 and {} minutes", MOST_MINUTES));
     }
     let routes = super::config::get_slack_routes();
-    let to_slack = super::slack::route_of_dir(&routes, dir, super::hosted_effort(dir).as_deref()).0.is_some();
+    let route = route.map(|name| super::slack::named_route(&routes, name)).transpose()?.map(|r| r.name);
+    let to_slack = route.is_some() || super::slack::route_of_dir(&routes, dir, super::hosted_effort(dir).as_deref()).0.is_some();
     if let Some(hint) = super::slack::links::version_hint(to_slack, title, changes) {
         eprintln!("{}", hint);
     }
@@ -410,6 +420,7 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
             minutes,
             dialog: false,
             attachments,
+            route,
         },
     )?;
     super::hub_link::notify_changed();
@@ -638,6 +649,7 @@ fn dialog_request(input: &serde_json::Value) -> Option<Request> {
         minutes: DEFAULT_MINUTES,
         dialog: true,
         attachments: Vec::new(),
+        route: None,
     })
 }
 
@@ -746,6 +758,7 @@ mod tests {
             minutes: 5,
             dialog: false,
             attachments: Vec::new(),
+            route: None,
         }
     }
 

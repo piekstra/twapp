@@ -1041,6 +1041,26 @@ pub fn also_matching(routes: &[SlackRoute], facts: &SessionFacts, chosen: &Slack
     routes.iter().filter(|r| r.name != chosen.name && matches_route(r, facts)).map(|r| r.name.clone()).collect()
 }
 
+/// The route named `name` in config.yaml, for `--route` and `--pin`; the
+/// error lists the routes there are.
+pub fn named_route(routes: &[SlackRoute], name: &str) -> Result<SlackRoute, String> {
+    let name = name.trim();
+    routes.iter().find(|r| r.name == name).cloned().ok_or_else(|| {
+        let names: Vec<&str> = routes.iter().map(|r| r.name.as_str()).collect();
+        if names.is_empty() {
+            "config.yaml sets no slack_asks routes".to_string()
+        } else {
+            format!("no Slack route is named \"{}\"; config.yaml has {}", name, names.join(", "))
+        }
+    })
+}
+
+/// The route an item goes to: the one it names (`Ask::route`) while
+/// config.yaml has it, else its session's.
+pub fn item_route<'a>(routes: &'a [SlackRoute], ask: &Ask, session_route: Option<&'a SlackRoute>) -> Option<&'a SlackRoute> {
+    ask.route.as_deref().and_then(|name| routes.iter().find(|r| r.name == name)).or(session_route)
+}
+
 /// The route the session in `dir` is pinned to, if any.
 pub fn pinned_route(dir: &Path) -> Option<String> {
     super::session::read_session(dir).ok().and_then(|d| d.slack_route)
@@ -2030,12 +2050,16 @@ pub struct RouteShown {
     /// Its open items not posted while the user is at the Mac.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+    /// Where its open items that name another route than the session's
+    /// (`--route`) go, by id: "Workspace #channel".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 impl RouteShown {
     pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>, also: Vec<String>) -> Self {
         match route {
-            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new() },
+            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new(), labels: BTreeMap::new() },
             Some(route) => Self {
                 route: Some(route.name.clone()),
                 label: Some(route.label()),
@@ -2044,6 +2068,7 @@ impl RouteShown {
                 also,
                 posted: BTreeMap::new(),
                 held: Vec::new(),
+                labels: BTreeMap::new(),
             },
         }
     }
@@ -2109,6 +2134,9 @@ pub struct Engine<S: Slack> {
     away: HashMap<String, Option<Away>>,
     /// Each session's open items this pass did not post for that.
     held: HashMap<String, Vec<String>>,
+    /// Per session, where its items that name another route go, for the
+    /// window (`RouteShown::labels`).
+    labels: HashMap<String, BTreeMap<String, String>>,
     /// Whether this pass left work for the next, which should come soon.
     pub behind: bool,
     /// What the threads taking clicks did with the cards (`clicks`).
@@ -2139,7 +2167,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: HashMap::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: HashMap::new(), away: HashMap::new(), held: HashMap::new(), labels: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -2256,6 +2284,7 @@ impl<S: Slack> Engine<S> {
                     let mut shown = RouteShown::of(route.as_ref(), route.as_ref().and_then(|r| state.routes.get(&r.name)), also);
                     shown.posted = state.posts.iter().filter(|p| p.session == session && !p.closed).map(|p| (p.ask.clone(), p.permalink.clone())).collect();
                     shown.held = self.held.remove(&session).unwrap_or_default();
+                    shown.labels = self.labels.remove(&session).unwrap_or_default();
                     (session, shown)
                 })
                 .collect(),
@@ -2461,6 +2490,7 @@ impl<S: Slack> Engine<S> {
         now: chrono::DateTime<chrono::Utc>,
     ) -> (HashMap<String, Option<SlackRoute>>, HashMap<String, Vec<String>>) {
         let hosted: Vec<String> = host.sessions();
+        self.labels.clear();
         let mut names: HashMap<String, String> = HashMap::new();
         let mut efforts: HashMap<String, Option<String>> = HashMap::new();
         let mut route_of: HashMap<String, Option<SlackRoute>> = HashMap::new();
@@ -2520,8 +2550,21 @@ impl<S: Slack> Engine<S> {
             };
             let turn = |kind: AskKind| (kind == AskKind::Approval) == first;
             let asks: Vec<Ask> = asks.into_iter().filter(|a| turn(a.kind)).collect();
-            if let Some(route) = route_of.get(&session).cloned().flatten() {
-                self.post_new(state, &session, from, &asks, &route, calls, now);
+            // Each item on its route: the session's, or the one it names.
+            let own = route_of.get(&session).cloned().flatten();
+            let mut by_route: Vec<(SlackRoute, Vec<Ask>)> = Vec::new();
+            for ask in &asks {
+                let Some(route) = item_route(&self.routes, ask, own.as_ref()) else { continue };
+                if own.as_ref().is_none_or(|o| o.name != route.name) && ask.is_open() {
+                    self.labels.entry(session.clone()).or_default().insert(ask.id.clone(), route.label());
+                }
+                match by_route.iter_mut().find(|(r, _)| r.name == route.name) {
+                    Some((_, group)) => group.push(ask.clone()),
+                    None => by_route.push((route.clone(), vec![ask.clone()])),
+                }
+            }
+            for (route, group) in &by_route {
+                self.post_new(state, &session, from, group, route, calls, now);
             }
             for index in 0..state.posts.len() {
                 if state.posts[index].session != session || !self.needs(&state.posts[index]) || !turn(state.posts[index].kind) {
@@ -4087,6 +4130,14 @@ pub enum SlackCommands {
     Route {
         #[arg(long)]
         json: bool,
+        /// Pin the session to this route, by its name in config.yaml, ahead
+        /// of every pattern: for a session that works for one brand while
+        /// patterns (or a requests channel that started it) send it to another
+        #[arg(long, value_name = "ROUTE", conflicts_with = "unpin")]
+        pin: Option<String>,
+        /// Take the session's pin off, so config.yaml's patterns choose its route again
+        #[arg(long)]
+        unpin: bool,
         /// Target session directory (default: this terminal's session, else the current directory)
         #[arg(long)]
         dir: Option<String>,
@@ -4199,8 +4250,30 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
         }
     };
     match command {
-        SlackCommands::Route { json, dir } => {
+        SlackCommands::Route { json, pin, unpin, dir } => {
             let dir = super::session_dir(dir.as_deref());
+            if pin.is_some() || unpin {
+                let key = PathBuf::from(crate::gui::hub::session_key(&dir.to_string_lossy()));
+                let to = match pin.as_deref().map(|name| named_route(&routes, name)).transpose() {
+                    Ok(to) => to.map(|r| r.name),
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        return 1;
+                    }
+                };
+                match super::session::pin_slack_route(&key, to.as_deref()) {
+                    Ok(before) if before == to => eprintln!("Unchanged: {}", to.as_deref().map_or("not pinned".to_string(), |r| format!("pinned to {}", r))),
+                    Ok(before) => eprintln!(
+                        "{}{}. Items already posted stay where they are; new ones go by the route below.",
+                        to.as_deref().map_or("Unpinned".to_string(), |r| format!("Pinned to {}", r)),
+                        before.map_or(String::new(), |b| format!(" (was pinned to {})", b))
+                    ),
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        return 1;
+                    }
+                }
+            }
             let (route, also) = if routes.is_empty() { (None, Vec::new()) } else { route_of_dir(&routes, &dir, effort(&dir).as_deref()) };
             if json {
                 let value = route.as_ref().map(|r| RouteJson { also: also.clone(), ..route_json(r, &state) });
