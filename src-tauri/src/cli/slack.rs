@@ -2785,7 +2785,8 @@ impl<S: Slack> Engine<S> {
             }
             // An approved command still running has its result to show.
             let closed = ask.as_ref().is_none_or(|a| !a.is_open() && !a.running());
-            if state.posts[index].answered_at.is_none() && ask.as_ref().is_none_or(|a| !a.is_open()) {
+            // A card closed before this was recorded keeps its `closed_at`.
+            if state.posts[index].answered_at.is_none() && !state.posts[index].closed && ask.as_ref().is_none_or(|a| !a.is_open()) {
                 state.posts[index].answered_at = Some(now.to_rfc3339());
                 self.save(state)?;
             }
