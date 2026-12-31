@@ -363,7 +363,7 @@ pub fn jira_base_url() -> Option<String> {
 
 /// A Jira site whose bare issue keys can be linked: its address and its
 /// projects' keys.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JiraSite {
     pub base: String,
     pub projects: Vec<String>,
@@ -378,8 +378,19 @@ pub fn jira_site() -> Option<JiraSite> {
     // last found: a failed refresh keeps it and tries again sooner.
     static SITE: Mutex<Option<(std::time::Instant, bool, Option<JiraSite>)>> = Mutex::new(None);
     static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = SITE.lock().clone();
     let now = std::time::Instant::now();
+    let held = {
+        let mut site = SITE.lock();
+        if site.is_none() {
+            // The site a window before this one found, so a restart's
+            // first cards link keys as they did; it counts as old, so it
+            // is looked up again at once.
+            let saved = std::fs::read(jira_site_path()).ok().and_then(|b| serde_json::from_slice::<JiraSite>(&b).ok());
+            let long_ago = now.checked_sub(std::time::Duration::from_secs(24 * 3600)).unwrap_or(now);
+            *site = saved.map(|s| (long_ago, true, Some(s)));
+        }
+        site.clone()
+    };
     use std::sync::atomic::Ordering;
     if look_again(held.as_ref().map(|(at, found, _)| (now - *at, *found)), LOOKING.load(Ordering::SeqCst)) && !LOOKING.swap(true, Ordering::SeqCst) {
         std::thread::spawn(|| {
@@ -387,12 +398,22 @@ pub fn jira_site() -> Option<JiraSite> {
             let site = std::panic::catch_unwind(look_up_jira_site).ok().flatten();
             let mut held = SITE.lock();
             let found = site.is_some();
+            if let Some(site) = site.as_ref() {
+                let path = jira_site_path();
+                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = serde_json::to_vec(site).map(|b| std::fs::write(&path, b));
+            }
             let kept = site.or_else(|| held.take().and_then(|(_, _, s)| s));
             *held = Some((std::time::Instant::now(), found, kept));
             LOOKING.store(false, Ordering::SeqCst);
         });
     }
     held.and_then(|(_, _, site)| site)
+}
+
+/// Where the last Jira site found is kept across window starts.
+fn jira_site_path() -> std::path::PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".local/state/twapp/jira-site.json")
 }
 
 /// Whether to start a lookup, given the last one's age and whether it found

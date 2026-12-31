@@ -966,7 +966,9 @@ in `config.yaml` sets at least one route.
     `UTF-8` stays text. `ticket::jira_site` holds the site and projects
     (every page of `jtk projects list`) and never waits on jtk: a missing or
     stale lookup (a day old, or ten minutes after a failure) runs in the
-    background while cards use the earlier result, or link no keys. The
+    background while cards use the earlier result, or link no keys; the
+    last site found is kept in `~/.local/state/twapp/jira-site.json`, so a
+    restarted window's first cards link as before. The
     rest stays escaped, so only an address or key twapp found becomes a
     link. Version numbers (three numbers) no address names stay text: in a
     session with a Slack route, `approval run` and `decision add` tell the
