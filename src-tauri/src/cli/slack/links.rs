@@ -1,6 +1,7 @@
 //! Web addresses in an item's text, as Slack links with short labels: a pull
 //! request as `repo#12`, a comparison of two versions as `repo 1.0…1.2`, a
-//! Jira issue as its key. Everything else in the text stays escaped, so an
+//! Jira issue as its key. A bare Jira key of a project on the Jira site jtk
+//! reads links to that issue too. Everything else in the text stays escaped, so an
 //! agent's text still cannot mention anyone or form a link of its own
 //! making: only an address twapp found becomes one, with a label twapp wrote.
 
@@ -101,26 +102,142 @@ pub fn link(url: &str) -> String {
     format!("<{}|{}>", escape(url), escape(&label(url)))
 }
 
+/// The Jira site whose bare issue keys become links: its address and its
+/// projects' keys, so `UTF-8` or `SHA-256` stays text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Jira {
+    pub base: String,
+    pub projects: Vec<String>,
+}
+
+impl Jira {
+    fn link(&self, key: &str) -> String {
+        format!("<{}/browse/{}|{}>", escape(&self.base), key, key)
+    }
+}
+
+/// The Jira site jtk reads, looked up once per process; none when jtk is
+/// missing or reads no site.
+fn jira() -> Option<&'static Jira> {
+    // Tests get the same cards on every machine, whatever jtk reads there.
+    if cfg!(test) {
+        return None;
+    }
+    static JIRA: std::sync::OnceLock<Option<Jira>> = std::sync::OnceLock::new();
+    JIRA.get_or_init(|| {
+        let base = crate::cli::ticket::jira_base_url()?;
+        let output = crate::gui::shell_env::run_tool_sync(&crate::gui::shell_env::TOOL_JTK, &["projects", "list", "--id"]).ok()?;
+        let projects: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|k| is_project_key(k)).map(String::from).collect();
+        (output.status.success() && !projects.is_empty()).then_some(Jira { base, projects })
+    })
+    .as_ref()
+}
+
+fn is_project_key(key: &str) -> bool {
+    key.len() >= 2 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The issue keys in `text` of `jira`'s projects, with where each starts:
+/// a word of its own (`MON-12`, `MON-12:`), not part of a longer one.
+fn keys<'a>(text: &'a str, jira: &Jira) -> Vec<(usize, &'a str)> {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.');
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_uppercase() && (i == 0 || !word(bytes[i - 1])) {
+            let project_end = i + bytes[i..].iter().take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || **b == b'_').count();
+            let digits = bytes[project_end + 1.min(bytes.len() - project_end)..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let end = project_end + 1 + digits;
+            let ends_word = end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || (bytes[end] == b'-' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)));
+            if bytes.get(project_end) == Some(&b'-') && digits > 0 && bytes[project_end + 1] != b'0' && ends_word && jira.projects.iter().any(|p| p == &text[i..project_end]) {
+                found.push((i, &text[i..end]));
+                i = end;
+                continue;
+            }
+            i = project_end.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
 /// `text` escaped, with each address in it a link, cut to fit `limit`
 /// characters once written, never cutting a link in half.
 pub fn linked(text: &str, limit: usize) -> String {
+    linked_with(text, limit, jira())
+}
+
+fn linked_with(text: &str, limit: usize, jira: Option<&Jira>) -> String {
     let whole = addresses(text);
-    super::fit(text, limit, |cut| write(cut, &whole))
+    let whole_keys: Vec<&str> = jira.map(|j| keys(text, j).into_iter().map(|(_, k)| k).collect()).unwrap_or_default();
+    super::fit(text, limit, |cut| write(cut, &whole, jira.map(|j| (j, whole_keys.as_slice()))))
 }
 
 /// `text` with each of its addresses that is one of `whole` (the uncut
-/// text's) a link: an address the cut shortened stays plain text.
-fn write(text: &str, whole: &[&str]) -> String {
+/// text's) a link, and each issue key of the uncut text's a link to `jira`:
+/// one the cut shortened stays plain text.
+fn write(text: &str, whole: &[&str], jira: Option<(&Jira, &[&str])>) -> String {
     let mut out = String::new();
     let mut rest = text;
+    let plain = |out: &mut String, part: &str| match jira {
+        Some((site, whole_keys)) => {
+            let mut from = 0;
+            for (at, key) in keys(part, site).into_iter().filter(|(_, k)| whole_keys.contains(k)) {
+                out.push_str(&escape(&part[from..at]));
+                out.push_str(&site.link(key));
+                from = at + key.len();
+            }
+            out.push_str(&escape(&part[from..]));
+        }
+        None => out.push_str(&escape(part)),
+    };
     for url in addresses(text).into_iter().filter(|u| whole.contains(u)) {
         let Some(at) = rest.find(url) else { continue };
-        out.push_str(&escape(&rest[..at]));
+        plain(&mut out, &rest[..at]);
         out.push_str(&link(url));
         rest = &rest[at + url.len()..];
     }
-    out.push_str(&escape(rest));
+    plain(&mut out, rest);
     out
+}
+
+/// The version numbers (`1.4.2`, `v10.0.660`) in `text` that no address in
+/// it names, so Slack shows them as text the user cannot open.
+pub fn unlinked_versions(text: &str) -> Vec<&str> {
+    let named: Vec<&str> = addresses(text);
+    let mut found: Vec<&str> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts = bytes[i].is_ascii_digit() && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'/' | b'-' | b'_' | b'@' | b'=')) || (i == 1 && bytes[0] == b'v') || (i >= 2 && bytes[i - 1] == b'v' && !bytes[i - 2].is_ascii_alphanumeric()));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let len = bytes[i..].iter().take_while(|b| b.is_ascii_digit() || **b == b'.').count();
+        let version = text[i..i + len].trim_end_matches('.');
+        let next = bytes.get(i + version.len()).copied();
+        let dots = version.matches('.').count();
+        if dots >= 2 && !version.contains("..") && !next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/') && !named.iter().any(|u| u.contains(version)) && !found.contains(&version) {
+            found.push(version);
+        }
+        i += len.max(1);
+    }
+    found
+}
+
+/// What to tell an agent whose text names versions with no address to open
+/// them, if any.
+pub fn version_hint(text: &str) -> Option<String> {
+    let versions = unlinked_versions(text);
+    (!versions.is_empty()).then(|| {
+        format!(
+            "Slack shows {} as plain text the user cannot open: name what a version change carries by its comparison's URL (https://github.com/<owner>/<repo>/compare/<from>...<to>, or the release's), as the twapp skill says.",
+            versions.join(", ")
+        )
+    })
 }
 
 /// Whether written text (from `linked`) links `url`.
@@ -146,6 +263,41 @@ pub fn listed<'a>(texts: impl IntoIterator<Item = &'a str>, keep: impl Fn(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn site() -> Jira {
+        Jira { base: "https://acme.atlassian.net".into(), projects: vec!["MON".into(), "INT".into()] }
+    }
+
+    #[test]
+    fn a_bare_key_of_a_known_project_links_to_its_issue() {
+        let out = linked_with("Ships MON-9433 (and INT-7), not UTF-8, SHA-256, XMON-1, MON-12a or MON-0.", 400, Some(&site()));
+        assert!(out.contains("<https://acme.atlassian.net/browse/MON-9433|MON-9433>"), "{}", out);
+        assert!(out.contains("<https://acme.atlassian.net/browse/INT-7|INT-7>"), "{}", out);
+        for plain in ["UTF-8", "SHA-256", "XMON-1", "MON-12a", "MON-0"] {
+            assert!(!out.contains(&format!("|{}>", plain)), "{} linked in {}", plain, out);
+        }
+    }
+
+    #[test]
+    fn a_key_inside_an_address_or_cut_short_is_not_linked_again() {
+        let out = linked_with("See https://acme.atlassian.net/browse/MON-5 and MON-5", 400, Some(&site()));
+        assert_eq!(out.matches("/browse/MON-5|").count(), 2, "{}", out);
+        assert!(out.contains("|MON-5 (acme)>"), "{}", out);
+        // A cut that shortens MON-9433 to MON-94 must not link MON-94.
+        let cut = write("Ships MON-94", &[], Some((&site(), &["MON-9433"])));
+        assert_eq!(cut, "Ships MON-94");
+        // No site: keys stay text.
+        assert_eq!(linked_with("MON-5", 100, None), "MON-5");
+    }
+
+    #[test]
+    fn versions_without_an_address_are_named() {
+        let text = "Deploys Holocron 10.0.660 (since v10.0.635), python 3.12, ip 10.0.0.1/8 \
+                    https://github.com/acme/api/compare/4.0.270...4.0.273 carries 4.0.273.";
+        assert_eq!(unlinked_versions(text), vec!["10.0.660", "10.0.635"]);
+        assert!(version_hint("all at https://github.com/acme/api/releases/tag/1.2.3, so 1.2.3").is_none());
+        assert!(version_hint("10.0.660").unwrap().contains("10.0.660"));
+    }
 
     #[test]
     fn addresses_are_found_without_their_punctuation() {

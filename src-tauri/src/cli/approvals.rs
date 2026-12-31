@@ -407,6 +407,9 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
     )?;
     super::hub_link::notify_changed();
     eprintln!("Asked for approval ({}); waiting up to {} minutes.", asked.id, minutes);
+    if let Some(hint) = super::slack::links::version_hint(&format!("{}\n{}", title, changes)) {
+        eprintln!("{}", hint);
+    }
     let harness = asks::anchor();
     let tell = |text: &str| tell(dir, &asked.id, text);
     let over = || (!asks::process_runs(harness)).then(|| "The session that asked has ended".to_string());

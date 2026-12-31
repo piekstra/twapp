@@ -959,8 +959,14 @@ in `config.yaml` sets at least one route.
     Jira, `project!12 (host)` for GitLab, else the whole host and the path
     cut). A label never hides where the link goes: only `github.com` drops
     out, and an address with a user name before its host or a path segment
-    a browser would resolve (`..`, `%2e`) is not given a short label. The
-    rest stays escaped, so only an address twapp found becomes a link;
+    a browser would resolve (`..`, `%2e`) is not given a short label. A
+    bare issue key (`KEY-12`, a word of its own) of a project on the Jira
+    site jtk reads (`jtk projects list`, looked up once per process) links
+    to that issue under its own text, so `UTF-8` stays text. The rest stays
+    escaped, so only an address or key twapp found becomes a link. Version
+    numbers no address names stay text: `approval run` and `decision` or
+    `action add` tell the agent so, asking for the comparison's URL
+    (`links::version_hint`);
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
   - the After and Ref notes, linked the same way, and a line linking the
