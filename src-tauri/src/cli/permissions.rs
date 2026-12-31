@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn default_permissions_file() -> PathBuf {
     dirs::home_dir()
@@ -123,91 +123,79 @@ pub fn cmd_sync(dir: Option<&str>) -> i32 {
         return 0;
     }
 
-    let claude_json = dirs::home_dir()
-        .expect("No home directory")
-        .join(".claude.json");
-    let dir_key = work_dir.to_string_lossy().to_string();
-
-    let result: Result<(), Box<dyn std::error::Error>> = (|| {
-        let mut data: serde_json::Value = if claude_json.exists() {
-            let content = std::fs::read_to_string(&claude_json)?;
-            serde_json::from_str(&content)?
-        } else {
-            serde_json::json!({})
-        };
-
-        let projects = data
-            .as_object_mut()
-            .unwrap()
-            .entry("projects")
-            .or_insert_with(|| serde_json::json!({}));
-        let project = projects
-            .as_object_mut()
-            .unwrap()
-            .entry(&dir_key)
-            .or_insert_with(|| serde_json::json!({}));
-
-        let mut existing: std::collections::BTreeSet<String> = project
-            .get("allowedTools")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut added = Vec::new();
-        for perm in &default_perms {
-            if existing.insert(perm.clone()) {
-                added.push(perm.clone());
-            }
-        }
-
-        if added.is_empty() {
+    match merge_into_project_settings(&work_dir, &default_perms) {
+        Ok(added) if added.is_empty() => {
             println!(
                 "All {} default permissions already present.",
                 default_perms.len()
             );
-            return Ok(());
+            0
         }
-
-        let sorted: Vec<serde_json::Value> = existing
-            .into_iter()
-            .map(serde_json::Value::String)
-            .collect();
-        project
-            .as_object_mut()
-            .unwrap()
-            .insert("allowedTools".to_string(), serde_json::Value::Array(sorted));
-
-        std::fs::write(&claude_json, serde_json::to_string_pretty(&data)?)?;
-
-        println!(
-            "Added {} permissions to {}:",
-            added.len(),
-            work_dir
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-        );
-        added.sort();
-        for perm in added.iter().take(10) {
-            println!("  + {}", perm);
+        Ok(mut added) => {
+            println!(
+                "Added {} permissions to {}:",
+                added.len(),
+                project_settings_file(&work_dir).display()
+            );
+            added.sort();
+            for perm in added.iter().take(10) {
+                println!("  + {}", perm);
+            }
+            if added.len() > 10 {
+                println!("  ... and {} more", added.len() - 10);
+            }
+            0
         }
-        if added.len() > 10 {
-            println!("  ... and {} more", added.len() - 10);
-        }
-        Ok(())
-    })();
-
-    match result {
-        Ok(()) => 0,
         Err(e) => {
             eprintln!("Error updating permissions: {}", e);
             1
         }
     }
+}
+
+fn project_settings_file(work_dir: &Path) -> PathBuf {
+    work_dir.join(".claude").join("settings.local.json")
+}
+
+/// Merge `perms` into `permissions.allow` of the session's `.claude/settings.local.json`,
+/// keeping every other setting and rule in the file, and return the rules it added.
+pub fn merge_into_project_settings(
+    work_dir: &Path,
+    perms: &[String],
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let settings_file = project_settings_file(work_dir);
+    let mut data: serde_json::Value = if settings_file.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&settings_file)?)?
+    } else {
+        serde_json::json!({})
+    };
+
+    let allow = data
+        .as_object_mut()
+        .ok_or("settings.local.json is not a JSON object")?
+        .entry("permissions")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("permissions in settings.local.json is not a JSON object")?
+        .entry("allow")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .ok_or("permissions.allow in settings.local.json is not a list")?;
+
+    let mut added = Vec::new();
+    for perm in perms {
+        if !allow.iter().any(|v| v.as_str() == Some(perm)) && !added.contains(perm) {
+            added.push(perm.clone());
+        }
+    }
+    if added.is_empty() {
+        return Ok(added);
+    }
+    allow.extend(added.iter().cloned().map(serde_json::Value::String));
+
+    std::fs::create_dir_all(settings_file.parent().unwrap())?;
+    std::fs::write(&settings_file, serde_json::to_string_pretty(&data)?)?;
+    Ok(added)
 }
 
 /// GUI-friendly: adds a permission and returns the updated list
@@ -227,4 +215,65 @@ pub fn remove_permission(pattern: &str) -> Result<Vec<String>, String> {
     let remaining: Vec<String> = perms.into_iter().filter(|p| p != pattern).collect();
     save_default_permissions(&remaining)?;
     Ok(remaining)
+}
+
+#[cfg(test)]
+mod project_settings_tests {
+    use super::*;
+
+    fn temp_work_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("twapp-perms-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read_settings(dir: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(project_settings_file(dir)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn creates_the_file_with_the_rules() {
+        let dir = temp_work_dir("create");
+        let added = merge_into_project_settings(&dir, &["Bash(gh:*)".into(), "Read".into()]).unwrap();
+        assert_eq!(added, vec!["Bash(gh:*)", "Read"]);
+        assert_eq!(read_settings(&dir), serde_json::json!({"permissions": {"allow": ["Bash(gh:*)", "Read"]}}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_other_settings_and_adds_only_missing_rules() {
+        let dir = temp_work_dir("merge");
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(
+            project_settings_file(&dir),
+            r#"{"model":"opus","permissions":{"allow":["Read"],"deny":["Bash(rm:*)"]}}"#,
+        )
+        .unwrap();
+        let added = merge_into_project_settings(&dir, &["Read".into(), "Bash(gh:*)".into()]).unwrap();
+        assert_eq!(added, vec!["Bash(gh:*)"]);
+        assert_eq!(
+            read_settings(&dir),
+            serde_json::json!({"model": "opus", "permissions": {"allow": ["Read", "Bash(gh:*)"], "deny": ["Bash(rm:*)"]}})
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn writes_nothing_when_every_rule_is_present() {
+        let dir = temp_work_dir("noop");
+        assert!(merge_into_project_settings(&dir, &[]).unwrap().is_empty());
+        assert!(!project_settings_file(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_file_it_cannot_merge_into_and_leaves_it_alone() {
+        let dir = temp_work_dir("bad");
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(project_settings_file(&dir), r#"{"permissions":{"allow":"Read"}}"#).unwrap();
+        assert!(merge_into_project_settings(&dir, &["Bash(gh:*)".into()]).is_err());
+        assert_eq!(read_settings(&dir), serde_json::json!({"permissions": {"allow": "Read"}}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

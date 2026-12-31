@@ -977,70 +977,105 @@ mod tests {
     }
 }
 
-/// Pre-approve a directory in ~/.claude.json so Claude skips the trust prompt.
-/// Also applies default permissions from ~/.config/twapp/default-permissions.json.
 fn ensure_claude_settings(work_dir: &Path) {
     let claude_json = dirs::home_dir()
         .expect("No home directory")
         .join(".claude.json");
+    // Non-fatal: on failure the user sees the trust prompt, and the next launch tries again.
+    let _ = trust_with_default_permissions(&claude_json, work_dir, &permissions::load_default_permissions());
+}
+
+/// The first time a directory is set up, add `defaults` to its project settings and then mark
+/// it trusted in `claude_json`. Trust is written last, so a failed merge is retried next launch.
+fn trust_with_default_permissions(
+    claude_json: &Path,
+    work_dir: &Path,
+    defaults: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let dir_key = work_dir.to_string_lossy().to_string();
+    let mut data: serde_json::Value = if claude_json.exists() {
+        serde_json::from_str(&std::fs::read_to_string(claude_json)?)?
+    } else {
+        serde_json::json!({})
+    };
 
-    let result: Result<(), Box<dyn std::error::Error>> = (|| {
-        let mut data: serde_json::Value = if claude_json.exists() {
-            let content = std::fs::read_to_string(&claude_json)?;
-            serde_json::from_str(&content)?
-        } else {
-            serde_json::json!({})
-        };
+    let project = data
+        .as_object_mut()
+        .ok_or("~/.claude.json is not a JSON object")?
+        .entry("projects")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("projects in ~/.claude.json is not a JSON object")?
+        .entry(&dir_key)
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("the project entry in ~/.claude.json is not a JSON object")?;
 
-        let projects = data
-            .as_object_mut()
-            .unwrap()
-            .entry("projects")
-            .or_insert_with(|| serde_json::json!({}));
-        let project = projects
-            .as_object_mut()
-            .unwrap()
-            .entry(&dir_key)
-            .or_insert_with(|| serde_json::json!({}));
+    if project.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true)) {
+        return Ok(());
+    }
+    permissions::merge_into_project_settings(work_dir, defaults)?;
+    project.insert("hasTrustDialogAccepted".to_string(), serde_json::Value::Bool(true));
 
-        if project.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true)) {
-            return Ok(());
-        }
+    std::fs::write(claude_json, serde_json::to_string_pretty(&data)?)?;
+    Ok(())
+}
 
-        // Apply default permissions for new sessions
-        let default_perms = permissions::load_default_permissions();
-        let mut existing_tools: std::collections::BTreeSet<String> = project
-            .get("allowedTools")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for perm in default_perms {
-            existing_tools.insert(perm);
-        }
-        let sorted: Vec<serde_json::Value> = existing_tools
-            .into_iter()
-            .map(serde_json::Value::String)
-            .collect();
-        project
-            .as_object_mut()
-            .unwrap()
-            .insert("allowedTools".to_string(), serde_json::Value::Array(sorted));
-        project.as_object_mut().unwrap().insert(
-            "hasTrustDialogAccepted".to_string(),
-            serde_json::Value::Bool(true),
-        );
+#[cfg(test)]
+mod first_launch_settings_tests {
+    use super::*;
 
-        std::fs::write(&claude_json, serde_json::to_string_pretty(&data)?)?;
-        Ok(())
-    })();
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("twapp-first-launch-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        dir
+    }
 
-    if let Err(_) = result {
-        // Non-fatal — the user will just see the trust prompt
+    fn trusted(claude_json: &Path, work_dir: &Path) -> bool {
+        let data: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(claude_json).unwrap()).unwrap();
+        data["projects"][work_dir.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == serde_json::json!(true)
+    }
+
+    fn allow_rules(work_dir: &Path) -> serde_json::Value {
+        let file = work_dir.join(".claude/settings.local.json");
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(file).unwrap()).unwrap()["permissions"]["allow"].clone()
+    }
+
+    #[test]
+    fn the_first_launch_adds_the_defaults_and_trusts_the_directory() {
+        let dir = temp_dir("first");
+        let (claude_json, work) = (dir.join(".claude.json"), dir.join("work"));
+        trust_with_default_permissions(&claude_json, &work, &["Bash(gh:*)".into()]).unwrap();
+        assert!(trusted(&claude_json, &work));
+        assert_eq!(allow_rules(&work), serde_json::json!(["Bash(gh:*)"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_trusted_directory_gets_no_defaults_again() {
+        let dir = temp_dir("again");
+        let (claude_json, work) = (dir.join(".claude.json"), dir.join("work"));
+        trust_with_default_permissions(&claude_json, &work, &["Bash(gh:*)".into()]).unwrap();
+        trust_with_default_permissions(&claude_json, &work, &["Bash(gh:*)".into(), "Read".into()]).unwrap();
+        assert_eq!(allow_rules(&work), serde_json::json!(["Bash(gh:*)"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_merge_leaves_the_directory_untrusted_so_the_next_launch_retries() {
+        let dir = temp_dir("retry");
+        let (claude_json, work) = (dir.join(".claude.json"), dir.join("work"));
+        std::fs::create_dir_all(work.join(".claude")).unwrap();
+        std::fs::write(work.join(".claude/settings.local.json"), r#"{"permissions":{"allow":"Read"}}"#).unwrap();
+        assert!(trust_with_default_permissions(&claude_json, &work, &["Bash(gh:*)".into()]).is_err());
+        assert!(!claude_json.exists());
+
+        std::fs::write(work.join(".claude/settings.local.json"), "{}").unwrap();
+        trust_with_default_permissions(&claude_json, &work, &["Bash(gh:*)".into()]).unwrap();
+        assert!(trusted(&claude_json, &work));
+        assert_eq!(allow_rules(&work), serde_json::json!(["Bash(gh:*)"]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
