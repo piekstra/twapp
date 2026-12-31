@@ -397,18 +397,26 @@ pub fn jira_site() -> Option<JiraSite> {
             // A lookup that panics still ends: the next one may start.
             let site = std::panic::catch_unwind(look_up_jira_site).ok().flatten();
             let mut held = SITE.lock();
-            let found = site.is_some();
             if let Some(site) = site.as_ref() {
+                // Not kept: a restarted window then links no keys until its
+                // own lookup ends.
                 let path = jira_site_path();
                 let _ = path.parent().map(std::fs::create_dir_all);
-                let _ = serde_json::to_vec(site).map(|b| std::fs::write(&path, b));
+                let _ = serde_json::to_vec(site).map(|b| super::fsutil::write_atomic(&path, &b));
             }
-            let kept = site.or_else(|| held.take().and_then(|(_, _, s)| s));
+            let (found, kept) = after_lookup(held.take().and_then(|(_, _, s)| s), site);
             *held = Some((std::time::Instant::now(), found, kept));
             LOOKING.store(false, Ordering::SeqCst);
         });
     }
     held.and_then(|(_, _, site)| site)
+}
+
+/// Whether a lookup found a site, and the site to use after it: the one it
+/// found, else the one found before, so one failed refresh takes no links
+/// off open cards.
+fn after_lookup(before: Option<JiraSite>, looked: Option<JiraSite>) -> (bool, Option<JiraSite>) {
+    (looked.is_some(), looked.or(before))
 }
 
 /// Where the last Jira site found is kept across window starts.
@@ -634,6 +642,14 @@ mod tests {
         assert!(!look_again(Some((m(5), false)), false));
         assert!(look_again(Some((m(10), false)), false));
         assert!(!look_again(None, true), "one is running");
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_site_found_before() {
+        let site = |base: &str| Some(JiraSite { base: base.into(), projects: vec!["OPS".into()] });
+        assert_eq!(after_lookup(site("https://old"), None), (false, site("https://old")));
+        assert_eq!(after_lookup(site("https://old"), site("https://new")), (true, site("https://new")));
+        assert_eq!(after_lookup(None, None), (false, None));
     }
 
     #[test]
