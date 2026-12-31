@@ -20,6 +20,7 @@ fn decision(options: &[&str]) -> Ask {
         attachments: Vec::new(),
         facts: Vec::new(),
         recommendation: None,
+        route: None,
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,
@@ -160,6 +161,23 @@ fn a_decision_shows_its_facts_as_a_table_and_marks_the_option_recommended() {
     let closed = closed_card(Some(&Ask { answer: Some("Kindle first".into()), status: AskStatus::Done, ..ask.clone() }), AskKind::Decision, None, from("s"), OWNER, None);
     let text = shown(&closed);
     assert!(text.contains(":white_check_mark: *2.* Kindle first\n:star: *3.* Both at once"), "the answer is checked, the recommendation still starred: {}", text);
+}
+
+#[test]
+fn a_context_folds_on_the_text_slack_shows_on_the_card_and_in_its_thread() {
+    let mut ask = decision(&["Yes", "No"]);
+    // Over FOLD_CHARS as written, under it once its bold is Slack's.
+    let bold = "**x** ".repeat(70);
+    ask.context = Some(format!("Intro.\n\n{}", bold.trim_end()));
+    assert!(ask.context.as_ref().unwrap().chars().count() > FOLD_CHARS);
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(!text.contains("this thread_"), "the card shows it whole: {}", text);
+    assert_eq!(context_reply(&ask), None, "so nothing goes to the thread");
+    // Over it in both: the card promises the thread, and the thread has it.
+    ask.context = Some(format!("Intro.\n\n{}", "word ".repeat(100)));
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains("_More on its way to this thread_"), "{}", text);
+    assert!(context_reply(&ask).is_some());
 }
 
 #[test]
@@ -1716,6 +1734,60 @@ fn an_answer_counts_only_from_the_owner_of_the_route_it_was_posted_on() {
 }
 
 #[test]
+fn an_item_that_names_a_route_goes_there_and_is_answered_by_its_owner() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    let mut personal = route("personal", "C0TEST0009", "U0PERSON01");
+    personal.efforts.clear();
+    engine.routes.push(personal);
+    engine.tick(&world.host, earlier());
+    let own = world.add(AskKind::Decision, "Which font?", &[]);
+    let other = world.add(AskKind::Decision, "Which cover for the other brand?", &["Blue", "Red"]);
+    asks::update(Path::new(&world.session), &other.id, |a| {
+        a.route = Some("personal".into());
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    let state = world.state();
+    let route_of = |id: &str| state.posts.iter().find(|p| p.ask == id).map(|p| p.route.clone());
+    assert_eq!(route_of(&own.id).as_deref(), Some("studio"), "the session's route for the rest");
+    assert_eq!(route_of(&other.id).as_deref(), Some("personal"));
+    assert!(slack.calls.borrow().contains(&"post C0TEST0009".to_string()));
+    let shown = world.host.shown.borrow().get(&world.session).cloned().unwrap();
+    assert_eq!(shown.route.as_deref(), Some("studio"));
+    assert_eq!(shown.labels.get(&other.id).map(String::as_str), Some("personal space #decisions"), "the window says where it went");
+    assert!(!shown.labels.contains_key(&own.id));
+
+    // The session's route owner does not answer it; the named route's does.
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000100.000001".into(), user: OWNER.into(), text: "1".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&other.id).is_open());
+    *slack.replies.borrow_mut() = vec![Reply { ts: "1790000100.000002".into(), user: "U0PERSON01".into(), text: "2".into() }];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&other.id).answer.as_deref(), Some("Red"));
+
+    // A route it names that config.yaml no longer has: posted nowhere, not
+    // on the session's route, and the window says why.
+    let lost = world.add(AskKind::Decision, "Which colour for the gone brand?", &["Blue", "Red"]);
+    asks::update(Path::new(&world.session), &lost.id, |a| {
+        a.route = Some("gone".into());
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.state().posts.iter().any(|p| p.ask == lost.id), "not posted to the session's route instead");
+    let shown = world.host.shown.borrow().get(&world.session).cloned().unwrap();
+    assert_eq!(shown.missing.get(&lost.id).map(String::as_str), Some("gone"));
+    engine.tick(&world.host, chrono::Utc::now());
+    let log = std::fs::read_to_string(log_path_for(&engine.state_path)).unwrap_or_default();
+    assert_eq!(log.matches("names route gone").count(), 1, "logged once: {}", log);
+}
+
+#[test]
 fn a_hung_route_leaves_the_others_running() {
     let world = World::new();
     let slack = FakeSlack::default();
@@ -1851,6 +1923,7 @@ fn slck_round_trip() {
         attachments: Vec::new(),
         facts: Vec::new(),
         recommendation: None,
+        route: None,
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,

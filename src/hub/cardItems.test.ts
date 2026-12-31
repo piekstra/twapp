@@ -82,6 +82,12 @@ it("says where an ask went", () => {
   expect(askWhere(decision, { ...slack, posted: { d: "https://example.slack.com/p1" } })).toEqual({ text: "Also in Slack: Studio #decisions", link: "https://example.slack.com/p1" });
   expect(askWhere(decision, { ...slack, posted: { d: null } })).toEqual({ text: "Also in Slack: Studio #decisions", link: undefined });
   expect(askWhere(ask("a", "action", 1), slack)).toBeNull();
+  // An item that names another route than its session's (`--route`).
+  const elsewhere = { ...slack, labels: { d: "Example Co #decisions" }, posted: { d: "https://example.slack.com/p2" } };
+  expect(askWhere(decision, elsewhere)).toEqual({ text: "Also in Slack: Example Co #decisions", link: "https://example.slack.com/p2" });
+  const unrouted = { route: null, label: null, state: "none" as const, error: null, labels: { d: "Example Co #decisions" }, held: ["d"] };
+  expect(askWhere(decision, { ...slack, missing: { d: "gone" } })?.text).toBe("Not in Slack: it names route gone, which config.yaml does not have");
+  expect(askWhere(decision, unrouted)?.text).toBe("Asked only here for now; goes to Slack (Example Co #decisions) when you are away");
 });
 
 const store = new Map<string, string>();

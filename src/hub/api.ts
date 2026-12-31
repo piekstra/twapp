@@ -186,6 +186,10 @@ export interface SlackRoute {
   posted?: Record<string, string | null>;
   /** Open items kept out of Slack while the user is at the Mac (`when: away`). */
   held?: string[];
+  /** Where open items that name another route than the session's go (`--route`), by id: "Workspace #channel". */
+  labels?: Record<string, string>;
+  /** Open items that name a route config.yaml does not have, by id, with that name: posted nowhere. */
+  missing?: Record<string, string>;
 }
 
 /** The check of old asks with their sessions, one session at a time. */
@@ -210,11 +214,14 @@ export interface AskCheckView {
  * and for what is never asked elsewhere. */
 export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text: string; link?: string } | null {
   if (ask.kind !== "decision" && ask.kind !== "approval") return null;
-  if (!slack?.route) return { text: "Asked only in this window" };
-  const label = slack.label ?? slack.route;
-  const link = slack.posted?.[ask.id];
+  const missing = slack?.missing?.[ask.id];
+  if (missing) return { text: `Not in Slack: it names route ${missing}, which config.yaml does not have` };
+  const own = slack?.labels?.[ask.id];
+  if (!slack?.route && !own) return { text: "Asked only in this window" };
+  const label = own ?? slack?.label ?? slack?.route ?? "";
+  const link = slack?.posted?.[ask.id];
   if (link !== undefined) return { text: `${isAskedOfTeammate(ask) ? "In Slack" : "Also in Slack"}: ${label}`, link: link ?? undefined };
-  if (slack.held?.includes(ask.id)) return { text: `Asked only here for now; goes to Slack (${label}) when you are away` };
+  if (slack?.held?.includes(ask.id)) return { text: `Asked only here for now; goes to Slack (${label}) when you are away` };
   return null;
 }
 
@@ -374,6 +381,8 @@ export interface Ask {
   dialog?: boolean;
   /** For a decision: the teammates it asks in Slack (`--ask`), whose answer closes it. */
   asked?: { id: string; name: string }[];
+  /** For a decision or an approval: the Slack route it names in place of its session's (`--route`). */
+  route?: string | null;
   /** For a follow-up: how large its agent judged it (`--size`); none is a regular session. */
   size?: FollowupSize | null;
 }
