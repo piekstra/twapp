@@ -375,30 +375,29 @@ pub struct JiraSite {
 /// ends the earlier result, or none, is returned.
 pub fn jira_site() -> Option<JiraSite> {
     static SITE: Mutex<Option<(std::time::Instant, Option<JiraSite>)>> = Mutex::new(None);
-    static LOOKING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = SITE.lock().clone();
     let now = std::time::Instant::now();
-    let mut looking = LOOKING.lock();
-    if look_again(held.as_ref().map(|(at, site)| (now - *at, site.is_some())), looking.map(|at| now - at)) {
-        *looking = Some(now);
+    use std::sync::atomic::Ordering;
+    if look_again(held.as_ref().map(|(at, site)| (now - *at, site.is_some())), LOOKING.load(Ordering::SeqCst)) && !LOOKING.swap(true, Ordering::SeqCst) {
         std::thread::spawn(|| {
-            let site = look_up_jira_site();
+            // A lookup that panics still ends: the next one may start.
+            let site = std::panic::catch_unwind(look_up_jira_site).ok().flatten();
             *SITE.lock() = Some((std::time::Instant::now(), site));
-            *LOOKING.lock() = None;
+            LOOKING.store(false, Ordering::SeqCst);
         });
     }
     held.and_then(|(_, site)| site)
 }
 
 /// Whether to start a lookup, given the last one's age and whether it found
-/// a site, and how long one has been running: a day after a site was found,
-/// ten minutes after none was, and never beside one running, unless that
-/// one has run five minutes (a jtk call that hangs, or a lookup that
-/// panicked, so it never ends).
-fn look_again(last: Option<(std::time::Duration, bool)>, running: Option<std::time::Duration>) -> bool {
-    use std::time::Duration;
-    let stale = last.is_none_or(|(age, found)| age >= Duration::from_secs(if found { 24 * 3600 } else { 600 }));
-    stale && running.is_none_or(|r| r >= Duration::from_secs(300))
+/// a site, and whether one is running: a day after a site was found, ten
+/// minutes after none was, and never beside one running. A lookup whose jtk
+/// call hangs cannot be stopped, so none is started beside it (jtk reads no
+/// stdin, so it cannot wait on a prompt); the earlier result stays in use.
+fn look_again(last: Option<(std::time::Duration, bool)>, running: bool) -> bool {
+    let stale = last.is_none_or(|(age, found)| age >= std::time::Duration::from_secs(if found { 24 * 3600 } else { 600 }));
+    stale && !running
 }
 
 /// `jira_site`'s lookup, waiting on jtk.
@@ -603,13 +602,12 @@ mod tests {
     fn the_jira_site_is_looked_up_again_after_a_day_or_ten_minutes_after_a_failure() {
         use std::time::Duration;
         let m = |minutes: u64| Duration::from_secs(minutes * 60);
-        assert!(look_again(None, None), "never looked up");
-        assert!(!look_again(Some((m(60), true)), None));
-        assert!(look_again(Some((m(24 * 60), true)), None));
-        assert!(!look_again(Some((m(5), false)), None));
-        assert!(look_again(Some((m(10), false)), None));
-        assert!(!look_again(None, Some(m(1))), "one is running");
-        assert!(look_again(None, Some(m(5))), "the running one hung");
+        assert!(look_again(None, false), "never looked up");
+        assert!(!look_again(Some((m(60), true)), false));
+        assert!(look_again(Some((m(24 * 60), true)), false));
+        assert!(!look_again(Some((m(5), false)), false));
+        assert!(look_again(Some((m(10), false)), false));
+        assert!(!look_again(None, true), "one is running");
     }
 
     #[test]
