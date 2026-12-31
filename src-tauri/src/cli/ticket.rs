@@ -374,20 +374,25 @@ pub struct JiraSite {
 /// background (kept a day, or ten minutes when it failed), and until it
 /// ends the earlier result, or none, is returned.
 pub fn jira_site() -> Option<JiraSite> {
-    static SITE: Mutex<Option<(std::time::Instant, Option<JiraSite>)>> = Mutex::new(None);
+    // When it was last looked up, whether that found a site, and the site
+    // last found: a failed refresh keeps it and tries again sooner.
+    static SITE: Mutex<Option<(std::time::Instant, bool, Option<JiraSite>)>> = Mutex::new(None);
     static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = SITE.lock().clone();
     let now = std::time::Instant::now();
     use std::sync::atomic::Ordering;
-    if look_again(held.as_ref().map(|(at, site)| (now - *at, site.is_some())), LOOKING.load(Ordering::SeqCst)) && !LOOKING.swap(true, Ordering::SeqCst) {
+    if look_again(held.as_ref().map(|(at, found, _)| (now - *at, *found)), LOOKING.load(Ordering::SeqCst)) && !LOOKING.swap(true, Ordering::SeqCst) {
         std::thread::spawn(|| {
             // A lookup that panics still ends: the next one may start.
             let site = std::panic::catch_unwind(look_up_jira_site).ok().flatten();
-            *SITE.lock() = Some((std::time::Instant::now(), site));
+            let mut held = SITE.lock();
+            let found = site.is_some();
+            let kept = site.or_else(|| held.take().and_then(|(_, _, s)| s));
+            *held = Some((std::time::Instant::now(), found, kept));
             LOOKING.store(false, Ordering::SeqCst);
         });
     }
-    held.and_then(|(_, site)| site)
+    held.and_then(|(_, _, site)| site)
 }
 
 /// Whether to start a lookup, given the last one's age and whether it found
