@@ -361,9 +361,47 @@ pub fn jira_base_url() -> Option<String> {
     Some(url)
 }
 
+/// A Jira site whose bare issue keys can be linked: its address and its
+/// projects' keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JiraSite {
+    pub base: String,
+    pub projects: Vec<String>,
+}
+
+/// The Jira site `jira_base_url` names, with jtk's projects, as last looked
+/// up; never waits on jtk. A missing or stale lookup starts one in the
+/// background (kept a day, or ten minutes when it failed), and until it
+/// ends the earlier result, or none, is returned.
+pub fn jira_site() -> Option<JiraSite> {
+    static SITE: Mutex<Option<(std::time::Instant, Option<JiraSite>)>> = Mutex::new(None);
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = SITE.lock().clone();
+    let stale = held.as_ref().is_none_or(|(at, site)| at.elapsed().as_secs() >= if site.is_some() { 24 * 3600 } else { 600 });
+    if stale && !LOOKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            let site = look_up_jira_site();
+            *SITE.lock() = Some((std::time::Instant::now(), site));
+            LOOKING.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    held.and_then(|(_, site)| site)
+}
+
+/// `jira_site`'s lookup, waiting on jtk.
+pub fn look_up_jira_site() -> Option<JiraSite> {
+    let base = jira_base_url()?;
+    let projects: Vec<String> = jira_project_keys()?.into_iter().filter(|k| is_project_key(k)).collect();
+    (!projects.is_empty()).then_some(JiraSite { base, projects })
+}
+
+fn is_project_key(key: &str) -> bool {
+    key.len() >= 2 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// The keys of every project on the Jira site jtk reads, following its
 /// pages; none when jtk fails.
-pub fn jira_project_keys() -> Option<Vec<String>> {
+fn jira_project_keys() -> Option<Vec<String>> {
     let mut keys = Vec::new();
     let mut token: Option<String> = None;
     // A site with more projects than this is cut, not read forever.
@@ -376,13 +414,18 @@ pub fn jira_project_keys() -> Option<Vec<String>> {
         if !output.status.success() {
             return None;
         }
-        keys.extend(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|k| !k.is_empty()).map(String::from));
+        keys.extend(project_keys(&String::from_utf8_lossy(&output.stdout)));
         token = next_page_token(&String::from_utf8_lossy(&output.stderr));
         if token.is_none() {
             break;
         }
     }
     Some(keys)
+}
+
+/// The keys `jtk projects list --id` prints, one a line.
+fn project_keys(stdout: &str) -> impl Iterator<Item = String> + '_ {
+    stdout.lines().map(str::trim).filter(|k| !k.is_empty()).map(String::from)
 }
 
 /// The next page's token from jtk's "More results available (next: N)".
@@ -544,9 +587,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_next_page_token_is_read_from_jtk() {
-        assert_eq!(next_page_token("More results available (next: 100)\n").as_deref(), Some("100"));
+    fn a_page_of_jtk_projects_is_read_with_the_next_page_token() {
+        let stdout = include_str!("../../tests/fixtures/jtk/projects_list_id_page.txt");
+        let stderr = include_str!("../../tests/fixtures/jtk/projects_list_id_page.stderr.txt");
+        assert_eq!(project_keys(stdout).collect::<Vec<_>>(), vec!["APP", "OPS", "WEB"]);
+        assert_eq!(next_page_token(stderr).as_deref(), Some("3"));
         assert_eq!(next_page_token(""), None);
+        assert!(is_project_key("OPS") && is_project_key("A1_B") && !is_project_key("ops") && !is_project_key("O"));
     }
 
     const ISSUE_FULL: &str = include_str!("../../tests/fixtures/jtk/issue_get_full.txt");

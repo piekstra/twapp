@@ -1415,7 +1415,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             if !new {
                 eprintln!("Updated the open {} with the same title.", kind.noun());
             }
-            if let Some(hint) = super::slack::links::version_hint(kind != AskKind::Followup && route.is_some(), &ask.title, ask.context.as_deref().unwrap_or_default()) {
+            if let Some(hint) = super::slack::links::version_hint(kind == AskKind::Decision && route.is_some(), &ask.title, ask.context.as_deref().unwrap_or_default()) {
                 eprintln!("{}", hint);
             }
             if wait_after {

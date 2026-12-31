@@ -961,14 +961,16 @@ in `config.yaml` sets at least one route.
     out, and an address with a user name before its host or a path segment
     a browser would resolve (`..`, `%2e`) is not given a short label. A
     bare issue key (`KEY-12`, a word of its own) of one of jtk's projects
-    (`ticket::jira_project_keys`, every page) links to that issue on the
-    site `ticket::jira_base_url` names (`config.yaml`'s `jira_base_url`, else
-    jtk's), under its own text, so `UTF-8` stays text; the lookup is kept a
-    day, or ten minutes when it failed. The rest stays escaped, so only an
-    address or key twapp found becomes a link. Version numbers no address
-    names stay text: in a session with a Slack route, `approval run` and
-    `decision` or `action add` tell the agent so, asking for the
-    comparison's URL (`links::version_hint`);
+    links to that issue on the site `ticket::jira_base_url` names
+    (`config.yaml`'s `jira_base_url`, else jtk's), under its own text, so
+    `UTF-8` stays text. `ticket::jira_site` holds the site and projects
+    (every page of `jtk projects list`) and never waits on jtk: a missing or
+    stale lookup (a day old, or ten minutes after a failure) runs in the
+    background while cards use the earlier result, or link no keys. The
+    rest stays escaped, so only an address or key twapp found becomes a
+    link. Version numbers (three numbers) no address names stay text: in a
+    session with a Slack route, `approval run` and `decision add` tell the
+    agent so, asking for the comparison's URL (`links::version_hint`);
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
   - the After and Ref notes, linked the same way, and a line linking the

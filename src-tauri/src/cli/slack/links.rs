@@ -102,13 +102,7 @@ pub fn link(url: &str) -> String {
     format!("<{}|{}>", escape(url), escape(&label(url)))
 }
 
-/// The Jira site whose bare issue keys become links: its address and its
-/// projects' keys, so `UTF-8` or `SHA-256` stays text.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Jira {
-    pub base: String,
-    pub projects: Vec<String>,
-}
+use crate::cli::ticket::JiraSite as Jira;
 
 impl Jira {
     fn link(&self, key: &str) -> String {
@@ -116,35 +110,14 @@ impl Jira {
     }
 }
 
-/// The Jira site whose keys link: the one `ticket::jira_base_url` names,
-/// with jtk's projects there. Looked up again after a day, or after ten
-/// minutes when the lookup failed, so a jtk signed in later is used.
+/// The Jira site to link keys to, from `ticket::jira_site`, which never
+/// waits on jtk.
 fn jira() -> Option<Jira> {
     // Tests get the same cards on every machine, whatever jtk reads there.
     if cfg!(test) {
         return None;
     }
-    static JIRA: parking_lot::Mutex<Option<(std::time::Instant, Option<Jira>)>> = parking_lot::Mutex::new(None);
-    let mut held = JIRA.lock();
-    if let Some((at, site)) = held.as_ref() {
-        let fresh = if site.is_some() { 24 * 3600 } else { 600 };
-        if at.elapsed().as_secs() < fresh {
-            return site.clone();
-        }
-    }
-    let site = look_up_jira();
-    *held = Some((std::time::Instant::now(), site.clone()));
-    site
-}
-
-fn look_up_jira() -> Option<Jira> {
-    let base = crate::cli::ticket::jira_base_url()?;
-    let projects: Vec<String> = crate::cli::ticket::jira_project_keys()?.into_iter().filter(|k| is_project_key(k)).collect();
-    (!projects.is_empty()).then_some(Jira { base, projects })
-}
-
-fn is_project_key(key: &str) -> bool {
-    key.len() >= 2 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    crate::cli::ticket::jira_site()
 }
 
 /// The issue keys in `text` of `jira`'s projects, with where each starts:
@@ -221,7 +194,9 @@ pub fn unlinked_versions(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let starts = bytes[i].is_ascii_digit() && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'/' | b'-' | b'_' | b'@' | b'=')) || (i == 1 && bytes[0] == b'v') || (i >= 2 && bytes[i - 1] == b'v' && !bytes[i - 2].is_ascii_alphanumeric()));
+        let before = |n: usize| i.checked_sub(n).map(|j| bytes[j]);
+        let free = |b: Option<u8>| b.is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-' | b'_' | b'@' | b'=')));
+        let starts = bytes[i].is_ascii_digit() && (free(before(1)) || (before(1) == Some(b'v') && free(before(2))));
         if !starts {
             i += 1;
             continue;
@@ -229,13 +204,28 @@ pub fn unlinked_versions(text: &str) -> Vec<&str> {
         let len = bytes[i..].iter().take_while(|b| b.is_ascii_digit() || **b == b'.').count();
         let version = text[i..i + len].trim_end_matches('.');
         let next = bytes.get(i + version.len()).copied();
-        let dots = version.matches('.').count();
-        if dots >= 2 && !version.contains("..") && !next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/') && !named.iter().any(|u| u.contains(version)) && !found.contains(&version) {
+        let parts: Vec<&str> = version.split('.').collect();
+        // Three numbers, so an address (`10.0.0.1`) or a date (`2026.12.31`) is no version.
+        let looks = parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) && parts[0].len() < 4;
+        if looks && !next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/') && !named.iter().any(|u| names_version(u, version)) && !found.contains(&version) {
             found.push(version);
         }
         i += len.max(1);
     }
     found
+}
+
+/// Whether `url` names `version` as a whole number, not part of a longer one.
+fn names_version(url: &str, version: &str) -> bool {
+    let b = url.as_bytes();
+    let digit = |j: Option<usize>| j.and_then(|j| b.get(j)).is_some_and(u8::is_ascii_digit);
+    url.match_indices(version).any(|(at, _)| {
+        let end = at + version.len();
+        // `...1.2.3` and `1.2.3...` name it; `11.2.3` and `1.2.30` do not.
+        let before = !digit(at.checked_sub(1)) && !(at.checked_sub(1).is_some_and(|j| b[j] == b'.') && digit(at.checked_sub(2)));
+        let after = !digit(Some(end)) && !(b.get(end) == Some(&b'.') && digit(Some(end + 1)));
+        before && after
+    })
 }
 
 /// What to tell an agent whose item, posted to Slack (`to_slack`), names
@@ -309,7 +299,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_jira_site_links_its_keys() {
-        let site = look_up_jira().expect("jtk reads a Jira site");
+        let site = crate::cli::ticket::look_up_jira_site().expect("jtk reads a Jira site");
         let key = format!("{}-1", site.projects[0]);
         let out = linked_with(&format!("Ships {} and UTF-8.", key), 400, Some(&site));
         eprintln!("{} projects; {}", site.projects.len(), out);
@@ -318,9 +308,10 @@ mod tests {
 
     #[test]
     fn versions_without_an_address_are_named() {
-        let text = "Deploys Holocron 10.0.660 (since v10.0.635), python 3.12, ip 10.0.0.1/8 \
-                    https://github.com/acme/api/compare/4.0.270...4.0.273 carries 4.0.273.";
-        assert_eq!(unlinked_versions(text), vec!["10.0.660", "10.0.635"]);
+        let text = "Deploys Holocron 10.0.660 (since v10.0.635), python 3.12, ip 10.0.0.1, on 2026.12.31, \
+                    https://github.com/acme/api/compare/4.0.270...4.0.273 carries 4.0.273, and 1.2.3 is not 11.2.30.";
+        assert_eq!(unlinked_versions(text), vec!["10.0.660", "10.0.635", "1.2.3", "11.2.30"]);
+        assert_eq!(unlinked_versions("https://github.com/acme/api/compare/1.2.30...1.2.31 then 1.2.3"), vec!["1.2.3"]);
         assert!(version_hint(true, "Ship 1.2.3", "all at https://github.com/acme/api/releases/tag/1.2.3").is_none());
         assert!(version_hint(true, "Deploy 10.0.660", "").unwrap().contains("10.0.660"));
         assert!(version_hint(false, "Deploy 10.0.660", "").is_none());
