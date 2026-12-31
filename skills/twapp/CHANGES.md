@@ -1,9 +1,12 @@
-<!-- instructions: c88892db72ef -->
+<!-- instructions: d994566d8dbc -->
 # Changes to twapp's instructions
 
 What changed in the twapp skill and in the session context twapp starts every agent with, newest first. The window tells each running session about the entries it has not heard of, once, when its agent is idle.
 
 Add an entry, one line under a dated heading, for every change an agent should act on. A wording fix only updates the digest on the first line; `cargo test` says when it is out of date. A heading is its entry's id, which the window keeps for each session: never reword or remove one.
+
+## 2026-12-31: blocker titles stay current
+- When what a blocker waits on changes (which items, which parties, in what order), rewrite its title with `twapp blocker update <id> --title`; other sessions and the window read the title, not the notes.
 
 ## 2026-12-31: answers written in several replies
 - The user's replies in a decision's thread written within 90 seconds of each other arrive as one answer, joined by blank lines (the first still picks an option by its number); later ones still reach you as later replies.
