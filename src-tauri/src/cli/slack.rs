@@ -1055,10 +1055,15 @@ pub fn named_route(routes: &[SlackRoute], name: &str) -> Result<SlackRoute, Stri
     })
 }
 
-/// The route an item goes to: the one it names (`Ask::route`) while
-/// config.yaml has it, else its session's.
-pub fn item_route<'a>(routes: &'a [SlackRoute], ask: &Ask, session_route: Option<&'a SlackRoute>) -> Option<&'a SlackRoute> {
-    ask.route.as_deref().and_then(|name| routes.iter().find(|r| r.name == name)).or(session_route)
+/// The route an item goes to: the one it names (`Ask::route`), else its
+/// session's. A route it names that config.yaml no longer has is the error,
+/// with its name: the item goes nowhere rather than to another brand's
+/// workspace.
+pub fn item_route<'a, 'b>(routes: &'a [SlackRoute], ask: &'b Ask, session_route: Option<&'a SlackRoute>) -> Result<Option<&'a SlackRoute>, &'b str> {
+    match ask.route.as_deref() {
+        Some(name) => routes.iter().find(|r| r.name == name).map(Some).ok_or(name),
+        None => Ok(session_route),
+    }
 }
 
 /// The route the session in `dir` is pinned to, if any.
@@ -2054,12 +2059,16 @@ pub struct RouteShown {
     /// (`--route`) go, by id: "Workspace #channel".
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// Its open items that name a route config.yaml does not have, by id,
+    /// with that name: they are not posted anywhere.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing: BTreeMap<String, String>,
 }
 
 impl RouteShown {
     pub fn of(route: Option<&SlackRoute>, state: Option<&RouteState>, also: Vec<String>) -> Self {
         match route {
-            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new(), labels: BTreeMap::new() },
+            None => Self { route: None, label: None, state: "none".into(), error: None, also: Vec::new(), posted: BTreeMap::new(), held: Vec::new(), labels: BTreeMap::new(), missing: BTreeMap::new() },
             Some(route) => Self {
                 route: Some(route.name.clone()),
                 label: Some(route.label()),
@@ -2069,6 +2078,7 @@ impl RouteShown {
                 posted: BTreeMap::new(),
                 held: Vec::new(),
                 labels: BTreeMap::new(),
+                missing: BTreeMap::new(),
             },
         }
     }
@@ -2137,6 +2147,10 @@ pub struct Engine<S: Slack> {
     /// Per session, where its items that name another route go, for the
     /// window (`RouteShown::labels`).
     labels: HashMap<String, BTreeMap<String, String>>,
+    /// Per session, its open items that name a route config.yaml does not
+    /// have, with that name (`RouteShown::missing`), and those logged.
+    missing: HashMap<String, BTreeMap<String, String>>,
+    missing_logged: BTreeSet<(String, String)>,
     /// Whether this pass left work for the next, which should come soon.
     pub behind: bool,
     /// What the threads taking clicks did with the cards (`clicks`).
@@ -2167,7 +2181,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: HashMap::new(), away: HashMap::new(), held: HashMap::new(), labels: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: HashMap::new(), away: HashMap::new(), held: HashMap::new(), labels: HashMap::new(), missing: HashMap::new(), missing_logged: BTreeSet::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -2285,6 +2299,7 @@ impl<S: Slack> Engine<S> {
                     shown.posted = state.posts.iter().filter(|p| p.session == session && !p.closed).map(|p| (p.ask.clone(), p.permalink.clone())).collect();
                     shown.held = self.held.remove(&session).unwrap_or_default();
                     shown.labels = self.labels.remove(&session).unwrap_or_default();
+                    shown.missing = self.missing.remove(&session).unwrap_or_default();
                     (session, shown)
                 })
                 .collect(),
@@ -2491,6 +2506,7 @@ impl<S: Slack> Engine<S> {
     ) -> (HashMap<String, Option<SlackRoute>>, HashMap<String, Vec<String>>) {
         let hosted: Vec<String> = host.sessions();
         self.labels.clear();
+        self.missing.clear();
         let mut names: HashMap<String, String> = HashMap::new();
         let mut efforts: HashMap<String, Option<String>> = HashMap::new();
         let mut route_of: HashMap<String, Option<SlackRoute>> = HashMap::new();
@@ -2554,7 +2570,19 @@ impl<S: Slack> Engine<S> {
             let own = route_of.get(&session).cloned().flatten();
             let mut by_route: Vec<(SlackRoute, Vec<Ask>)> = Vec::new();
             for ask in &asks {
-                let Some(route) = item_route(&self.routes, ask, own.as_ref()) else { continue };
+                let route = match item_route(&self.routes, ask, own.as_ref()) {
+                    Ok(Some(route)) => route,
+                    Ok(None) => continue,
+                    Err(name) => {
+                        if ask.is_open() {
+                            self.missing.entry(session.clone()).or_default().insert(ask.id.clone(), name.to_string());
+                            if self.missing_logged.insert((session.clone(), ask.id.clone())) {
+                                log_line(&self.state_path, &format!("{} {} from {} names route {}, which config.yaml does not have; not posted", ask.kind.noun(), ask.id, session, name));
+                            }
+                        }
+                        continue;
+                    }
+                };
                 if own.as_ref().is_none_or(|o| o.name != route.name) && ask.is_open() {
                     self.labels.entry(session.clone()).or_default().insert(ask.id.clone(), route.label());
                 }

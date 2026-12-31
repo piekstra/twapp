@@ -738,6 +738,8 @@ mod tests {
         let png = d.join("plan.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         let files = asks::attachment_paths(&[png.to_string_lossy().to_string()], &d).unwrap();
+        let routed = ask_for(&d, Request { route: Some("brand-b".into()), ..request("make routed") }).unwrap();
+        assert_eq!(routed.route.as_deref(), Some("brand-b"), "--route is kept on the request");
         let asked = ask_for(&d, Request { attachments: files, ..request("make release") }).unwrap();
         let root = asks::staging_dir(&d, &asked.id).unwrap();
         assert_eq!(asked.attachments.len(), 1);

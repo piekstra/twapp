@@ -628,6 +628,28 @@ pub fn pin_slack_route(work_dir: &Path, route: Option<&str>) -> Result<Option<St
     Ok(before)
 }
 
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[test]
+    fn a_session_is_pinned_to_a_route_and_unpinned() {
+        let dir = std::env::temp_dir().join(format!("twapp-pin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = serde_json::json!({"session_id": "", "name": "Sales channel", "color": "", "claude_cwd": "", "created": "2026-01-01T00:00:00Z", "slack_route": "brand-a"});
+        std::fs::write(dir.join(".twapp-session.json"), data.to_string()).unwrap();
+        assert_eq!(pin_slack_route(&dir, Some("brand-b")).unwrap().as_deref(), Some("brand-a"));
+        assert_eq!(read_session(&dir).unwrap().slack_route.as_deref(), Some("brand-b"));
+        let written = std::fs::metadata(dir.join(".twapp-session.json")).unwrap().modified().unwrap();
+        assert_eq!(pin_slack_route(&dir, Some("brand-b")).unwrap().as_deref(), Some("brand-b"), "the same pin again");
+        assert_eq!(std::fs::metadata(dir.join(".twapp-session.json")).unwrap().modified().unwrap(), written, "is not written again");
+        assert_eq!(pin_slack_route(&dir, None).unwrap().as_deref(), Some("brand-b"));
+        assert_eq!(read_session(&dir).unwrap().slack_route, None);
+        assert_eq!(read_session(&dir).unwrap().name, "Sales channel", "the rest stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// List a session under `starter` only if it still has no starter and was
 /// not taken out of a group: what `twapp group --backfill` found may be
 /// minutes old by the time it writes. Returns whether it changed.

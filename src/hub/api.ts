@@ -188,6 +188,8 @@ export interface SlackRoute {
   held?: string[];
   /** Where open items that name another route than the session's go (`--route`), by id: "Workspace #channel". */
   labels?: Record<string, string>;
+  /** Open items that name a route config.yaml does not have, by id, with that name: posted nowhere. */
+  missing?: Record<string, string>;
 }
 
 /** The check of old asks with their sessions, one session at a time. */
@@ -212,6 +214,8 @@ export interface AskCheckView {
  * and for what is never asked elsewhere. */
 export function askWhere(ask: Ask, slack: SlackRoute | null | undefined): { text: string; link?: string } | null {
   if (ask.kind !== "decision" && ask.kind !== "approval") return null;
+  const missing = slack?.missing?.[ask.id];
+  if (missing) return { text: `Not in Slack: it names route ${missing}, which config.yaml does not have` };
   const own = slack?.labels?.[ask.id];
   if (!slack?.route && !own) return { text: "Asked only in this window" };
   const label = own ?? slack?.label ?? slack?.route ?? "";

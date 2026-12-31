@@ -691,6 +691,8 @@ pub struct Fields {
     /// For a decision: the Slack route it goes to, checked by
     /// `slack::named_route`. None keep the item's.
     pub route: Option<String>,
+    /// Send the item to its session's route again.
+    pub clear_route: bool,
 }
 
 /// The context with the line saying where to approve on GitHub, once.
@@ -1059,7 +1061,9 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if fields.size.is_some() {
                 existing.size = fields.size;
             }
-            if fields.route.is_some() {
+            if fields.clear_route {
+                existing.route = None;
+            } else if fields.route.is_some() {
                 existing.route = fields.route;
             }
             if let Some(on) = fields.on_github {
@@ -1333,6 +1337,9 @@ pub enum AskCommands {
         /// comes from that route's owner.
         #[arg(long)]
         route: Option<String>,
+        /// Send the item to the session's own route again (when adding it again)
+        #[arg(long, conflicts_with = "route")]
+        no_route: bool,
         /// Ask a teammate instead of the user (decisions; repeat for each):
         /// a name, or user id, from the `people:` of the session's Slack
         /// route. The decision is posted to the route at once, mentioning
@@ -1495,7 +1502,8 @@ pub(super) fn print_ask(a: &Ask) {
         }
     }
     if let Some(route) = &a.route {
-        println!("          route: {}", route);
+        let known = super::config::get_slack_routes().iter().any(|r| r.name == *route);
+        println!("          route: {}{}", route, if known { "" } else { " (not in config.yaml: not posted to Slack)" });
     }
     if let Some(c) = &a.command {
         println!("          run: {}", c);
@@ -1529,7 +1537,7 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, route: item_route, facts, no_fact, recommend, why, no_recommend, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, route: item_route, no_route, facts, no_fact, recommend, why, no_recommend, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
             if kind != AskKind::Followup && size.is_some() {
                 return Err("--size is for follow-ups".into());
             }
@@ -1569,7 +1577,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             let dir = resolve_dir(dir.as_deref());
             let routes = super::config::get_slack_routes();
             let effort = super::hosted_effort(&dir);
-            if kind != AskKind::Decision && item_route.is_some() {
+            if kind != AskKind::Decision && (item_route.is_some() || no_route) {
                 return Err(format!("--route is for decisions{}", if kind == AskKind::Action { ": an action is shown only in the window" } else { "" }));
             }
             let named = item_route.as_deref().map(|name| super::slack::named_route(&routes, name)).transpose()?;
@@ -1609,7 +1617,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                 }
                 _ => None,
             };
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size, route: named.map(|r| r.name), facts, clear_facts: no_fact, recommend, why, clear_recommendation: no_recommend })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size, route: named.map(|r| r.name), clear_route: no_route, facts, clear_facts: no_fact, recommend, why, clear_recommendation: no_recommend })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1769,6 +1777,17 @@ mod tests {
         let d = std::env::temp_dir().join(format!("twapp-asks-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn an_items_route_is_kept_until_given_another_or_taken_off() {
+        let d = dir();
+        let (ask, _) = add(&d, AskKind::Decision, "Which cover?", Fields { route: Some("brand-b".into()), ..Default::default() }).unwrap();
+        assert_eq!(ask.route.as_deref(), Some("brand-b"));
+        let (kept, _) = add(&d, AskKind::Decision, "Which cover?", Fields { context: Some("more".into()), ..Default::default() }).unwrap();
+        assert_eq!(kept.route.as_deref(), Some("brand-b"), "adding it again without --route keeps it");
+        let (back, _) = add(&d, AskKind::Decision, "Which cover?", Fields { clear_route: true, ..Default::default() }).unwrap();
+        assert_eq!(back.route, None, "--no-route sends it to the session's route again");
     }
 
     #[test]
@@ -2046,6 +2065,7 @@ mod tests {
             no_fact,
             no_recommend: false,
             route: None,
+            no_route: false,
             ask: vec![],
             on_github: None,
             size: None,
@@ -2068,11 +2088,11 @@ mod tests {
             options.clear();
         }
         assert_eq!(run_command(AskKind::Action, action), 1, "--recommend on an action");
-        for (kind, name) in [(AskKind::Action, "studio"), (AskKind::Decision, "no-such-route-in-any-config")] {
+        for (kind, name) in [(AskKind::Action, "studio"), (AskKind::Followup, "studio"), (AskKind::Decision, "no-such-route-in-any-config")] {
             let mut routed = cmd(vec![], None, None, false);
             if let AskCommands::Add { route, options, .. } = &mut routed {
                 *route = Some(name.into());
-                if kind == AskKind::Action {
+                if kind != AskKind::Decision {
                     options.clear();
                 }
             }
@@ -2101,6 +2121,7 @@ mod tests {
                     no_fact: false,
                     no_recommend: false,
                     route: None,
+                    no_route: false,
                     ask: vec!["Dana".into()],
                     on_github: None,
                     size: None,
@@ -2178,6 +2199,7 @@ mod tests {
             no_fact: false,
             no_recommend: false,
             route: None,
+            no_route: false,
             ask: vec![],
             on_github: None,
             size: None,

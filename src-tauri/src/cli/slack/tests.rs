@@ -1769,6 +1769,22 @@ fn an_item_that_names_a_route_goes_there_and_is_answered_by_its_owner() {
     engine.polled.clear();
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.ask(&other.id).answer.as_deref(), Some("Red"));
+
+    // A route it names that config.yaml no longer has: posted nowhere, not
+    // on the session's route, and the window says why.
+    let lost = world.add(AskKind::Decision, "Which colour for the gone brand?", &["Blue", "Red"]);
+    asks::update(Path::new(&world.session), &lost.id, |a| {
+        a.route = Some("gone".into());
+        Ok(())
+    })
+    .unwrap();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(!world.state().posts.iter().any(|p| p.ask == lost.id), "not posted to the session's route instead");
+    let shown = world.host.shown.borrow().get(&world.session).cloned().unwrap();
+    assert_eq!(shown.missing.get(&lost.id).map(String::as_str), Some("gone"));
+    engine.tick(&world.host, chrono::Utc::now());
+    let log = std::fs::read_to_string(log_path_for(&engine.state_path)).unwrap_or_default();
+    assert_eq!(log.matches("names route gone").count(), 1, "logged once: {}", log);
 }
 
 #[test]
