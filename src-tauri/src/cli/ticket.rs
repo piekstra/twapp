@@ -361,6 +361,37 @@ pub fn jira_base_url() -> Option<String> {
     Some(url)
 }
 
+/// The keys of every project on the Jira site jtk reads, following its
+/// pages; none when jtk fails.
+pub fn jira_project_keys() -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut token: Option<String> = None;
+    // A site with more projects than this is cut, not read forever.
+    for _ in 0..50 {
+        let mut args = vec!["projects", "list", "--id", "--max", "100"];
+        if let Some(t) = token.as_deref() {
+            args.extend(["--next-page-token", t]);
+        }
+        let output = run_tool_sync(&TOOL_JTK, &args).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        keys.extend(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|k| !k.is_empty()).map(String::from));
+        token = next_page_token(&String::from_utf8_lossy(&output.stderr));
+        if token.is_none() {
+            break;
+        }
+    }
+    Some(keys)
+}
+
+/// The next page's token from jtk's "More results available (next: N)".
+fn next_page_token(stderr: &str) -> Option<String> {
+    let rest = stderr.split("(next: ").nth(1)?;
+    let token = rest.split(')').next()?.trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
 /// Create a Jira ticket and return its key.
 pub fn create_jira_ticket(
     project: &str,
@@ -511,6 +542,12 @@ pub fn fetch_github_issue(identifier: &str, default_repo: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_page_token_is_read_from_jtk() {
+        assert_eq!(next_page_token("More results available (next: 100)\n").as_deref(), Some("100"));
+        assert_eq!(next_page_token(""), None);
+    }
 
     const ISSUE_FULL: &str = include_str!("../../tests/fixtures/jtk/issue_get_full.txt");
     const ISSUE_SPARSE: &str = include_str!("../../tests/fixtures/jtk/issue_get_sparse.txt");

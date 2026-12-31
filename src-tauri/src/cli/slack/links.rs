@@ -116,21 +116,31 @@ impl Jira {
     }
 }
 
-/// The Jira site jtk reads, looked up once per process; none when jtk is
-/// missing or reads no site.
-fn jira() -> Option<&'static Jira> {
+/// The Jira site whose keys link: the one `ticket::jira_base_url` names,
+/// with jtk's projects there. Looked up again after a day, or after ten
+/// minutes when the lookup failed, so a jtk signed in later is used.
+fn jira() -> Option<Jira> {
     // Tests get the same cards on every machine, whatever jtk reads there.
     if cfg!(test) {
         return None;
     }
-    static JIRA: std::sync::OnceLock<Option<Jira>> = std::sync::OnceLock::new();
-    JIRA.get_or_init(|| {
-        let base = crate::cli::ticket::jira_base_url()?;
-        let output = crate::gui::shell_env::run_tool_sync(&crate::gui::shell_env::TOOL_JTK, &["projects", "list", "--id"]).ok()?;
-        let projects: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|k| is_project_key(k)).map(String::from).collect();
-        (output.status.success() && !projects.is_empty()).then_some(Jira { base, projects })
-    })
-    .as_ref()
+    static JIRA: parking_lot::Mutex<Option<(std::time::Instant, Option<Jira>)>> = parking_lot::Mutex::new(None);
+    let mut held = JIRA.lock();
+    if let Some((at, site)) = held.as_ref() {
+        let fresh = if site.is_some() { 24 * 3600 } else { 600 };
+        if at.elapsed().as_secs() < fresh {
+            return site.clone();
+        }
+    }
+    let site = look_up_jira();
+    *held = Some((std::time::Instant::now(), site.clone()));
+    site
+}
+
+fn look_up_jira() -> Option<Jira> {
+    let base = crate::cli::ticket::jira_base_url()?;
+    let projects: Vec<String> = crate::cli::ticket::jira_project_keys()?.into_iter().filter(|k| is_project_key(k)).collect();
+    (!projects.is_empty()).then_some(Jira { base, projects })
 }
 
 fn is_project_key(key: &str) -> bool {
@@ -166,7 +176,7 @@ fn keys<'a>(text: &'a str, jira: &Jira) -> Vec<(usize, &'a str)> {
 /// `text` escaped, with each address in it a link, cut to fit `limit`
 /// characters once written, never cutting a link in half.
 pub fn linked(text: &str, limit: usize) -> String {
-    linked_with(text, limit, jira())
+    linked_with(text, limit, jira().as_ref())
 }
 
 fn linked_with(text: &str, limit: usize, jira: Option<&Jira>) -> String {
@@ -228,9 +238,14 @@ pub fn unlinked_versions(text: &str) -> Vec<&str> {
     found
 }
 
-/// What to tell an agent whose text names versions with no address to open
-/// them, if any.
-pub fn version_hint(text: &str) -> Option<String> {
+/// What to tell an agent whose item, posted to Slack (`to_slack`), names
+/// versions in its title or context with no address to open them, if any.
+pub fn version_hint(to_slack: bool, title: &str, context: &str) -> Option<String> {
+    if !to_slack {
+        return None;
+    }
+    let text = format!("{}\n{}", title, context);
+    let text = text.as_str();
     let versions = unlinked_versions(text);
     (!versions.is_empty()).then(|| {
         format!(
@@ -290,13 +305,25 @@ mod tests {
         assert_eq!(linked_with("OPS-5", 100, None), "OPS-5");
     }
 
+    /// Reads the real Jira site through jtk: `cargo test --lib -- --ignored live_jira`.
+    #[test]
+    #[ignore]
+    fn live_jira_site_links_its_keys() {
+        let site = look_up_jira().expect("jtk reads a Jira site");
+        let key = format!("{}-1", site.projects[0]);
+        let out = linked_with(&format!("Ships {} and UTF-8.", key), 400, Some(&site));
+        eprintln!("{} projects; {}", site.projects.len(), out);
+        assert!(out.contains(&format!("{}/browse/{}|{}>", site.base, key, key)), "{}", out);
+    }
+
     #[test]
     fn versions_without_an_address_are_named() {
         let text = "Deploys Holocron 10.0.660 (since v10.0.635), python 3.12, ip 10.0.0.1/8 \
                     https://github.com/acme/api/compare/4.0.270...4.0.273 carries 4.0.273.";
         assert_eq!(unlinked_versions(text), vec!["10.0.660", "10.0.635"]);
-        assert!(version_hint("all at https://github.com/acme/api/releases/tag/1.2.3, so 1.2.3").is_none());
-        assert!(version_hint("10.0.660").unwrap().contains("10.0.660"));
+        assert!(version_hint(true, "Ship 1.2.3", "all at https://github.com/acme/api/releases/tag/1.2.3").is_none());
+        assert!(version_hint(true, "Deploy 10.0.660", "").unwrap().contains("10.0.660"));
+        assert!(version_hint(false, "Deploy 10.0.660", "").is_none());
     }
 
     #[test]

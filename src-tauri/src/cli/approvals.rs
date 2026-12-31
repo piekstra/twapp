@@ -407,7 +407,9 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
     )?;
     super::hub_link::notify_changed();
     eprintln!("Asked for approval ({}); waiting up to {} minutes.", asked.id, minutes);
-    if let Some(hint) = super::slack::links::version_hint(&format!("{}\n{}", title, changes)) {
+    let routes = super::config::get_slack_routes();
+    let to_slack = super::slack::route_of_dir(&routes, dir, super::hosted_effort(dir).as_deref()).0.is_some();
+    if let Some(hint) = super::slack::links::version_hint(to_slack, title, changes) {
         eprintln!("{}", hint);
     }
     let harness = asks::anchor();

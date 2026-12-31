@@ -960,13 +960,15 @@ in `config.yaml` sets at least one route.
     cut). A label never hides where the link goes: only `github.com` drops
     out, and an address with a user name before its host or a path segment
     a browser would resolve (`..`, `%2e`) is not given a short label. A
-    bare issue key (`KEY-12`, a word of its own) of a project on the Jira
-    site jtk reads (`jtk projects list`, looked up once per process) links
-    to that issue under its own text, so `UTF-8` stays text. The rest stays
-    escaped, so only an address or key twapp found becomes a link. Version
-    numbers no address names stay text: `approval run` and `decision` or
-    `action add` tell the agent so, asking for the comparison's URL
-    (`links::version_hint`);
+    bare issue key (`KEY-12`, a word of its own) of one of jtk's projects
+    (`ticket::jira_project_keys`, every page) links to that issue on the
+    site `ticket::jira_base_url` names (`config.yaml`'s `jira_base_url`, else
+    jtk's), under its own text, so `UTF-8` stays text; the lookup is kept a
+    day, or ten minutes when it failed. The rest stays escaped, so only an
+    address or key twapp found becomes a link. Version numbers no address
+    names stay text: in a session with a Slack route, `approval run` and
+    `decision` or `action add` tell the agent so, asking for the
+    comparison's URL (`links::version_hint`);
   - the options numbered as fields, ten per section and at most thirty;
   - an approval's command, or the start of a long one, and its directory;
   - the After and Ref notes, linked the same way, and a line linking the
@@ -985,7 +987,7 @@ in `config.yaml` sets at least one route.
   The card's plain `text`, which notifications show, names the kind, the
   session and the title and carries the mention. Agent text is escaped
   (`&`, `<`, `>`), so it cannot mention anyone or form a link of its own
-  (only an address `links.rs` found becomes one, with twapp's label), and every
+  (only an address or issue key `links.rs` found becomes one, with twapp's label), and every
   field is cut to Block Kit's limits after escaping, never inside an escape;
   an option's room leaves out its number, its answer mark and the "and N
   more" after the thirtieth. `Card::over_limits` checks the assembled card
