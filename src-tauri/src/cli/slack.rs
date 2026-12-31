@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 
 use super::approvals;
 use super::asks::{self, Ask, AskKind, AskStatus, LaterReply};
-use super::config::{SlackRoute, SlackWhen};
+use super::config::{SlackFollowUps, SlackRoute, SlackWhen};
 use super::presence::{Away, Signals};
 
 pub mod clicks;
@@ -397,21 +397,39 @@ const FOLLOW_UP_MINUTES: i64 = 60;
 /// follow it: the item's time and the close come from different clocks.
 const FOLLOW_UP_SKEW_MINUTES: i64 = 1;
 
-/// The thread a new approval request from `session` on `route` goes in:
-/// that of the session's latest approval card there that closed at most
-/// `FOLLOW_UP_MINUTES` before the request was made, so a command asked again
-/// after a denial, or the next try after one that failed, stays with what it
-/// follows. A decision is always a card of its own in the channel: a new
-/// question is new, and one in a thread is easily missed.
-fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, created: &str) -> Option<String> {
-    if kind != AskKind::Approval {
-        return None;
+/// How `twapp slack status` shows a route's `follow_ups:`: the value as
+/// `config.yaml` writes it, what it does, and a value it ignored.
+fn follow_ups_label(route: &SlackRoute) -> String {
+    let what = match route.follow_ups {
+        SlackFollowUps::Separate => "every item its own post",
+        SlackFollowUps::Approvals => "an approval asked again follows the earlier approval's thread",
+        SlackFollowUps::All => "any item follows the earlier card's thread",
+    };
+    let shown = format!("follow_ups: {} ({})", route.follow_ups.as_str(), what);
+    match &route.invalid_follow_ups {
+        Some(bad) => format!("{}; ignored '{}' (use separate, approvals or all)", shown, bad),
+        None => shown,
     }
+}
+
+/// The thread a new item from `session` on `route` goes in, as the route's
+/// `follow_ups:` allows: that of the session's latest card there that closed
+/// at most `FOLLOW_UP_MINUTES` before the item was made, so a command asked
+/// again after a denial stays with what it follows. With `separate`, the
+/// default, none: every item is a post of its own. With `approvals`, only an
+/// approval request, under an approval card.
+fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, created: &str) -> Option<String> {
+    let only_approvals = match route.follow_ups {
+        SlackFollowUps::Separate => return None,
+        SlackFollowUps::Approvals if kind != AskKind::Approval => return None,
+        SlackFollowUps::Approvals => true,
+        SlackFollowUps::All => false,
+    };
     let created = chrono::DateTime::parse_from_rfc3339(created).ok()?;
     state
         .posts
         .iter()
-        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && p.kind == AskKind::Approval && !p.gone)
+        .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone && (!only_approvals || p.kind == AskKind::Approval))
         .filter(|p| {
             p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
                 let gap = created - c;
@@ -4110,11 +4128,11 @@ pub fn run_command(command: SlackCommands, effort: impl FnOnce(&Path) -> Option<
                     route.owner
                 );
                 let Some(entry) = state.routes.get(&route.name) else {
-                    println!("  starts once the window reads it");
+                    println!("  starts once the window reads it; {}", follow_ups_label(route));
                     continue;
                 };
                 let buttons = buttons_of(route).map_or_else(|why| format!("off: {}", why), |()| "on".to_string());
-                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons);
+                println!("  {}, posting items raised since {}; permission dialogs {}; buttons {}; {}", entry.condition(), entry.since, on_off(route.permission_dialogs), buttons, follow_ups_label(route));
                 if let Some(when) = when_words(route) {
                     println!("  {}", when);
                 }

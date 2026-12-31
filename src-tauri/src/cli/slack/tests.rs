@@ -746,6 +746,8 @@ fn route(name: &str, channel: &str, owner: &str) -> SlackRoute {
         remind: None,
         requests: None,
         invalid_requests: None,
+        follow_ups: Default::default(),
+        invalid_follow_ups: None,
     }
 }
 
@@ -3102,7 +3104,7 @@ fn stages_that_do_not_fit_count_the_finished_ones_and_then_the_rest() {
 fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_the_replies_after_it() {
     let world = World::new();
     let slack = FakeSlack::default();
-    let mut engine = world.engine(&slack);
+    let mut engine = Engine::new(vec![SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::Approvals, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
     engine.tick(&world.host, earlier());
     let first = world.approval("git push origin v1.2.0");
     engine.tick(&world.host, chrono::Utc::now());
@@ -3141,6 +3143,10 @@ fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_th
     assert_eq!(follows(&state, &session, &route, approval, &at(FOLLOW_UP_MINUTES + 120)), None);
     assert_eq!(follows(&state, &session, &route, approval, &at(-30)), None);
     assert_eq!(follows(&state, "/elsewhere", &route, approval, &at(30)), None, "another session's request");
+    let separate = SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::Separate, ..route.clone() };
+    assert_eq!(follows(&state, &session, &separate, approval, &at(30)), None, "separate posts, the default");
+    let all = SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::All, ..route.clone() };
+    assert_eq!(follows(&state, &session, &all, AskKind::Decision, &at(30)).as_deref(), Some(parent.as_str()), "with all, a decision follows too");
 
     // While a card in the thread waits for an answer, a new request goes to the channel.
     let waiting = world.approval("git push origin v1.2.1");
@@ -3177,7 +3183,7 @@ fn a_decision_asked_soon_after_one_was_answered_is_a_card_of_its_own() {
 fn a_follow_up_whose_card_was_deleted_goes_to_the_channel() {
     let world = World::new();
     let slack = FakeSlack::default();
-    let mut engine = world.engine(&slack);
+    let mut engine = Engine::new(vec![SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::Approvals, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
     engine.tick(&world.host, earlier());
     let first = world.approval("git push origin v1.2.0");
     engine.tick(&world.host, chrono::Utc::now());

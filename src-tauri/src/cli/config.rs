@@ -453,6 +453,53 @@ pub struct SlackRoute {
     /// A `requests:` value that names no channel id, kept so `twapp slack
     /// requests` can say why the route reads none.
     pub invalid_requests: Option<String>,
+    /// Which new items go into the thread of the session's card answered
+    /// shortly before, instead of the channel (`follow_ups:`).
+    pub follow_ups: SlackFollowUps,
+    /// A `follow_ups:` value that is none of the three, kept so `twapp slack
+    /// status` can say it was ignored.
+    pub invalid_follow_ups: Option<String>,
+}
+
+/// `follow_ups:` on a route, or for all of them under `slack_asks:`: where a
+/// session's new item goes when its previous card on the route was answered
+/// in the last hour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackFollowUps {
+    /// Every item is a post of its own in the channel.
+    #[default]
+    Separate,
+    /// An approval request goes into the thread of the session's approval
+    /// card answered shortly before (a command asked again after a denial,
+    /// or the next try after a failed run); decisions are posts of their own.
+    Approvals,
+    /// Every decision and approval request goes into the thread of the
+    /// session's card answered shortly before.
+    All,
+}
+
+impl SlackFollowUps {
+    /// `separate` (or unset), `approvals` or `all`. Anything else is an
+    /// error carrying the value as written, and the route takes `separate`.
+    fn parse(value: Option<&serde_yaml::Value>) -> Result<Self, String> {
+        let Some(value) = value else { return Ok(Self::Separate) };
+        match value.as_str().map(|v| v.trim().to_lowercase()).as_deref() {
+            Some("separate") => Ok(Self::Separate),
+            Some("approvals") => Ok(Self::Approvals),
+            Some("all") => Ok(Self::All),
+            _ => Err(serde_yaml::to_string(value).map(|s| s.trim().to_string()).unwrap_or_default()),
+        }
+    }
+
+    /// The value as `config.yaml` writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Separate => "separate",
+            Self::Approvals => "approvals",
+            Self::All => "all",
+        }
+    }
 }
 
 /// A route's requests channel: the owner's top-level posts there go to the
@@ -641,6 +688,8 @@ pub(crate) fn parse_slack_routes(yaml: &serde_yaml::Value) -> Vec<SlackRoute> {
             remind: parse_remind(entry.get("remind"), section.get("remind")),
             requests: parse_requests(entry.get("requests")).ok().flatten(),
             invalid_requests: parse_requests(entry.get("requests")).err(),
+            follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))).unwrap_or_default(),
+            invalid_follow_ups: SlackFollowUps::parse(entry.get("follow_ups").or(section.get("follow_ups"))).err(),
         });
     }
     routes
@@ -1144,6 +1193,25 @@ mod slack_routes_tests {
         assert_eq!(of("", "      remind:\n        quiet: false\n").unwrap().quiet, None);
         let wrong = of("", "      remind:\n        after: soon\n        times: 0\n        quiet: late\n").unwrap();
         assert_eq!(wrong, default, "what does not parse keeps the default");
+    }
+
+    #[test]
+    fn follow_ups_are_separate_posts_unless_a_route_or_the_section_says_otherwise() {
+        use super::SlackFollowUps::*;
+        let of = |section: &str, route: &str| parse(&format!("slack_asks:\n{}  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", section, route)).remove(0).follow_ups;
+        assert_eq!(of("", ""), Separate);
+        assert_eq!(of("", "      follow_ups: approvals\n"), Approvals);
+        assert_eq!(of("  follow_ups: all\n", ""), All);
+        assert_eq!(of("  follow_ups: all\n", "      follow_ups: separate\n"), Separate);
+        assert_eq!(of("", "      follow_ups: threads\n"), Separate, "anything else is the default");
+        let invalid = |route: &str| parse(&format!("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n{}", route)).remove(0).invalid_follow_ups;
+        assert_eq!(invalid("      follow_ups: approval\n").as_deref(), Some("approval"));
+        assert_eq!(invalid("      follow_ups: true\n").as_deref(), Some("true"));
+        assert_eq!(invalid("      follow_ups: all\n"), None);
+        assert_eq!(invalid(""), None);
+        let shown = serde_json::to_value(parse("slack_asks:\n  routes:\n    - name: a\n      profile: p\n      channel: C1\n      owner: U1\n      follow_ups: approval\n").remove(0)).unwrap();
+        assert_eq!(shown["follow_ups"], "separate", "the JSON of `twapp slack status` carries it");
+        assert_eq!(shown["invalid_follow_ups"], "approval");
     }
 
     #[test]
