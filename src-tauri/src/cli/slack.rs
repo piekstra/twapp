@@ -1347,7 +1347,9 @@ fn folded(context: &str) -> Option<&str> {
 /// Slack may show it (`for_slack`), which has no context when Slack must not
 /// show its words.
 fn context_reply(ask: &Ask) -> Option<Card> {
-    let context = markdown::to_mrkdwn(ask.context.as_deref().filter(|c| folded(c).is_some())?.trim());
+    // Folded as the card folds it: on the text Slack shows.
+    let context = markdown::to_mrkdwn(ask.context.as_deref()?.trim());
+    folded(&context)?;
     let blocks = sections(&context, SECTION_CHARS / 2).iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
     Some(Card { text: "The whole of it".into(), blocks })
 }

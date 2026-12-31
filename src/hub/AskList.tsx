@@ -201,7 +201,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
       )}
       {ask.kind === "decision" && recommended && (
         <div className="ask-recommend">
-          <span className="ask-recommend-label">★ Recommended: {recommendedLabel}</span>
+          <span className="ask-recommend-label"><span aria-hidden="true">★ </span>Recommended: {recommendedLabel}</span>
           {ask.recommendation?.why && <span className="ask-recommend-why"><Linkify text={ask.recommendation.why} /></span>}
         </div>
       )}
@@ -246,7 +246,7 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
           <>
             {(ask.options ?? []).map((o) => (
               <button key={o} className={`button small ask-option${o === recommended ? " recommended" : ""}`} disabled={busy} onClick={() => close("answered", o, true)} title={running ? "Answer, and paste the answer into the session for you to send" : "Record the answer"}>
-                {o === recommended ? `★ ${o}` : o}
+                {o === recommended ? <span><span aria-hidden="true">★ </span>{o}<span className="sr-only"> (recommended)</span></span> : o}
               </button>
             ))}
             <input

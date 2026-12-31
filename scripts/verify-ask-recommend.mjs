@@ -122,7 +122,8 @@ async function check(theme, sidebarWidth) {
   assert.match(await card.locator('.ask-recommend').innerText(), /★ Recommended: 3\. Both on the same day\s+Our launch rule pools reviews/);
   const marked = card.locator('.ask-option.recommended');
   assert.equal(await marked.count(), 1);
-  assert.equal(await marked.innerText(), '★ Both on the same day');
+  assert.equal(await marked.textContent(), '★ Both on the same day (recommended)');
+  assert.equal(await marked.locator('[aria-hidden="true"]').textContent(), '★ ', 'a screen reader hears "recommended", not the star');
   const wide = await page.evaluate(() => {
     const out = [];
     const cardBox = document.querySelector('.ask-card').getBoundingClientRect();

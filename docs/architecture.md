@@ -523,7 +523,11 @@ What a session needs from the user, as opposed to what it waits on outside
 itself (blockers), is kept in `.twapp-asks.json` (`cli/asks.rs`):
 
 - a **decision**: a question only the user can answer, with optional
-  choices and context;
+  choices and context, facts (`--fact "Label=value"`, at most 20, shown as
+  a table; adding the item again with `--fact` replaces them, `--no-fact`
+  removes them) and the session's recommendation and why (`--recommend`,
+  `--why`; `--no-recommend` removes it, and one naming an option the item
+  no longer has is dropped when its options change);
 - an **action**: something only the user can do, with an optional command to
   run and a condition for when it can be done;
 - a **follow-up**: work noticed outside the session's scope;

@@ -675,10 +675,14 @@ pub struct Fields {
     pub size: Option<FollowupSize>,
     /// Facts as label and value rows. None keep the item's.
     pub facts: Vec<Fact>,
+    /// Remove the item's facts.
+    pub clear_facts: bool,
     /// For a decision: the option recommended (`--recommend` as given) and
     /// why. None keep the item's, while it still names one of its options.
     pub recommend: Option<String>,
     pub why: Option<String>,
+    /// Remove the item's recommendation.
+    pub clear_recommendation: bool,
 }
 
 /// The context with the line saying where to approve on GitHub, once.
@@ -1022,7 +1026,9 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             if !fields.options.is_empty() {
                 existing.options = fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
             }
-            if !fields.facts.is_empty() {
+            if fields.clear_facts {
+                existing.facts = Vec::new();
+            } else if !fields.facts.is_empty() {
                 existing.facts = fields.facts;
             }
             match fields.recommend {
@@ -1030,14 +1036,12 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                     let why = fields.why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
                     existing.recommendation = Some(Recommendation { choice: recommended_choice(&given, &existing.options)?, why });
                 }
+                None if fields.clear_recommendation => existing.recommendation = None,
                 None => {
                     // New options can leave the old recommendation naming none.
                     let stale = existing.recommendation.as_ref().is_some_and(|r| !existing.options.is_empty() && !existing.options.contains(&r.choice));
                     if stale {
                         existing.recommendation = None;
-                    }
-                    if let (Some(r), Some(why)) = (existing.recommendation.as_mut(), fields.why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty())) {
-                        r.why = Some(why);
                     }
                 }
             }
@@ -1294,15 +1298,23 @@ pub enum AskCommands {
         /// Adding the item again with --fact replaces its facts.
         #[arg(long = "fact", value_name = "LABEL=VALUE")]
         facts: Vec<String>,
+        /// Remove the item's facts (when adding it again)
+        #[arg(long, conflicts_with = "facts")]
+        no_fact: bool,
         /// The option you recommend (decisions): its number or its text, or
         /// with no options the answer in words. The window and the Slack
-        /// card mark it and show --why. Every decision should carry one.
+        /// card mark it and show --why. Every decision should carry one. A
+        /// number is read as an option's number, so for options that are
+        /// themselves numbers give the number of the option.
         #[arg(long, value_name = "OPTION")]
         recommend: Option<String>,
         /// Why you recommend it, by the user's rules and what you know
         /// (decisions, with --recommend): a sentence or two.
-        #[arg(long)]
+        #[arg(long, requires = "recommend")]
         why: Option<String>,
+        /// Remove the item's recommendation (when adding it again)
+        #[arg(long, conflicts_with = "recommend")]
+        no_recommend: bool,
         /// Ask a teammate instead of the user (decisions; repeat for each):
         /// a name, or user id, from the `people:` of the session's Slack
         /// route. The decision is posted to the route at once, mentioning
@@ -1496,7 +1508,7 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, facts, recommend, why, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, facts, no_fact, recommend, why, no_recommend, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
             if kind != AskKind::Followup && size.is_some() {
                 return Err("--size is for follow-ups".into());
             }
@@ -1512,10 +1524,13 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             if kind != AskKind::Action && (command.is_some() || after.is_some()) {
                 return Err("--command and --after are for actions".into());
             }
-            if kind != AskKind::Decision && (recommend.is_some() || why.is_some()) {
-                return Err("--recommend and --why are for decisions".into());
+            if kind != AskKind::Decision && (recommend.is_some() || why.is_some() || no_recommend) {
+                return Err("--recommend, --why and --no-recommend are for decisions".into());
             }
-            if kind == AskKind::Followup && !facts.is_empty() {
+            if why.is_some() && recommend.is_none() {
+                return Err("--why goes with --recommend: give the option you recommend again with its reason".into());
+            }
+            if kind == AskKind::Followup && (!facts.is_empty() || no_fact) {
                 return Err("--fact is for decisions and actions; put a follow-up's detail in --context".into());
             }
             if facts.len() > FACTS {
@@ -1569,7 +1584,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                 }
                 _ => None,
             };
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size, facts, recommend, why })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size, facts, clear_facts: no_fact, recommend, why, clear_recommendation: no_recommend })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1770,6 +1785,10 @@ mod tests {
         assert_eq!(form_hint(&full), None);
         let (wall, _) = add(&d, AskKind::Decision, "Which?", Fields { context: Some("word ".repeat(100)), facts: Vec::new(), ..Default::default() }).unwrap();
         assert_eq!(wall.facts.len(), 1, "adding it again without --fact keeps them");
+        let (replaced, _) = add(&d, AskKind::Decision, "Which?", Fields { facts: vec![Fact::parse("Cost=$5").unwrap(), Fact::parse("Due=Friday").unwrap()], ..Default::default() }).unwrap();
+        assert_eq!(replaced.facts.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), ["$5", "Friday"], "--fact replaces them");
+        let (cleared, _) = add(&d, AskKind::Decision, "Which?", Fields { clear_facts: true, clear_recommendation: true, ..Default::default() }).unwrap();
+        assert!(cleared.facts.is_empty() && cleared.recommendation.is_none(), "--no-fact and --no-recommend remove them");
         let (other, _) = add(&d, AskKind::Decision, "Other?", Fields { context: Some("word ".repeat(100)), recommend: Some("Yes".into()), why: Some("x".into()), ..Default::default() }).unwrap();
         assert!(form_hint(&other).unwrap().contains("--fact"), "one long paragraph and no facts");
         let (action, _) = add(&d, AskKind::Action, "Sign in", Fields::default()).unwrap();
@@ -1985,6 +2004,48 @@ mod tests {
     }
 
     #[test]
+    fn facts_and_recommendations_are_refused_where_they_do_not_belong() {
+        let d = dir();
+        let cmd = |facts: Vec<String>, recommend: Option<&str>, why: Option<&str>, no_fact: bool| AskCommands::Add {
+            title: "Which?".into(),
+            context: None,
+            options: vec!["A".into(), "B".into()],
+            command: None,
+            after: None,
+            reference: None,
+            attachments: Vec::new(),
+            no_attach: false,
+            facts,
+            recommend: recommend.map(str::to_string),
+            why: why.map(str::to_string),
+            no_fact,
+            no_recommend: false,
+            ask: vec![],
+            on_github: None,
+            size: None,
+            wait: false,
+            timeout: None,
+            dir: Some(d.to_string_lossy().to_string()),
+        };
+        let many: Vec<String> = (0..=FACTS).map(|i| format!("Row {}=x", i)).collect();
+        for (kind, command, what) in [
+            (AskKind::Decision, cmd(many, None, None, false), "more than 20 facts"),
+            (AskKind::Decision, cmd(vec!["no equals".into()], None, None, false), "a fact without ="),
+            (AskKind::Decision, cmd(vec![], None, Some("because"), false), "--why without --recommend"),
+            (AskKind::Followup, cmd(vec!["Cost=$4".into()], None, None, false), "--fact on a follow-up"),
+            (AskKind::Followup, cmd(vec![], None, None, true), "--no-fact on a follow-up"),
+        ] {
+            assert_eq!(run_command(kind, command), 1, "{}", what);
+        }
+        let mut action = cmd(vec![], Some("A"), Some("because"), false);
+        if let AskCommands::Add { options, .. } = &mut action {
+            options.clear();
+        }
+        assert_eq!(run_command(AskKind::Action, action), 1, "--recommend on an action");
+        assert!(load(&d).is_empty(), "nothing was recorded");
+    }
+
+    #[test]
     fn ask_is_for_decisions_only() {
         for kind in [AskKind::Action, AskKind::Followup] {
             let code = run_command(
@@ -2001,6 +2062,8 @@ mod tests {
                     facts: vec![],
                     recommend: None,
                     why: None,
+                    no_fact: false,
+                    no_recommend: false,
                     ask: vec!["Dana".into()],
                     on_github: None,
                     size: None,
@@ -2075,6 +2138,8 @@ mod tests {
             facts: vec![],
             recommend: None,
             why: None,
+            no_fact: false,
+            no_recommend: false,
             ask: vec![],
             on_github: None,
             size: None,

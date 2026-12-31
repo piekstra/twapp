@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+(.+?)\s*#*\s*$").unwrap());
+static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+(.+?)(?:\s+#+)?\s*$").unwrap());
 static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)[-*+]\s+(\S.*)$").unwrap());
 static BOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^*\n]+?)\*\*").unwrap());
 static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*:?-+:?\s*$").unwrap());
@@ -117,8 +117,8 @@ mod tests {
 
     #[test]
     fn headings_bold_and_bullets_become_slacks() {
-        let text = "## What changes\n- **Price**: $4.99\n  * nested item\nA **bold** word.";
-        assert_eq!(to_mrkdwn(text), "*What changes*\n• *Price*: $4.99\n  • nested item\nA *bold* word.");
+        let text = "## What changes ##\n- **Price**: $4.99\n  * nested item\nA **bold** word.\n### Why C#";
+        assert_eq!(to_mrkdwn(text), "*What changes*\n• *Price*: $4.99\n  • nested item\nA *bold* word.\n*Why C#*");
     }
 
     #[test]
