@@ -3407,6 +3407,9 @@ impl<S: Slack> Engine<S> {
             .collect();
         replies.sort_by_key(|r| ts_key(&r.ts));
         let later = replies.clone();
+        // Kept only while this read still finds replies to wait on: one
+        // deleted, or no longer an answer, ends the wait.
+        let gathered = self.gathering.remove(&post.key());
         for reply in replies {
             let skip = if !post.may_answer(&reply.user) {
                 Some(format!("ignored a reply from {}", reply.user))
@@ -3450,22 +3453,23 @@ impl<S: Slack> Engine<S> {
                 // Quiet once this window has seen the newest reply for
                 // `GATHER_FOR`, or when Slack's time says it was already
                 // that old when first read (the window was not running).
-                let quiet = match self.gathering.get(&post.key()) {
+                let quiet = match &gathered {
                     Some((ts, seen)) if *ts == newest => seen.elapsed().as_secs() as i64 >= GATHER_FOR.num_seconds(),
                     _ => chrono::DateTime::from_timestamp(ts_key(&newest).0 as i64, 0).is_none_or(|at| now - at >= GATHER_FOR),
                 };
                 if !quiet {
-                    if !self.gathering.contains_key(&post.key()) {
+                    if gathered.is_none() {
                         log_line(&self.state_path, &format!("waiting for more replies on {} {} in {} before recording its answer", ask.kind.noun(), ask.id, post.session));
                     }
-                    if self.gathering.get(&post.key()).is_none_or(|(ts, _)| *ts != newest) {
-                        self.gathering.insert(post.key(), (newest, Instant::now()));
-                    }
+                    let entry = match gathered {
+                        Some((ts, seen)) if ts == newest => (ts, seen),
+                        _ => (newest, Instant::now()),
+                    };
+                    self.gathering.insert(post.key(), entry);
                     self.urgent = true;
                     return Ok(None);
                 }
             }
-            self.gathering.remove(&post.key());
             let words = std::iter::once(&reply).chain(more.iter()).map(|r| unescape(&r.text).trim().to_string()).collect::<Vec<_>>();
             let held = state.posts[index].held.as_ref().map(|h| h.answer.clone());
             let (status, answer) = match (ask.kind, held) {

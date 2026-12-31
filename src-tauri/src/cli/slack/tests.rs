@@ -3970,3 +3970,35 @@ fn a_choice_that_asks_for_words_takes_every_reply_written_together() {
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Adjust (say what): thinner border\n\nand a warmer red"));
 }
+
+#[test]
+fn the_pause_is_timed_on_the_macs_clock_and_a_deleted_reply_ends_the_wait() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let ask = world.add(AskKind::Decision, "Which font?", &["Small", "Large"]);
+    engine.tick(&world.host, chrono::Utc::now());
+
+    // A reply Slack dates 10 seconds ago, first read now: waits.
+    *slack.replies.borrow_mut() = vec![said(&ago(10), OWNER, "2")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&ask.id).is_open() && engine.urgent);
+    // The window has seen it for longer than the pause, though Slack's time
+    // says it is newer (a clock behind Slack's): recorded.
+    let key = engine.gathering.keys().next().cloned().unwrap();
+    engine.gathering.get_mut(&key).unwrap().1 = Instant::now().checked_sub(Duration::from_secs(91)).unwrap();
+    world.read_all(&mut engine);
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large"));
+
+    // Another decision: its reply is deleted while the window waits.
+    let other = world.add(AskKind::Decision, "Which colour?", &["Red", "Blue"]);
+    engine.tick(&world.host, chrono::Utc::now());
+    *slack.replies.borrow_mut() = vec![said(&ago(5), OWNER, "1")];
+    world.read_all(&mut engine);
+    assert!(world.ask(&other.id).is_open() && engine.urgent);
+    slack.replies.borrow_mut().clear();
+    world.read_all(&mut engine);
+    assert!(engine.gathering.is_empty() && !engine.urgent, "the wait ends with the reply");
+    assert!(world.ask(&other.id).is_open());
+}
