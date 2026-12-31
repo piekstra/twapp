@@ -1,6 +1,7 @@
 //! Web addresses in an item's text, as Slack links with short labels: a pull
 //! request as `repo#12`, a comparison of two versions as `repo 1.0…1.2`, a
-//! Jira issue as its key. Everything else in the text stays escaped, so an
+//! Jira issue as its key. A bare Jira key of a project on the Jira site jtk
+//! reads links to that issue too. Everything else in the text stays escaped, so an
 //! agent's text still cannot mention anyone or form a link of its own
 //! making: only an address twapp found becomes one, with a label twapp wrote.
 
@@ -101,26 +102,147 @@ pub fn link(url: &str) -> String {
     format!("<{}|{}>", escape(url), escape(&label(url)))
 }
 
+use crate::cli::ticket::JiraSite as Jira;
+
+impl Jira {
+    fn link(&self, key: &str) -> String {
+        format!("<{}/browse/{}|{}>", escape(&self.base), key, key)
+    }
+}
+
+/// The Jira site to link keys to, from `ticket::jira_site`, which never
+/// waits on jtk.
+fn jira() -> Option<Jira> {
+    // Tests get the same cards on every machine, whatever jtk reads there.
+    if cfg!(test) {
+        return None;
+    }
+    crate::cli::ticket::jira_site()
+}
+
+/// The issue keys in `text` of `jira`'s projects, with where each starts:
+/// a word of its own (`OPS-12`, `OPS-12:`), not part of a longer one.
+fn keys<'a>(text: &'a str, jira: &Jira) -> Vec<(usize, &'a str)> {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.');
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_uppercase() && (i == 0 || !word(bytes[i - 1])) {
+            let project_end = i + bytes[i..].iter().take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || **b == b'_').count();
+            let digits = bytes[project_end + 1.min(bytes.len() - project_end)..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let end = project_end + 1 + digits;
+            let ends_word = end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || (bytes[end] == b'-' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)));
+            if bytes.get(project_end) == Some(&b'-') && digits > 0 && bytes[project_end + 1] != b'0' && ends_word && jira.projects.iter().any(|p| p == &text[i..project_end]) {
+                found.push((i, &text[i..end]));
+                i = end;
+                continue;
+            }
+            i = project_end.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
 /// `text` escaped, with each address in it a link, cut to fit `limit`
 /// characters once written, never cutting a link in half.
 pub fn linked(text: &str, limit: usize) -> String {
+    linked_with(text, limit, jira().as_ref())
+}
+
+fn linked_with(text: &str, limit: usize, jira: Option<&Jira>) -> String {
     let whole = addresses(text);
-    super::fit(text, limit, |cut| write(cut, &whole))
+    let whole_keys: Vec<&str> = jira.map(|j| keys(text, j).into_iter().map(|(_, k)| k).collect()).unwrap_or_default();
+    super::fit(text, limit, |cut| write(cut, &whole, jira.map(|j| (j, whole_keys.as_slice()))))
 }
 
 /// `text` with each of its addresses that is one of `whole` (the uncut
-/// text's) a link: an address the cut shortened stays plain text.
-fn write(text: &str, whole: &[&str]) -> String {
+/// text's) a link, and each issue key of the uncut text's a link to `jira`:
+/// one the cut shortened stays plain text.
+fn write(text: &str, whole: &[&str], jira: Option<(&Jira, &[&str])>) -> String {
     let mut out = String::new();
     let mut rest = text;
+    let plain = |out: &mut String, part: &str| match jira {
+        Some((site, whole_keys)) => {
+            let mut from = 0;
+            for (at, key) in keys(part, site).into_iter().filter(|(_, k)| whole_keys.contains(k)) {
+                out.push_str(&escape(&part[from..at]));
+                out.push_str(&site.link(key));
+                from = at + key.len();
+            }
+            out.push_str(&escape(&part[from..]));
+        }
+        None => out.push_str(&escape(part)),
+    };
     for url in addresses(text).into_iter().filter(|u| whole.contains(u)) {
         let Some(at) = rest.find(url) else { continue };
-        out.push_str(&escape(&rest[..at]));
+        plain(&mut out, &rest[..at]);
         out.push_str(&link(url));
         rest = &rest[at + url.len()..];
     }
-    out.push_str(&escape(rest));
+    plain(&mut out, rest);
     out
+}
+
+/// The version numbers (`1.4.2`, `v10.0.660`) in `text` that no address in
+/// it names, so Slack shows them as text the user cannot open.
+pub fn unlinked_versions(text: &str) -> Vec<&str> {
+    let named: Vec<&str> = addresses(text);
+    let mut found: Vec<&str> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let before = |n: usize| i.checked_sub(n).map(|j| bytes[j]);
+        let free = |b: Option<u8>| b.is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-' | b'_' | b'@' | b'=')));
+        let starts = bytes[i].is_ascii_digit() && (free(before(1)) || (before(1) == Some(b'v') && free(before(2))));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let len = bytes[i..].iter().take_while(|b| b.is_ascii_digit() || **b == b'.').count();
+        let version = text[i..i + len].trim_end_matches('.');
+        let next = bytes.get(i + version.len()).copied();
+        let parts: Vec<&str> = version.split('.').collect();
+        // Three numbers, so an address (`10.0.0.1`) or a date (`2026.12.31`) is no version.
+        let looks = parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) && parts[0].len() < 4;
+        if looks && !next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/') && !named.iter().any(|u| names_version(u, version)) && !found.contains(&version) {
+            found.push(version);
+        }
+        i += len.max(1);
+    }
+    found
+}
+
+/// Whether `url` names `version` as a whole number, not part of a longer one.
+fn names_version(url: &str, version: &str) -> bool {
+    let b = url.as_bytes();
+    let digit = |j: Option<usize>| j.and_then(|j| b.get(j)).is_some_and(u8::is_ascii_digit);
+    url.match_indices(version).any(|(at, _)| {
+        let end = at + version.len();
+        // `...1.2.3` and `1.2.3...` name it; `11.2.3` and `1.2.30` do not.
+        let before = !digit(at.checked_sub(1)) && !(at.checked_sub(1).is_some_and(|j| b[j] == b'.') && digit(at.checked_sub(2)));
+        let after = !digit(Some(end)) && !(b.get(end) == Some(&b'.') && digit(Some(end + 1)));
+        before && after
+    })
+}
+
+/// What to tell an agent whose item, posted to Slack (`to_slack`), names
+/// versions in its title or context with no address to open them, if any.
+pub fn version_hint(to_slack: bool, title: &str, context: &str) -> Option<String> {
+    if !to_slack {
+        return None;
+    }
+    let text = format!("{}\n{}", title, context);
+    let text = text.as_str();
+    let versions = unlinked_versions(text);
+    (!versions.is_empty()).then(|| {
+        format!(
+            "Slack shows {} as plain text the user cannot open: name what a version change carries by its comparison's URL (https://github.com/<owner>/<repo>/compare/<from>...<to>, or the release's), so it shows as a link the user can open from their phone.",
+            versions.join(", ")
+        )
+    })
 }
 
 /// Whether written text (from `linked`) links `url`.
@@ -146,6 +268,54 @@ pub fn listed<'a>(texts: impl IntoIterator<Item = &'a str>, keep: impl Fn(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn site() -> Jira {
+        Jira { base: "https://acme.atlassian.net".into(), projects: vec!["OPS".into(), "WEB".into()] }
+    }
+
+    #[test]
+    fn a_bare_key_of_a_known_project_links_to_its_issue() {
+        let out = linked_with("Ships OPS-9433 (and WEB-7), not UTF-8, SHA-256, XOPS-1, OPS-12a or OPS-0.", 400, Some(&site()));
+        assert!(out.contains("<https://acme.atlassian.net/browse/OPS-9433|OPS-9433>"), "{}", out);
+        assert!(out.contains("<https://acme.atlassian.net/browse/WEB-7|WEB-7>"), "{}", out);
+        for plain in ["UTF-8", "SHA-256", "XOPS-1", "OPS-12a", "OPS-0"] {
+            assert!(!out.contains(&format!("|{}>", plain)), "{} linked in {}", plain, out);
+        }
+    }
+
+    #[test]
+    fn a_key_inside_an_address_or_cut_short_is_not_linked_again() {
+        let out = linked_with("See https://acme.atlassian.net/browse/OPS-5 and OPS-5", 400, Some(&site()));
+        assert_eq!(out.matches("/browse/OPS-5|").count(), 2, "{}", out);
+        assert!(out.contains("|OPS-5 (acme)>"), "{}", out);
+        // A cut that shortens OPS-9433 to OPS-94 must not link OPS-94.
+        let cut = write("Ships OPS-94", &[], Some((&site(), &["OPS-9433"])));
+        assert_eq!(cut, "Ships OPS-94");
+        // No site: keys stay text.
+        assert_eq!(linked_with("OPS-5", 100, None), "OPS-5");
+    }
+
+    /// Reads the real Jira site through jtk: `cargo test --lib -- --ignored live_jira`.
+    #[test]
+    #[ignore]
+    fn live_jira_site_links_its_keys() {
+        let site = crate::cli::ticket::look_up_jira_site().expect("jtk reads a Jira site");
+        let key = format!("{}-1", site.projects[0]);
+        let out = linked_with(&format!("Ships {} and UTF-8.", key), 400, Some(&site));
+        eprintln!("{} projects; {}", site.projects.len(), out);
+        assert!(out.contains(&format!("{}/browse/{}|{}>", site.base, key, key)), "{}", out);
+    }
+
+    #[test]
+    fn versions_without_an_address_are_named() {
+        let text = "Deploys Holocron 10.0.660 (since v10.0.635), python 3.12, ip 10.0.0.1, on 2026.12.31, \
+                    https://github.com/acme/api/compare/4.0.270...4.0.273 carries 4.0.273, and 1.2.3 is not 11.2.30.";
+        assert_eq!(unlinked_versions(text), vec!["10.0.660", "10.0.635", "1.2.3", "11.2.30"]);
+        assert_eq!(unlinked_versions("https://github.com/acme/api/compare/1.2.30...1.2.31 then 1.2.3"), vec!["1.2.3"]);
+        assert!(version_hint(true, "Ship 1.2.3", "all at https://github.com/acme/api/releases/tag/1.2.3").is_none());
+        assert!(version_hint(true, "Deploy 10.0.660", "").unwrap().contains("10.0.660"));
+        assert!(version_hint(false, "Deploy 10.0.660", "").is_none());
+    }
 
     #[test]
     fn addresses_are_found_without_their_punctuation() {

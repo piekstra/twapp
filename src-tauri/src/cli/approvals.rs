@@ -389,6 +389,11 @@ fn run(dir: &Path, title: &str, command: &str, changes: &str, minutes: u64, atta
     if minutes == 0 || minutes > MOST_MINUTES {
         return Err(format!("--expires is between 1 and {} minutes", MOST_MINUTES));
     }
+    let routes = super::config::get_slack_routes();
+    let to_slack = super::slack::route_of_dir(&routes, dir, super::hosted_effort(dir).as_deref()).0.is_some();
+    if let Some(hint) = super::slack::links::version_hint(to_slack, title, changes) {
+        eprintln!("{}", hint);
+    }
     // A window from before approvals would show the request nowhere.
     super::hub_link::prompting(&dir.to_string_lossy()).map_err(|e| format!("nobody can be asked: {}", e))?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

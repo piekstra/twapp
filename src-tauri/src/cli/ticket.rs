@@ -361,6 +361,126 @@ pub fn jira_base_url() -> Option<String> {
     Some(url)
 }
 
+/// A Jira site whose bare issue keys can be linked: its address and its
+/// projects' keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JiraSite {
+    pub base: String,
+    pub projects: Vec<String>,
+}
+
+/// The Jira site `jira_base_url` names, with jtk's projects, as last looked
+/// up; never waits on jtk. A missing or stale lookup starts one in the
+/// background (kept a day, or ten minutes when it failed), and until it
+/// ends the earlier result, or none, is returned.
+pub fn jira_site() -> Option<JiraSite> {
+    // When it was last looked up, whether that found a site, and the site
+    // last found: a failed refresh keeps it and tries again sooner.
+    static SITE: Mutex<Option<(std::time::Instant, bool, Option<JiraSite>)>> = Mutex::new(None);
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let now = std::time::Instant::now();
+    let held = {
+        let mut site = SITE.lock();
+        if site.is_none() {
+            // The site a window before this one found, so a restart's
+            // first cards link keys as they did; it counts as old, so it
+            // is looked up again at once.
+            let saved = std::fs::read(jira_site_path()).ok().and_then(|b| serde_json::from_slice::<JiraSite>(&b).ok());
+            let long_ago = now.checked_sub(std::time::Duration::from_secs(24 * 3600)).unwrap_or(now);
+            *site = saved.map(|s| (long_ago, true, Some(s)));
+        }
+        site.clone()
+    };
+    use std::sync::atomic::Ordering;
+    if look_again(held.as_ref().map(|(at, found, _)| (now - *at, *found)), LOOKING.load(Ordering::SeqCst)) && !LOOKING.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            // A lookup that panics still ends: the next one may start.
+            let site = std::panic::catch_unwind(look_up_jira_site).ok().flatten();
+            let mut held = SITE.lock();
+            if let Some(site) = site.as_ref() {
+                // Not kept: a restarted window then links no keys until its
+                // own lookup ends.
+                let path = jira_site_path();
+                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = serde_json::to_vec(site).map(|b| super::fsutil::write_atomic(&path, &b));
+            }
+            let (found, kept) = after_lookup(held.take().and_then(|(_, _, s)| s), site);
+            *held = Some((std::time::Instant::now(), found, kept));
+            LOOKING.store(false, Ordering::SeqCst);
+        });
+    }
+    held.and_then(|(_, _, site)| site)
+}
+
+/// Whether a lookup found a site, and the site to use after it: the one it
+/// found, else the one found before, so one failed refresh takes no links
+/// off open cards.
+fn after_lookup(before: Option<JiraSite>, looked: Option<JiraSite>) -> (bool, Option<JiraSite>) {
+    (looked.is_some(), looked.or(before))
+}
+
+/// Where the last Jira site found is kept across window starts.
+fn jira_site_path() -> std::path::PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".local/state/twapp/jira-site.json")
+}
+
+/// Whether to start a lookup, given the last one's age and whether it found
+/// a site, and whether one is running: a day after a site was found, ten
+/// minutes after none was, and never beside one running. A lookup whose jtk
+/// call hangs cannot be stopped, so none is started beside it (jtk reads no
+/// stdin, so it cannot wait on a prompt); the earlier result stays in use.
+fn look_again(last: Option<(std::time::Duration, bool)>, running: bool) -> bool {
+    let stale = last.is_none_or(|(age, found)| age >= std::time::Duration::from_secs(if found { 24 * 3600 } else { 600 }));
+    stale && !running
+}
+
+/// `jira_site`'s lookup, waiting on jtk.
+pub fn look_up_jira_site() -> Option<JiraSite> {
+    let base = jira_base_url()?;
+    let projects: Vec<String> = jira_project_keys()?.into_iter().filter(|k| is_project_key(k)).collect();
+    (!projects.is_empty()).then_some(JiraSite { base, projects })
+}
+
+fn is_project_key(key: &str) -> bool {
+    key.len() >= 2 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The keys of every project on the Jira site jtk reads, following its
+/// pages; none when jtk fails.
+fn jira_project_keys() -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut token: Option<String> = None;
+    // A site with more projects than this is cut, not read forever.
+    for _ in 0..50 {
+        let mut args = vec!["projects", "list", "--id", "--max", "100"];
+        if let Some(t) = token.as_deref() {
+            args.extend(["--next-page-token", t]);
+        }
+        let output = run_tool_sync(&TOOL_JTK, &args).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        keys.extend(project_keys(&String::from_utf8_lossy(&output.stdout)));
+        token = next_page_token(&String::from_utf8_lossy(&output.stderr));
+        if token.is_none() {
+            break;
+        }
+    }
+    Some(keys)
+}
+
+/// The keys `jtk projects list --id` prints, one a line.
+fn project_keys(stdout: &str) -> impl Iterator<Item = String> + '_ {
+    stdout.lines().map(str::trim).filter(|k| !k.is_empty()).map(String::from)
+}
+
+/// The next page's token from jtk's "More results available (next: N)".
+fn next_page_token(stderr: &str) -> Option<String> {
+    let rest = stderr.split("(next: ").nth(1)?;
+    let token = rest.split(')').next()?.trim();
+    (!token.is_empty()).then(|| token.to_string())
+}
+
 /// Create a Jira ticket and return its key.
 pub fn create_jira_ticket(
     project: &str,
@@ -511,6 +631,36 @@ pub fn fetch_github_issue(identifier: &str, default_repo: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_jira_site_is_looked_up_again_after_a_day_or_ten_minutes_after_a_failure() {
+        use std::time::Duration;
+        let m = |minutes: u64| Duration::from_secs(minutes * 60);
+        assert!(look_again(None, false), "never looked up");
+        assert!(!look_again(Some((m(60), true)), false));
+        assert!(look_again(Some((m(24 * 60), true)), false));
+        assert!(!look_again(Some((m(5), false)), false));
+        assert!(look_again(Some((m(10), false)), false));
+        assert!(!look_again(None, true), "one is running");
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_site_found_before() {
+        let site = |base: &str| Some(JiraSite { base: base.into(), projects: vec!["OPS".into()] });
+        assert_eq!(after_lookup(site("https://old"), None), (false, site("https://old")));
+        assert_eq!(after_lookup(site("https://old"), site("https://new")), (true, site("https://new")));
+        assert_eq!(after_lookup(None, None), (false, None));
+    }
+
+    #[test]
+    fn a_page_of_jtk_projects_is_read_with_the_next_page_token() {
+        let stdout = include_str!("../../tests/fixtures/jtk/projects_list_id_page.txt");
+        let stderr = include_str!("../../tests/fixtures/jtk/projects_list_id_page.stderr.txt");
+        assert_eq!(project_keys(stdout).collect::<Vec<_>>(), vec!["APP", "OPS", "WEB"]);
+        assert_eq!(next_page_token(stderr).as_deref(), Some("3"));
+        assert_eq!(next_page_token(""), None);
+        assert!(is_project_key("OPS") && is_project_key("A1_B") && !is_project_key("ops") && !is_project_key("O"));
+    }
 
     const ISSUE_FULL: &str = include_str!("../../tests/fixtures/jtk/issue_get_full.txt");
     const ISSUE_SPARSE: &str = include_str!("../../tests/fixtures/jtk/issue_get_sparse.txt");

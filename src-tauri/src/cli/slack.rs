@@ -69,7 +69,7 @@ use super::config::{SlackFollowUps, SlackRoute, SlackWhen};
 use super::presence::{Away, Signals};
 
 pub mod clicks;
-mod links;
+pub(crate) mod links;
 mod loose;
 pub mod requests;
 
