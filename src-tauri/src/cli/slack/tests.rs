@@ -3171,6 +3171,30 @@ fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_th
 }
 
 #[test]
+fn an_approval_asked_while_the_approved_one_still_runs_goes_in_its_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = Engine::new(vec![SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::Approvals, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    engine.tick(&world.host, earlier());
+    let first = world.approval("mdep release api --version 1.2.0 -e uat --execute");
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    slack.clicks.borrow_mut().as_mut().unwrap().push(world.press(&post, "1790000400.000001", OWNER, "twapp_approve", &approvals::key(&first)));
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    let running = world.state().posts[0].clone();
+    assert!(world.ask(&first.id).running());
+    assert!(!running.closed, "open to show the command's result");
+    assert!(running.answered_at.is_some(), "but answered");
+
+    let next = world.approval("mdep release api --version 1.2.0 -e prd --execute");
+    engine.tick(&world.host, chrono::Utc::now());
+    let threaded = world.state().posts.into_iter().find(|p| p.ask == next.id).unwrap();
+    assert_eq!(threaded.thread.as_deref(), Some(post.ts.as_str()), "in the running card's thread");
+}
+
+#[test]
 fn a_decision_asked_soon_after_one_was_answered_is_a_card_of_its_own() {
     let world = World::new();
     let slack = FakeSlack::default();
