@@ -2033,7 +2033,9 @@ pub struct Engine<S: Slack> {
     pub urgent: bool,
     /// Decisions whose answer waits for the owner's next reply
     /// (`GATHER_FOR`): their threads are read every `GATHER_POLL`.
-    gathering: BTreeSet<(String, String)>,
+    /// The newest reply each waits on, and when this window first saw it:
+    /// the pause is timed on the Mac's clock, not against Slack's.
+    gathering: HashMap<(String, String), (String, Instant)>,
     /// When each post's upload last failed.
     attach_failed: HashMap<(String, String), Instant>,
     /// Whether this pass made its upload: one file per pass, so a slow
@@ -2080,7 +2082,7 @@ struct Calls {
 
 impl<S: Slack> Engine<S> {
     pub fn new(routes: Vec<SlackRoute>, slack: S, state_path: PathBuf) -> Self {
-        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: BTreeSet::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
+        Self { routes, slack, state_path, polled: HashMap::new(), retry_at: HashMap::new(), repos: HashMap::new(), spanning: HashMap::new(), clicks: HashMap::new(), urgent: false, attach_failed: HashMap::new(), uploaded: false, unread: BTreeSet::new(), late_due: BTreeSet::new(), gathering: HashMap::new(), away: HashMap::new(), held: HashMap::new(), cards_left: 0, behind: false, shared: Default::default(), bumps: HashMap::new(), local_time: |at| at.with_timezone(&chrono::Local).time(), github: Box::new(super::on_github::Gh), channel_read: HashMap::new(), channel_error: HashMap::new(), post_tries: HashMap::new(), notice_hung: None }
     }
 
     fn save(&mut self, state: &State) -> Result<(), CallError> {
@@ -2186,7 +2188,7 @@ impl<S: Slack> Engine<S> {
                 log::warn!("slack asks: {}", e);
             }
         }
-        self.gathering.retain(|key| state.posts.iter().any(|p| p.key() == *key && !p.closed));
+        self.gathering.retain(|key, _| state.posts.iter().any(|p| p.key() == *key && !p.closed));
         // Set during the pass by a picture Slack did not take yet.
         self.urgent |= state.posts.iter().any(|p| p.kind == AskKind::Approval && !p.closed) || !self.gathering.is_empty();
         host.show_routes(
@@ -3378,7 +3380,7 @@ impl<S: Slack> Engine<S> {
     }
 
     fn is_due(&self, post: &Post, now: chrono::DateTime<chrono::Utc>) -> bool {
-        if !post.closed && self.gathering.contains(&post.key()) {
+        if !post.closed && self.gathering.contains_key(&post.key()) {
             return self.polled.get(&post.key()).is_none_or(|at| at.elapsed() >= GATHER_POLL);
         }
         if let Some(age) = post.closed_for(now) {
@@ -3444,10 +3446,21 @@ impl<S: Slack> Engine<S> {
                     last = at;
                     more.push(r.clone());
                 }
-                let newest = more.last().map_or(reply.ts.as_str(), |r| r.ts.as_str());
-                let at = chrono::DateTime::from_timestamp(ts_key(newest).0 as i64, 0);
-                if at.is_some_and(|at| now - at < GATHER_FOR) {
-                    self.gathering.insert(post.key());
+                let newest = more.last().map_or(reply.ts.as_str(), |r| r.ts.as_str()).to_string();
+                // Quiet once this window has seen the newest reply for
+                // `GATHER_FOR`, or when Slack's time says it was already
+                // that old when first read (the window was not running).
+                let quiet = match self.gathering.get(&post.key()) {
+                    Some((ts, seen)) if *ts == newest => seen.elapsed().as_secs() as i64 >= GATHER_FOR.num_seconds(),
+                    _ => chrono::DateTime::from_timestamp(ts_key(&newest).0 as i64, 0).is_none_or(|at| now - at >= GATHER_FOR),
+                };
+                if !quiet {
+                    if !self.gathering.contains_key(&post.key()) {
+                        log_line(&self.state_path, &format!("waiting for more replies on {} {} in {} before recording its answer", ask.kind.noun(), ask.id, post.session));
+                    }
+                    if self.gathering.get(&post.key()).is_none_or(|(ts, _)| *ts != newest) {
+                        self.gathering.insert(post.key(), (newest, Instant::now()));
+                    }
                     self.urgent = true;
                     return Ok(None);
                 }

@@ -1068,8 +1068,10 @@ fn pictures_slack_will_not_show_on_the_card_go_into_the_thread() {
     let ts = world.state().posts[0].ts.clone();
     let card = || slack.cards.borrow().get(&ts).cloned().unwrap();
     assert!(card_pictures(&card()).is_empty());
+    assert!(engine.urgent, "the first refusal brings the next pass forward");
     engine.tick(&world.host, chrono::Utc::now());
     assert!(card_pictures(&card()).is_empty());
+    assert!(!engine.urgent, "only the first");
     engine.tick(&world.host, chrono::Utc::now());
     assert_eq!(card_pictures(&card()), vec!["F1 lantern.gif"]);
     assert_eq!(world.log().matches("the card shows without them until the next pass").count(), 2, "{}", world.log());
@@ -3943,4 +3945,28 @@ fn a_number_and_words_written_together_are_the_option_and_the_words() {
     *slack.replies.borrow_mut() = vec![said(&ago(300), OWNER, "2"), said(&ago(280), OWNER, "bolder too")];
     world.read_all(&mut engine);
     assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Large\n\nbolder too"));
+}
+
+#[test]
+fn a_choice_that_asks_for_words_takes_every_reply_written_together() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = world.engine(&slack);
+    engine.tick(&world.host, earlier());
+    let (ask, post) = posted_with_buttons(&world, &slack, &mut engine, "Is the mascot right?", &["Keep", "Adjust (say what)"]);
+    *slack.clicks.borrow_mut() = Some(vec![click_on(&post, 2, "Adjust (say what)")]);
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "held for the words");
+
+    *slack.replies.borrow_mut() = vec![said(&ago(10), OWNER, "thinner border")];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert!(world.ask(&ask.id).is_open(), "gathering");
+    assert!(world.log().contains("waiting for more replies on decision"), "{}", world.log());
+
+    *slack.replies.borrow_mut() = vec![said(&ago(300), OWNER, "thinner border"), said(&ago(250), OWNER, "and a warmer red")];
+    engine.polled.clear();
+    engine.tick(&world.host, chrono::Utc::now());
+    assert_eq!(world.ask(&ask.id).answer.as_deref(), Some("Adjust (say what): thinner border\n\nand a warmer red"));
 }

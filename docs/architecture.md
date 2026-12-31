@@ -809,7 +809,9 @@ before them reads `.twapp-asks.json` and would refuse a kind it does not know.
 
 `cli/slack.rs` posts decisions and approval requests to Slack and takes their answers
 from there, run by `gui/slack.rs` every 20 seconds (every 4 while
-an approval request waits or its command runs, every second after a pass that left work)
+an approval request waits or its command runs, while a decision's replies
+are being gathered, and once right after Slack first refuses a card's
+pictures; every second after a pass that left work)
 while `slack_asks.routes`
 in `config.yaml` sets at least one route.
 
@@ -1042,7 +1044,10 @@ in `config.yaml` sets at least one route.
   Answered threads are read after the open ones, those answered in the
   last hour first, with all of a pass's free reads (`LATE_READS_PER_PASS`).
   A picture Slack does not take yet (one still being processed) brings the
-  next pass forward once. Once an answer is recorded, the thread gets
+  next pass forward once; after `PICTURE_TRIES` refusals in a row the
+  pictures go into the card's thread instead. The pause is timed on the
+  Mac's clock from when the window first read the newest reply, so a clock
+  behind Slack's cannot stretch it. Once an answer is recorded, the thread gets
   "Recorded for <session>. Replies after this reach it too.", and `Ask::message`
   (which quotes the source) is pasted and submitted into the session once
   `Hub::waits_for_input` holds: the main tab runs, the turn has ended
