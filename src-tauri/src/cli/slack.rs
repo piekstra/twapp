@@ -284,6 +284,11 @@ pub struct Post {
     pub closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    /// When the item was first seen answered: an approved command that still
+    /// runs keeps its card open (`closed`) to show its result, but waits for
+    /// no answer, so a follow-up can go in its thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<String>,
     /// An answer was taken from the thread and the thread is not yet told.
     #[serde(default)]
     pub acknowledge: bool,
@@ -386,6 +391,17 @@ pub struct Post {
 }
 
 impl Post {
+    /// Whether its card still waits for an answer: open, and not answered
+    /// (an approved command still running keeps it open but answered).
+    fn waits_for_answer(&self) -> bool {
+        !self.closed && self.answered_at.is_none()
+    }
+
+    /// When it was answered, or closed for a post from before `answered_at`.
+    fn answered(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        self.answered_at.as_deref().or(self.closed_at.as_deref()).and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+    }
+
     /// The ts of the thread its replies are in: its own, or the card's it was
     /// posted under.
     fn root(&self) -> &str {
@@ -436,7 +452,7 @@ fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, crea
         .iter()
         .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone && (!only_approvals || p.kind == AskKind::Approval))
         .filter(|p| {
-            p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
+            p.answered().is_some_and(|c| {
                 let gap = created - c;
                 gap >= -chrono::Duration::minutes(FOLLOW_UP_SKEW_MINUTES) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
             })
@@ -444,7 +460,7 @@ fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, crea
         .max_by_key(|p| ts_key(&p.ts))
         // Replies are split by position, so a thread takes a new card only
         // while none in it waits for an answer.
-        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed))
+        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && p.waits_for_answer()))
         .map(|p| p.root().to_string())
 }
 
@@ -2626,6 +2642,7 @@ impl<S: Slack> Engine<S> {
                         seen: Some(posted.ts),
                         closed: false,
                         closed_at: None,
+                        answered_at: None,
                         acknowledge: false,
                         deliver: None,
                         clicks_seen: None,
@@ -2779,6 +2796,11 @@ impl<S: Slack> Engine<S> {
             }
             // An approved command still running has its result to show.
             let closed = ask.as_ref().is_none_or(|a| !a.is_open() && !a.running());
+            // A card closed before this was recorded keeps its `closed_at`.
+            if state.posts[index].answered_at.is_none() && !state.posts[index].closed && ask.as_ref().is_none_or(|a| !a.is_open()) {
+                state.posts[index].answered_at = Some(now.to_rfc3339());
+                self.save(state)?;
+            }
             if let Some(shown) = self.shared.shown(&post.ts) {
                 state.posts[index].shown = shown;
             }

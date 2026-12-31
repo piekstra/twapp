@@ -1564,6 +1564,7 @@ fn a_reply_link_is_made_from_its_threads() {
         seen: None,
         closed: false,
         closed_at: None,
+        answered_at: None,
         acknowledge: false,
         deliver: None,
         clicks_seen: None,
@@ -3148,6 +3149,16 @@ fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_th
     let all = SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::All, ..route.clone() };
     assert_eq!(follows(&state, &session, &all, AskKind::Decision, &at(30)).as_deref(), Some(parent.as_str()), "with all, a decision follows too");
 
+    // An approved card whose command still runs (open to show its result)
+    // waits for no answer: a request soon after its answer follows it.
+    let mut running = state.clone();
+    running.posts[0].closed = false;
+    running.posts[0].closed_at = None;
+    running.posts[0].answered_at = Some(at(0));
+    assert_eq!(follows(&running, &session, &route, approval, &at(1)).as_deref(), Some(parent.as_str()), "the earlier command still runs");
+    running.posts[0].answered_at = None;
+    assert_eq!(follows(&running, &session, &route, approval, &at(1)), None, "the earlier card still waits for its answer");
+
     // While a card in the thread waits for an answer, a new request goes to the channel.
     let waiting = world.approval("git push origin v1.2.1");
     engine.tick(&world.host, chrono::Utc::now());
@@ -3157,6 +3168,30 @@ fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_th
     let of = |id: &str| state.posts.iter().find(|p| p.ask == id).cloned().unwrap();
     assert_eq!(of(&waiting.id).thread.as_deref(), Some(parent.as_str()));
     assert_eq!(of(&third.id).thread, None, "{:?}", of(&third.id));
+}
+
+#[test]
+fn an_approval_asked_while_the_approved_one_still_runs_goes_in_its_thread() {
+    let world = World::new();
+    let slack = FakeSlack::default();
+    *slack.clicks.borrow_mut() = Some(Vec::new());
+    let mut engine = Engine::new(vec![SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::Approvals, ..route("studio", "C0TEST0001", OWNER) }], &slack, world.dir.join("state/state.json"));
+    engine.tick(&world.host, earlier());
+    let first = world.approval("mdep release api --version 1.2.0 -e uat --execute");
+    engine.tick(&world.host, chrono::Utc::now());
+    let post = world.state().posts[0].clone();
+    slack.clicks.borrow_mut().as_mut().unwrap().push(world.press(&post, "1790000400.000001", OWNER, "twapp_approve", &approvals::key(&first)));
+    world.host.waits.set(true);
+    engine.tick(&world.host, chrono::Utc::now());
+    let running = world.state().posts[0].clone();
+    assert!(world.ask(&first.id).running());
+    assert!(!running.closed, "open to show the command's result");
+    assert!(running.answered_at.is_some(), "but answered");
+
+    let next = world.approval("mdep release api --version 1.2.0 -e prd --execute");
+    engine.tick(&world.host, chrono::Utc::now());
+    let threaded = world.state().posts.into_iter().find(|p| p.ask == next.id).unwrap();
+    assert_eq!(threaded.thread.as_deref(), Some(post.ts.as_str()), "in the running card's thread");
 }
 
 #[test]
