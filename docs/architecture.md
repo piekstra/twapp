@@ -1067,10 +1067,13 @@ in `config.yaml` sets at least one route.
   under `slack_asks:`) turns it on: with `approvals`, a new approval request
   from a session, made at most an hour (`FOLLOW_UP_MINUTES`) after one of its
   approval cards on the same route was answered, and while no card in that
-  thread is still open, is posted in that card's thread instead of the
+  thread still waits for an answer, is posted in that card's thread instead of the
   channel (`follows`, `Post::thread`), so a command asked again after a
   denial stays with what it follows; with `all`, any item follows any card
-  that way. Everything a card sends
+  that way. An approved card whose command still runs stays open to show
+  its result but counts as answered from when it was first seen answered
+  (`Post::answered_at`), so a request made while that command runs follows
+  it too. Everything a card sends
   to its thread (the whole command or context, files, acknowledgements) goes
   to that thread's root (`Post::root`), and each card takes only the replies
   newer than itself and older than the next card in the thread

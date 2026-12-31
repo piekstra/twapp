@@ -1564,6 +1564,7 @@ fn a_reply_link_is_made_from_its_threads() {
         seen: None,
         closed: false,
         closed_at: None,
+        answered_at: None,
         acknowledge: false,
         deliver: None,
         clicks_seen: None,
@@ -3147,6 +3148,16 @@ fn an_approval_asked_soon_after_one_was_answered_goes_in_its_thread_and_takes_th
     assert_eq!(follows(&state, &session, &separate, approval, &at(30)), None, "separate posts, the default");
     let all = SlackRoute { follow_ups: crate::cli::config::SlackFollowUps::All, ..route.clone() };
     assert_eq!(follows(&state, &session, &all, AskKind::Decision, &at(30)).as_deref(), Some(parent.as_str()), "with all, a decision follows too");
+
+    // An approved card whose command still runs (open to show its result)
+    // waits for no answer: a request soon after its answer follows it.
+    let mut running = state.clone();
+    running.posts[0].closed = false;
+    running.posts[0].closed_at = None;
+    running.posts[0].answered_at = Some(at(0));
+    assert_eq!(follows(&running, &session, &route, approval, &at(1)).as_deref(), Some(parent.as_str()), "the earlier command still runs");
+    running.posts[0].answered_at = None;
+    assert_eq!(follows(&running, &session, &route, approval, &at(1)), None, "the earlier card still waits for its answer");
 
     // While a card in the thread waits for an answer, a new request goes to the channel.
     let waiting = world.approval("git push origin v1.2.1");

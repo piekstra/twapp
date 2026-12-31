@@ -284,6 +284,11 @@ pub struct Post {
     pub closed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    /// When the item was first seen answered: an approved command that still
+    /// runs keeps its card open (`closed`) to show its result, but waits for
+    /// no answer, so a follow-up can go in its thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<String>,
     /// An answer was taken from the thread and the thread is not yet told.
     #[serde(default)]
     pub acknowledge: bool,
@@ -436,7 +441,7 @@ fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, crea
         .iter()
         .filter(|p| p.session == session && p.route == route.name && p.channel == route.channel && !p.gone && (!only_approvals || p.kind == AskKind::Approval))
         .filter(|p| {
-            p.closed_at.as_deref().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
+            p.answered_at.as_deref().or(p.closed_at.as_deref()).and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).is_some_and(|c| {
                 let gap = created - c;
                 gap >= -chrono::Duration::minutes(FOLLOW_UP_SKEW_MINUTES) && gap <= chrono::Duration::minutes(FOLLOW_UP_MINUTES)
             })
@@ -444,7 +449,7 @@ fn follows(state: &State, session: &str, route: &SlackRoute, kind: AskKind, crea
         .max_by_key(|p| ts_key(&p.ts))
         // Replies are split by position, so a thread takes a new card only
         // while none in it waits for an answer.
-        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed))
+        .filter(|last| !state.posts.iter().any(|p| same_thread(p, last) && !p.gone && !p.closed && p.answered_at.is_none()))
         .map(|p| p.root().to_string())
 }
 
@@ -2626,6 +2631,7 @@ impl<S: Slack> Engine<S> {
                         seen: Some(posted.ts),
                         closed: false,
                         closed_at: None,
+                        answered_at: None,
                         acknowledge: false,
                         deliver: None,
                         clicks_seen: None,
@@ -2779,6 +2785,10 @@ impl<S: Slack> Engine<S> {
             }
             // An approved command still running has its result to show.
             let closed = ask.as_ref().is_none_or(|a| !a.is_open() && !a.running());
+            if state.posts[index].answered_at.is_none() && ask.as_ref().is_none_or(|a| !a.is_open()) {
+                state.posts[index].answered_at = Some(now.to_rfc3339());
+                self.save(state)?;
+            }
             if let Some(shown) = self.shared.shown(&post.ts) {
                 state.posts[index].shown = shown;
             }
