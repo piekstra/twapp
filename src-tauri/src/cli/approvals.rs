@@ -206,6 +206,8 @@ fn ask_for(dir: &Path, request: Request) -> Result<Ask, String> {
         after: None,
         reference: None,
         attachments,
+        facts: Vec::new(),
+        recommendation: None,
         status: AskStatus::Open,
         created_at: now.to_rfc3339(),
         updated_at: None,

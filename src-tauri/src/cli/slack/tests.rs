@@ -18,6 +18,8 @@ fn decision(options: &[&str]) -> Ask {
         after: None,
         reference: None,
         attachments: Vec::new(),
+        facts: Vec::new(),
+        recommendation: None,
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,
@@ -134,6 +136,38 @@ fn a_card_links_the_addresses_it_carries() {
         text
     );
     assert_eq!(text.matches("ingester/pull/967|").count(), 1);
+}
+
+#[test]
+fn a_decision_shows_its_facts_as_a_table_and_marks_the_option_recommended() {
+    let mut ask = decision(&["Paperback first", "Kindle first", "Both at once"]);
+    ask.facts = vec![
+        asks::Fact { label: "Paperback".into(), value: "$9.99, royalty $2.10".into() },
+        asks::Fact { label: "Rule".into(), value: "Print proof before <any> launch".into() },
+    ];
+    ask.context = Some("## Why now\n- **Proof** arrived today".into());
+    ask.recommendation = Some(asks::Recommendation { choice: "Both at once".into(), why: Some("The proof passed, and our rule launches formats together.".into()) });
+    let card = open_card(&ask, from("s"), OWNER, true, None);
+    let facts = &card.blocks[2];
+    assert_eq!(facts["fields"][0]["text"], "*Paperback*\n$9.99, royalty $2.10");
+    assert_eq!(facts["fields"][1]["text"], "*Rule*\nPrint proof before &lt;any&gt; launch", "escaped: an agent's text mentions no one");
+    let text = shown(&card);
+    assert!(text.contains("*Why now*\n• *Proof* arrived today\n"), "the context's Markdown as Slack's: {}", text);
+    assert!(text.contains(":star: *Recommended: 3. Both at once*\nThe proof passed, and our rule launches formats together.\n*1.* Paperback first\n*2.* Kindle first\n:star: *3.* Both at once\n"), "{}", text);
+    let buttons: Vec<&serde_json::Value> = card.blocks.iter().filter(|b| b["type"] == "actions").flat_map(|b| b["elements"].as_array().unwrap()).collect();
+    assert_eq!(buttons.iter().map(|b| b["style"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["", "", "primary"], "the recommended option's button stands out");
+    assert_eq!(card.over_limits(), None);
+    let closed = closed_card(Some(&Ask { answer: Some("Kindle first".into()), status: AskStatus::Done, ..ask.clone() }), AskKind::Decision, None, from("s"), OWNER, None);
+    let text = shown(&closed);
+    assert!(text.contains(":white_check_mark: *2.* Kindle first\n:star: *3.* Both at once"), "the answer is checked, the recommendation still starred: {}", text);
+}
+
+#[test]
+fn a_recommendation_without_options_is_the_answer_in_words() {
+    let mut ask = decision(&[]);
+    ask.recommendation = Some(asks::Recommendation { choice: "Use the blue cover".into(), why: None });
+    let text = shown(&open_card(&ask, from("s"), OWNER, true, None));
+    assert!(text.contains(":star: *Recommended: Use the blue cover*\n"), "{}", text);
 }
 
 #[test]
@@ -1815,6 +1849,8 @@ fn slck_round_trip() {
         after: None,
         reference: None,
         attachments: Vec::new(),
+        facts: Vec::new(),
+        recommendation: None,
         status: AskStatus::Open,
         created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: None,

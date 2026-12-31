@@ -361,6 +361,10 @@ export interface Ask {
   reference?: string | null;
   /** Files the user needs to see, as absolute paths. */
   attachments?: string[];
+  /** Facts the user weighs, as label and value rows (`--fact`). */
+  facts?: { label: string; value: string }[];
+  /** For a decision: the answer the session recommends, and why (`--recommend`, `--why`). */
+  recommendation?: { choice: string; why?: string | null } | null;
   status: "open" | "done" | "dropped";
   created_at: string;
   updated_at?: string | null;

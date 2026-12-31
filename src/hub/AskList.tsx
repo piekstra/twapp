@@ -172,18 +172,37 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
       if (sent) focusTerminal(onSelect, session.key);
     });
   const link = ask.reference && /^https?:\/\//.test(ask.reference) ? ask.reference : null;
+  const recommended = ask.recommendation?.choice ?? null;
+  const recommendedIndex = recommended ? (ask.options ?? []).indexOf(recommended) : -1;
+  const recommendedLabel = recommendedIndex >= 0 ? `${recommendedIndex + 1}. ${recommended}` : recommended;
   return (
     <div className={`ask-row ask-${isAskedOfTeammate(ask) ? "asked" : ask.kind}`}>
       <div className="ask-top">
         <span className="ask-title"><Linkify text={ask.title} /></span>
         <span className="ask-age" title={new Date(ask.created_at).toLocaleString()}>{sinceLabel(ask.created_at, now)}</span>
       </div>
+      {(ask.facts?.length ?? 0) > 0 && (
+        <dl className="ask-facts">
+          {ask.facts!.map((f, i) => (
+            <div key={i} className="ask-fact">
+              <dt>{f.label}</dt>
+              <dd><Linkify text={f.value} /></dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {ask.context && !compact && <div className="ask-context"><Linkify text={ask.context} /></div>}
       {ask.context && compact && (
         <div className={`ask-context-fold${unfolded ? " open" : ""}`}>
           <div className="ask-context"><Linkify text={ask.context} /></div>
           {/* One button for both, so the keyboard stays on it. */}
           <button className="link-button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>{unfolded ? "Less" : "More"}</button>
+        </div>
+      )}
+      {ask.kind === "decision" && recommended && (
+        <div className="ask-recommend">
+          <span className="ask-recommend-label">★ Recommended: {recommendedLabel}</span>
+          {ask.recommendation?.why && <span className="ask-recommend-why"><Linkify text={ask.recommendation.why} /></span>}
         </div>
       )}
       {(ask.attachments?.length ?? 0) > 0 && (
@@ -226,8 +245,8 @@ export function AskRow({ ask, session, now, showSession, onSelect, onPreview, on
         {ask.kind === "decision" && (
           <>
             {(ask.options ?? []).map((o) => (
-              <button key={o} className="button small ask-option" disabled={busy} onClick={() => close("answered", o, true)} title={running ? "Answer, and paste the answer into the session for you to send" : "Record the answer"}>
-                {o}
+              <button key={o} className={`button small ask-option${o === recommended ? " recommended" : ""}`} disabled={busy} onClick={() => close("answered", o, true)} title={running ? "Answer, and paste the answer into the session for you to send" : "Record the answer"}>
+                {o === recommended ? `★ ${o}` : o}
               </button>
             ))}
             <input

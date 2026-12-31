@@ -71,6 +71,7 @@ use super::presence::{Away, Signals};
 pub mod clicks;
 pub(crate) mod links;
 mod loose;
+pub(crate) mod markdown;
 pub mod requests;
 
 /// What an error says when `slck` itself could not be run.
@@ -1346,8 +1347,8 @@ fn folded(context: &str) -> Option<&str> {
 /// Slack may show it (`for_slack`), which has no context when Slack must not
 /// show its words.
 fn context_reply(ask: &Ask) -> Option<Card> {
-    let context = ask.context.as_deref().filter(|c| folded(c).is_some())?.trim();
-    let blocks = sections(context, SECTION_CHARS / 2).iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
+    let context = markdown::to_mrkdwn(ask.context.as_deref().filter(|c| folded(c).is_some())?.trim());
+    let blocks = sections(&context, SECTION_CHARS / 2).iter().map(|c| section(links::linked(c, SECTION_CHARS))).collect();
     Some(Card { text: "The whole of it".into(), blocks })
 }
 
@@ -1410,10 +1411,15 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
     let mut blocks = Vec::new();
     // The context and notes as written, to tell which addresses they link.
     let mut written: Vec<String> = Vec::new();
-    if let Some(text) = ask.context.as_deref().filter(|c| !c.trim().is_empty()) {
+    // The facts first, as a table of label and value.
+    let facts: Vec<String> = ask.facts.iter().map(|f| format!("*{}*\n{}", mrkdwn(&f.label, 100), links::linked(&f.value, FIELD_CHARS - 110))).collect();
+    blocks.extend(fields(&facts));
+    written.extend(facts);
+    let written_context = ask.context.as_deref().filter(|c| !c.trim().is_empty()).map(markdown::to_mrkdwn);
+    if let Some(text) = written_context.as_deref() {
         match folded(text) {
             Some(first) => {
-                written.push(links::linked(first, SECTION_CHARS - 80));
+                let shown = links::linked(first, SECTION_CHARS - 80);
                 let more = match post.and_then(|p| p.whole_context.as_ref()) {
                     Some(Whole::InThread(Some(link))) if is_link(link) => format!("<{}|More in this thread>", link),
                     Some(Whole::InThread(_)) => "More in this thread".to_string(),
@@ -1421,14 +1427,29 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
                     None if ask.is_open() => "More on its way to this thread".to_string(),
                     _ => "More in the twapp window".to_string(),
                 };
-                blocks.push(section(format!("{}\n_{}_", written[0], more)));
+                blocks.push(section(format!("{}\n_{}_", shown, more)));
+                written.push(shown);
             }
             None => {
-                written.push(links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS));
-                blocks.push(section(written[0].clone()));
+                let shown = links::linked(&crate::summary::truncate_chars(text, CONTEXT_CHARS), SECTION_CHARS);
+                blocks.push(section(shown.clone()));
+                written.push(shown);
             }
         }
     }
+    if let Some(r) = ask.recommendation.as_ref().filter(|_| ask.kind == AskKind::Decision) {
+        let choice = match r.option_number(&ask.options) {
+            Some(n) => format!("{}. {}", n, r.choice),
+            None => r.choice.clone(),
+        };
+        let mut text = format!(":star: *Recommended: {}*", mrkdwn(&choice, 300));
+        if let Some(why) = &r.why {
+            text.push_str(&format!("\n{}", links::linked(why, SECTION_CHARS - 400)));
+            written.push(links::linked(why, SECTION_CHARS - 400));
+        }
+        blocks.push(section(text));
+    }
+    let recommended = ask.recommendation.as_ref().map(|r| r.choice.as_str());
     let shown = FIELDS_PER_SECTION * OPTION_SECTIONS;
     let count = ask.options.len().min(shown);
     let options: Vec<String> = ask
@@ -1437,7 +1458,11 @@ fn body(ask: &Ask, chosen: Option<&str>, post: Option<&Post>) -> Vec<serde_json:
         .take(shown)
         .enumerate()
         .map(|(i, option)| {
-            let mark = if chosen == Some(option.as_str()) { ":white_check_mark: " } else { "" };
+            let mark = match (chosen == Some(option.as_str()), recommended == Some(option.as_str())) {
+                (true, _) => ":white_check_mark: ",
+                (false, true) => ":star: ",
+                _ => "",
+            };
             let prefix = format!("{}*{}.* ", mark, i + 1);
             let suffix = if i + 1 == count && ask.options.len() > shown { format!("\n_and {} more_", ask.options.len() - shown) } else { String::new() };
             // Each field within Block Kit's limit, whatever surrounds the option.
@@ -1518,7 +1543,21 @@ const BUTTON_CHARS: usize = 75;
 fn buttons(ask: &Ask) -> Vec<serde_json::Value> {
     let button = |label: &str, id: String, value: String| serde_json::json!({"type": "button", "text": {"type": "plain_text", "text": crate::summary::truncate_chars(label, BUTTON_CHARS), "emoji": true}, "action_id": id, "value": value});
     let all: Vec<serde_json::Value> = match ask.kind {
-        AskKind::Decision => ask.options.iter().take(FIELDS_PER_SECTION * OPTION_SECTIONS).enumerate().map(|(i, o)| button(&format!("{}. {}", i + 1, o), format!("{}{}", PICK, i + 1), option_key(o))).collect(),
+        AskKind::Decision => {
+            let recommended = ask.recommendation.as_ref().map(|r| r.choice.as_str());
+            ask.options
+                .iter()
+                .take(FIELDS_PER_SECTION * OPTION_SECTIONS)
+                .enumerate()
+                .map(|(i, o)| {
+                    let mut b = button(&format!("{}. {}", i + 1, o), format!("{}{}", PICK, i + 1), option_key(o));
+                    if recommended == Some(o.as_str()) {
+                        b["style"] = serde_json::json!("primary");
+                    }
+                    b
+                })
+                .collect()
+        }
         AskKind::Approval => {
             let mut approve = button("Approve", APPROVE.to_string(), approvals::key(ask));
             approve["style"] = serde_json::json!("primary");

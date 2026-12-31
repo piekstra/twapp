@@ -973,7 +973,15 @@ in `config.yaml` sets at least one route.
     link. Version numbers (three numbers) no address names stay text: in a
     session with a Slack route, `approval run` and `decision add` tell the
     agent so, asking for the comparison's URL (`links::version_hint`);
-  - the options numbered as fields, ten per section and at most thirty;
+  - the item's facts (`Ask::facts`, `--fact`) as fields, a bold label over
+    its value, ten per section, before the context; the context goes
+    through `markdown::to_mrkdwn` (headings and `**bold**` as Slack's bold,
+    `-` items as bullets, a Markdown table as aligned columns in a code
+    block, code blocks left as written);
+  - a decision's recommendation (`Ask::recommendation`: the option, or with
+    none the answer in words, and why), a starred section;
+  - the options numbered as fields, ten per section and at most thirty, the
+    recommended one starred and its button `primary`;
   - an approval's command, or the start of a long one, and its directory;
   - the After and Ref notes, linked the same way, and a line linking the
     addresses in the title and the command, which Slack shows as plain text

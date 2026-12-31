@@ -174,6 +174,14 @@ pub struct Ask {
     /// into the item's Slack thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Facts the user weighs, as label and value rows (`--fact`): shown as
+    /// a table in the window and on the Slack card, above the context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<Fact>,
+    /// For a decision: the answer the session recommends, and why
+    /// (`--recommend`, `--why`). With options it is one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<Recommendation>,
     #[serde(default)]
     pub status: AskStatus,
     pub created_at: String,
@@ -243,6 +251,74 @@ pub struct Ask {
     /// a regular session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<FollowupSize>,
+}
+
+/// One row of an item's facts: a label and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+/// Facts at most, and characters of a label and of a value.
+pub const FACTS: usize = 20;
+pub const FACT_LABEL_CHARS: usize = 60;
+pub const FACT_VALUE_CHARS: usize = 400;
+
+impl Fact {
+    /// `Label=value`, as `--fact` takes it: split at the first `=`, each
+    /// side trimmed, neither empty.
+    pub fn parse(given: &str) -> Result<Fact, String> {
+        let (label, value) = given.split_once('=').ok_or_else(|| format!("--fact takes \"Label=value\", and \"{}\" has no =", given))?;
+        let (label, value) = (label.trim(), value.trim());
+        if label.is_empty() || value.is_empty() {
+            return Err(format!("--fact takes \"Label=value\" with both filled in, not \"{}\"", given));
+        }
+        if label.chars().count() > FACT_LABEL_CHARS || value.chars().count() > FACT_VALUE_CHARS {
+            return Err(format!(
+                "a fact's label is at most {} characters and its value {} (\"{}\"); put longer text in --context",
+                FACT_LABEL_CHARS,
+                FACT_VALUE_CHARS,
+                crate::summary::truncate_chars(given, 60)
+            ));
+        }
+        Ok(Fact { label: label.to_string(), value: value.to_string() })
+    }
+}
+
+/// The answer a session recommends for its decision: one of its options,
+/// or with none, the answer in words; and why, by the user's rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recommendation {
+    pub choice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl Recommendation {
+    /// The 1-based number of the option it recommends, if it is one.
+    pub fn option_number(&self, options: &[String]) -> Option<usize> {
+        options.iter().position(|o| *o == self.choice).map(|i| i + 1)
+    }
+}
+
+/// `--recommend` as given (an option's number, its text, or with no options
+/// the answer in words) as the option it names.
+fn recommended_choice(given: &str, options: &[String]) -> Result<String, String> {
+    let given = given.trim();
+    if given.is_empty() {
+        return Err("--recommend needs the option you recommend".into());
+    }
+    if options.is_empty() {
+        return Ok(given.to_string());
+    }
+    if let Ok(n) = given.trim_end_matches('.').parse::<usize>() {
+        return options.get(n.wrapping_sub(1)).cloned().ok_or_else(|| format!("--recommend {}: there {}", n, if options.len() == 1 { "is 1 option".to_string() } else { format!("are {} options", options.len()) }));
+    }
+    options.iter().find(|o| o.eq_ignore_ascii_case(given)).cloned().ok_or_else(|| {
+        let listed: Vec<String> = options.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, o)).collect();
+        format!("--recommend \"{}\" is not one of the options; give its number or text: {}", given, listed.join(", "))
+    })
 }
 
 /// A teammate a decision asks: their Slack user id, and the name the route
@@ -597,6 +673,12 @@ pub struct Fields {
     pub on_github: Option<super::on_github::OnGithub>,
     /// For a follow-up: its size. None keep what the item had.
     pub size: Option<FollowupSize>,
+    /// Facts as label and value rows. None keep the item's.
+    pub facts: Vec<Fact>,
+    /// For a decision: the option recommended (`--recommend` as given) and
+    /// why. None keep the item's, while it still names one of its options.
+    pub recommend: Option<String>,
+    pub why: Option<String>,
 }
 
 /// The context with the line saying where to approve on GitHub, once.
@@ -938,7 +1020,26 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
             keep(fields.after, &mut existing.after);
             keep(fields.reference, &mut existing.reference);
             if !fields.options.is_empty() {
-                existing.options = fields.options;
+                existing.options = fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+            }
+            if !fields.facts.is_empty() {
+                existing.facts = fields.facts;
+            }
+            match fields.recommend {
+                Some(given) => {
+                    let why = fields.why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+                    existing.recommendation = Some(Recommendation { choice: recommended_choice(&given, &existing.options)?, why });
+                }
+                None => {
+                    // New options can leave the old recommendation naming none.
+                    let stale = existing.recommendation.as_ref().is_some_and(|r| !existing.options.is_empty() && !existing.options.contains(&r.choice));
+                    if stale {
+                        existing.recommendation = None;
+                    }
+                    if let (Some(r), Some(why)) = (existing.recommendation.as_mut(), fields.why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty())) {
+                        r.why = Some(why);
+                    }
+                }
             }
             if !fields.asked.is_empty() {
                 existing.asked = fields.asked;
@@ -981,6 +1082,11 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
         }
         None => {
             let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+            let options: Vec<String> = fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+            let recommendation = match fields.recommend {
+                Some(given) => Some(Recommendation { choice: recommended_choice(&given, &options)?, why: fields.why.map(|w| w.trim().to_string()).filter(|w| !w.is_empty()) }),
+                None => None,
+            };
             let attachments = if fields.attachments.is_empty() { Vec::new() } else { stage(dir, &id, &fields.attachments)? };
             let ask = Ask {
                 id,
@@ -990,11 +1096,13 @@ fn add_locked(dir: &Path, kind: AskKind, title: &str, fields: Fields) -> Result<
                     Some(on) => Some(with_github_line(fields.context, on)),
                     None => fields.context.filter(|c| !c.trim().is_empty()),
                 },
-                options: fields.options.into_iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect(),
+                options,
                 command: fields.command.filter(|c| !c.trim().is_empty()),
                 after: fields.after.filter(|a| !a.trim().is_empty()),
                 reference: fields.reference.filter(|r| !r.trim().is_empty()),
                 attachments,
+                facts: fields.facts,
+                recommendation,
                 status: AskStatus::Open,
                 created_at: now,
                 updated_at: None,
@@ -1147,6 +1255,8 @@ fn remove_locked(dir: &Path, id: &str) -> Result<(), String> {
 // --- CLI -----------------------------------------------------------------------
 
 #[derive(Subcommand, Debug)]
+// Parsed once per command; its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum AskCommands {
     /// Record one; prints its id. Adding an open one with the same title again
     /// updates it instead.
@@ -1177,6 +1287,22 @@ pub enum AskCommands {
         /// Remove the item's files (when adding it again)
         #[arg(long, conflicts_with = "attachments")]
         no_attach: bool,
+        /// A fact the user weighs, as "Label=value" (decisions and actions;
+        /// repeat for each, at most 20): shown as a table in the window and
+        /// on the Slack card, above the context. Put numbers, dates, costs,
+        /// rules and what each option means here rather than in a paragraph.
+        /// Adding the item again with --fact replaces its facts.
+        #[arg(long = "fact", value_name = "LABEL=VALUE")]
+        facts: Vec<String>,
+        /// The option you recommend (decisions): its number or its text, or
+        /// with no options the answer in words. The window and the Slack
+        /// card mark it and show --why. Every decision should carry one.
+        #[arg(long, value_name = "OPTION")]
+        recommend: Option<String>,
+        /// Why you recommend it, by the user's rules and what you know
+        /// (decisions, with --recommend): a sentence or two.
+        #[arg(long)]
+        why: Option<String>,
         /// Ask a teammate instead of the user (decisions; repeat for each):
         /// a name, or user id, from the `people:` of the session's Slack
         /// route. The decision is posted to the route at once, mentioning
@@ -1294,6 +1420,25 @@ fn resolve_dir(dir: Option<&str>) -> PathBuf {
     super::session_dir(dir)
 }
 
+/// What a decision lacks that the user asked every one to carry: a
+/// recommendation with its reason, and facts rather than a long paragraph.
+fn form_hint(ask: &Ask) -> Option<String> {
+    if ask.kind != AskKind::Decision {
+        return None;
+    }
+    let mut missing = Vec::new();
+    match &ask.recommendation {
+        None => missing.push("your recommendation (--recommend <option> --why \"<reason, by the user's rules>\")"),
+        Some(r) if r.why.is_none() => missing.push("why you recommend it (--why)"),
+        Some(_) => {}
+    }
+    let long = ask.context.as_deref().is_some_and(|c| c.chars().count() > 400 && !c.contains("\n\n"));
+    if ask.facts.is_empty() && long {
+        missing.push("its facts as rows (--fact \"Label=value\") or the context in short paragraphs, not one long one");
+    }
+    (!missing.is_empty()).then(|| format!("The user asked that every decision carries {}. Add the same title again with them to update it.", missing.join(", and ")))
+}
+
 pub(super) fn print_ask(a: &Ask) {
     let state = match a.status {
         AskStatus::Open => "open",
@@ -1309,6 +1454,15 @@ pub(super) fn print_ask(a: &Ask) {
     }
     if !a.options.is_empty() {
         println!("          options: {}", a.options.join(" | "));
+    }
+    for fact in &a.facts {
+        println!("          fact: {}: {}", fact.label, fact.value);
+    }
+    if let Some(r) = &a.recommendation {
+        match &r.why {
+            Some(why) => println!("          recommended: {} ({})", r.choice, why),
+            None => println!("          recommended: {}", r.choice),
+        }
     }
     if let Some(c) = &a.command {
         println!("          run: {}", c);
@@ -1342,7 +1496,7 @@ pub(super) fn print_ask(a: &Ask) {
 
 pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
     let result: Result<(), String> = (|| match command {
-        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
+        AskCommands::Add { title, context, options, command, after, reference, attachments, no_attach, facts, recommend, why, ask: ask_people, on_github, size, wait: wait_after, timeout, dir } => {
             if kind != AskKind::Followup && size.is_some() {
                 return Err("--size is for follow-ups".into());
             }
@@ -1358,6 +1512,16 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
             if kind != AskKind::Action && (command.is_some() || after.is_some()) {
                 return Err("--command and --after are for actions".into());
             }
+            if kind != AskKind::Decision && (recommend.is_some() || why.is_some()) {
+                return Err("--recommend and --why are for decisions".into());
+            }
+            if kind == AskKind::Followup && !facts.is_empty() {
+                return Err("--fact is for decisions and actions; put a follow-up's detail in --context".into());
+            }
+            if facts.len() > FACTS {
+                return Err(format!("at most {} facts ({} given); put the rest in --context", FACTS, facts.len()));
+            }
+            let facts = facts.iter().map(|f| Fact::parse(f)).collect::<Result<Vec<_>, _>>()?;
             if kind == AskKind::Followup && (!attachments.is_empty() || no_attach) {
                 return Err("--attach is for decisions and actions".into());
             }
@@ -1405,7 +1569,7 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                 }
                 _ => None,
             };
-            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size })?;
+            let (ask, new) = add(&dir, kind, &title, Fields { context, options, command, after, reference, attachments, clear_attachments: no_attach, asked, on_github, size, facts, recommend, why })?;
             super::hub_link::notify_changed();
             {
                 use std::io::Write;
@@ -1416,6 +1580,9 @@ pub fn run_command(kind: AskKind, command: AskCommands) -> i32 {
                 eprintln!("Updated the open {} with the same title.", kind.noun());
             }
             if let Some(hint) = super::slack::links::version_hint(kind == AskKind::Decision && route.is_some(), &ask.title, ask.context.as_deref().unwrap_or_default()) {
+                eprintln!("{}", hint);
+            }
+            if let Some(hint) = form_hint(&ask) {
                 eprintln!("{}", hint);
             }
             if wait_after {
@@ -1562,6 +1729,51 @@ mod tests {
         let d = std::env::temp_dir().join(format!("twapp-asks-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_fact_is_a_label_and_a_value() {
+        assert_eq!(Fact::parse(" Royalty = $2.10 = net ").unwrap(), Fact { label: "Royalty".into(), value: "$2.10 = net".into() });
+        assert!(Fact::parse("no equals sign").unwrap_err().contains("has no ="));
+        assert!(Fact::parse("Label=").is_err());
+        assert!(Fact::parse(&format!("Label={}", "x".repeat(FACT_VALUE_CHARS + 1))).unwrap_err().contains("--context"));
+    }
+
+    #[test]
+    fn a_recommendation_names_an_option_by_number_or_text_and_lapses_with_it() {
+        let d = dir();
+        let options = || vec!["Ship Friday".to_string(), "Wait a week".to_string()];
+        let rec = |given: &str| Fields { options: options(), recommend: Some(given.into()), why: Some("Our rule: no weekend launches.".into()), ..Default::default() };
+        let (ask, _) = add(&d, AskKind::Decision, "When to ship?", rec("2")).unwrap();
+        assert_eq!(ask.recommendation, Some(Recommendation { choice: "Wait a week".into(), why: Some("Our rule: no weekend launches.".into()) }));
+        assert_eq!(ask.recommendation.as_ref().unwrap().option_number(&ask.options), Some(2));
+        let (ask, _) = add(&d, AskKind::Decision, "When to ship?", rec("ship friday")).unwrap();
+        assert_eq!(ask.recommendation.unwrap().choice, "Ship Friday", "the option's own text");
+        assert!(add(&d, AskKind::Decision, "When to ship?", rec("3")).unwrap_err().contains("there are 2 options"));
+        assert!(add(&d, AskKind::Decision, "When to ship?", rec("Tomorrow")).unwrap_err().contains("1. Ship Friday, 2. Wait a week"));
+        let (kept, _) = add(&d, AskKind::Decision, "When to ship?", Fields { context: Some("more".into()), ..Default::default() }).unwrap();
+        assert_eq!(kept.recommendation.unwrap().choice, "Ship Friday", "adding it again without --recommend keeps it");
+        let (lapsed, _) = add(&d, AskKind::Decision, "When to ship?", Fields { options: vec!["Today".into(), "Never".into()], ..Default::default() }).unwrap();
+        assert_eq!(lapsed.recommendation, None, "it named an option no longer there");
+        let (free, _) = add(&d, AskKind::Decision, "Which title?", Fields { recommend: Some("Hen Counts to Five".into()), ..Default::default() }).unwrap();
+        assert_eq!(free.recommendation.unwrap().choice, "Hen Counts to Five", "with no options, the answer in words");
+    }
+
+    #[test]
+    fn a_decision_without_a_recommendation_is_reminded_of_one() {
+        let d = dir();
+        let (bare, _) = add(&d, AskKind::Decision, "Which?", Fields { options: vec!["A".into(), "B".into()], ..Default::default() }).unwrap();
+        assert!(form_hint(&bare).unwrap().contains("--recommend"));
+        let (no_why, _) = add(&d, AskKind::Decision, "Which?", Fields { recommend: Some("A".into()), ..Default::default() }).unwrap();
+        assert!(form_hint(&no_why).unwrap().contains("--why"));
+        let (full, _) = add(&d, AskKind::Decision, "Which?", Fields { recommend: Some("A".into()), why: Some("cheaper".into()), facts: vec![Fact::parse("Cost=$4").unwrap()], ..Default::default() }).unwrap();
+        assert_eq!(form_hint(&full), None);
+        let (wall, _) = add(&d, AskKind::Decision, "Which?", Fields { context: Some("word ".repeat(100)), facts: Vec::new(), ..Default::default() }).unwrap();
+        assert_eq!(wall.facts.len(), 1, "adding it again without --fact keeps them");
+        let (other, _) = add(&d, AskKind::Decision, "Other?", Fields { context: Some("word ".repeat(100)), recommend: Some("Yes".into()), why: Some("x".into()), ..Default::default() }).unwrap();
+        assert!(form_hint(&other).unwrap().contains("--fact"), "one long paragraph and no facts");
+        let (action, _) = add(&d, AskKind::Action, "Sign in", Fields::default()).unwrap();
+        assert_eq!(form_hint(&action), None);
     }
 
     #[test]
@@ -1786,6 +1998,9 @@ mod tests {
                     reference: None,
                     attachments: Vec::new(),
                     no_attach: false,
+                    facts: vec![],
+                    recommend: None,
+                    why: None,
                     ask: vec!["Dana".into()],
                     on_github: None,
                     size: None,
@@ -1857,6 +2072,9 @@ mod tests {
             reference: None,
             attachments: vec![],
             no_attach: false,
+            facts: vec![],
+            recommend: None,
+            why: None,
             ask: vec![],
             on_github: None,
             size: None,
@@ -1886,6 +2104,8 @@ mod tests {
             after: None,
             reference: None,
             attachments: Vec::new(),
+            facts: Vec::new(),
+            recommendation: None,
             status: AskStatus::Open,
             created_at: String::new(),
             updated_at: None,
