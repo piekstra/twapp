@@ -239,7 +239,7 @@ pub fn version_hint(to_slack: bool, title: &str, context: &str) -> Option<String
     let versions = unlinked_versions(text);
     (!versions.is_empty()).then(|| {
         format!(
-            "Slack shows {} as plain text the user cannot open: name what a version change carries by its comparison's URL (https://github.com/<owner>/<repo>/compare/<from>...<to>, or the release's), as the twapp skill says.",
+            "Slack shows {} as plain text the user cannot open: name what a version change carries by its comparison's URL (https://github.com/<owner>/<repo>/compare/<from>...<to>, or the release's), so it shows as a link the user can open from their phone.",
             versions.join(", ")
         )
     })
